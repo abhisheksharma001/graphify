@@ -8217,7 +8217,7 @@ read against a real account, by the owner, saved (scrubbed) as that connector's 
 
 ## WS-0 — Ground
 
-### S-100 — A fixture that does not age ☐
+### S-100 — A fixture that does not age ☑
 
 **PR:** one. **Depends on:** nothing. **Research:** none.
 
@@ -8238,6 +8238,25 @@ stays a fixed 2020 date. No assertion changes.
 they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
 
 **Must not:** touch `engine/src`; loosen an assertion; skip a test.
+
+**Files (as built):** `engine/tests/db.rs` (+4/-2). No `engine/src` change.
+
+**Break:** `purge_calls`' age bound pushed out by 99,999 days → 3 red in `--test db`
+(`purging_a_call_by_age…`, `the_count_a_purge_returns…`,
+`the_sentence_the_caller_said_does_not_outlive_the_call`), restored with `git checkout --`.
+
+**Verified:** `cargo test -q --test db` 16 passed (13 passed, 3 failed before).
+
+**Learned:**
+- **A literal date in a retention test is a timer.** `2026-09-07` was "this week" when it
+  was typed and is 111 days old today; the suite went red on 2026-10-08 with no commit to
+  blame, and CI would not have said so until the next push. `engine/tests/sync.rs` already
+  did this right (`base()` off the clock, `days_ago`); `db.rs` did not. The rule: in a test
+  about age, only the *old* side may be a literal.
+- **The third test the break caught is not one of the three that were red.** It builds its
+  own rows, so the same literal is not in it — but 22 other `2026-…` literals remain in
+  `engine/tests/`. None is in an age comparison today (the suite is green), and none was
+  audited one by one. Not done: that audit.
 
 ---
 
@@ -8379,8 +8398,8 @@ Twilio org as an agent-analytics org without S-142's "not reported" state.
 **Depends on:** S-101, S-103, A-3, probe. **Research:** verified from the vendor SDK.
 **Change (if A-3 option c):** `retell.rs` with one `.post(` to `/v3/list-calls` and
 nothing else; `disconnection_reason` (41 codes) → groups; `latency.e2e` → `lat_turn_*`;
-`call_cost.combined_cost` is **cents** per the SDK's field naming — to be confirmed by
-probe before it is divided by anything. **Must not:** name `update-call`, `delete-call`,
+the unit of `call_cost.combined_cost` is **not established** (the SDK types it as a
+bare float) and is settled by the probe before it fills `cost`. **Must not:** name `update-call`, `delete-call`,
 `stop-call` or any create path.
 
 ### S-123 — Bland ☐ · S-124 — Synthflow ☐ · S-125 — LiveKit Cloud sessions ☐

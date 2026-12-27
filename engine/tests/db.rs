@@ -153,9 +153,12 @@ fn call_children(c: &Connection) -> Vec<String> {
 /// child table. Returns the org.
 fn org_with_children(db: &mut Db, c: &Connection) -> i64 {
     let org = db.create_org("acme").unwrap();
+    // "New" is read off the clock. A date that was recent the day it was typed is an old
+    // one a month later, and then retention is right to take both rows (S-100).
+    let recent = graphify::now();
     for (id, created) in [
         ("old", "2020-01-01T00:00:00.000Z"),
-        ("new", "2026-09-07T00:00:00.000Z"),
+        ("new", recent.as_str()),
     ] {
         db.upsert_call(&Call {
             id: id.to_string(),
@@ -402,7 +405,7 @@ fn purging_an_org_takes_the_jobs_that_read_its_calls() {
     let org = db.create_org("acme").unwrap();
 
     let old = job(&db, org, DONE, "2020-01-01T00:00:00.000Z");
-    let new = job(&db, org, DONE, "2026-09-07T00:00:00.000Z");
+    let new = job(&db, org, DONE, &graphify::now());
     db.finish_job(
         old,
         Ending {
