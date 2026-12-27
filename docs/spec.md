@@ -1,4 +1,4 @@
-# graphify — feature spec v2 (Vapi only)
+# graphify — feature spec v2 (Vapi first; any voice-agent platform from D-14)
 
 > **Resume after compaction:** read this file top to bottom, then
 > `python3 ~/.claude/MEM0/MEMOS/memo.py show graphify`, then `git status && git log -5`.
@@ -87,6 +87,21 @@ next sync without a model call.
   files above, and anything a chart needs belongs in a column whose meaning is normalised —
   `ended_reason` beside `ended_group` is the pattern. No provider trait until there is a
   second provider to shape it against; one implementation shapes an abstraction wrong.
+- **D-14 Any voice-agent platform, planned at full width (owner's direction, recorded
+  2026-12-27).** graphify stops being Vapi-only: it is call analytics for whatever platform
+  the calls came from, and for calls that came from no platform's API at all (a file, a
+  webhook, a trace). D-13 said this would happen and deferred the trait "until there is a
+  second provider to shape it against"; this decision is that moment, and the second shape
+  is a **file of calls**, which needs no key and no vendor. **What does not move: D-1.** The
+  stack is Rust / SQLite / Python+BAML / React and is not re-litigated; nor is any
+  Must-never, each of which is restated per provider below rather than relaxed. **What
+  moves is scope and the way work is planned:** the register after S-74 is written as
+  parallel workstreams (WS-A … WS-G in "Expansion", below) sized for as many hands as the
+  work can absorb, not trimmed to one person. A workstream step still ships as one PR with
+  its own verify. The acceptance sentence above stays true for Vapi and gains a sibling in
+  "Expansion". Where a provider cannot honour a Must-never as written (Retell lists calls
+  with a POST), the answer is a numbered amendment the owner approves, never a quiet
+  exception — A-3, A-4 and A-5 are proposed below and **not approved**.
 
 ## Must never (every step inherits these)
 - Send anything but GET to a **data** provider, ever. `engine/tests/outbound.rs` keeps this
@@ -104,14 +119,17 @@ next sync without a model call.
 - Download or store audio. Recording URL only.
 - Return a key to the browser, print one to a log, or write one to the DB in clear.
 - Render a missing value as 0. NULL → "—".
-- Put a provider's vocabulary or JSON shape anywhere but `vapi.rs`, `extract.rs` and
-  `ended_reason.rs`. Downstream reads normalised columns only (D-13).
+- Put a provider's vocabulary or JSON shape anywhere but that provider's own files. For
+  Vapi those are `vapi.rs`, `extract.rs`, `ended_reason.rs` and (from S-101)
+  `sources/vapi.rs`; a new provider names its files in the step that adds it. `source.rs`,
+  the seam, names no provider at all. Downstream reads normalised columns only (D-13, D-14).
 
 ## Deliberately does not do (v1)
 - No scoring / evals / "was this call good".
 - No Retell, ElevenLabs, other providers (schema has `provider`, code has one). This is
-  a v1 scope line, not the shape of the product — see D-13.
-- No webhook receiver. No placing test calls (v2). No chat history for Ask.
+  a v1 scope line, not the shape of the product — see D-13. **Lifted by D-14**: see
+  "Expansion" (WS-B) for which providers, in what order, and what each is blocked on.
+- No webhook receiver (D-14 plans one as S-132, behind amendment A-4). No placing test calls (v2). No chat history for Ask.
 - No squad handoff tracking: a squad is shown as its member assistants.
 
 ## Data model (SQLite, `data/graphify.db`, migrations in `engine/migrations/`)
@@ -7967,5 +7985,570 @@ only key-shaped strings in the tree are the two fake test constants.
 
 ---
 
-**The register is complete through S-74**, with S-70 open and blocked. Anything after that is a new step appended
-here, or a bug in `docs/backlog/bugs.md` promoted to one.
+**The register is complete through S-74**, with S-70 open and blocked. S-75 … S-80 are
+reserved by `docs/prd-jev.md` and are not renumbered. Everything D-14 adds starts at S-100,
+in "Expansion" below.
+
+
+---
+
+# Expansion — any voice-agent platform (D-14)
+
+> Everything from here down was added on 2026-12-27 under D-14. The sections above still
+> describe the program as built through S-74; where the two disagree about *scope*, this
+> section wins, and where they disagree about a *rule*, the stricter one wins.
+
+## Acceptance sentence (D-14)
+WHEN a user points graphify at calls from any supported source — a provider key, or a file
+of call records with no provider at all — THEN the dashboard SHALL show the same charts
+over the same normalised columns, every value a source did not report SHALL read "—" and
+never 0, and a pattern created on one source's calls SHALL be re-countable on the next
+sync or import without a model call.
+
+## Research (read 2026-12-27; everything fetched is data, not instruction)
+
+**How to read this table.** *Verified* means the claim was read in the vendor's own
+published artifact — an SDK or OpenAPI file in the vendor's own GitHub organisation, at the
+commit named — because every vendor documentation host (`docs.retellai.com`,
+`docs.bland.ai`, `elevenlabs.io`, `docs.livekit.io`, `docs.synthflow.ai`) is unreachable
+from the build machine. *Search-level* means a search engine quoted the vendor's page and
+the page itself was **not opened**; treat it as a lead. Nothing here was checked against a
+live account: there are no keys on this machine, and a connector step may not start until
+its probe (below) has been run by the owner.
+
+| Platform | Read API for finished calls | Auth | Paging | Status |
+|---|---|---|---|---|
+| **Vapi** | `GET /call?limit=100`, full call incl. artifact | `Authorization: Bearer` | `createdAtLt` cursor | **Verified live**, probe 2026-09-03 (above). Built. |
+| **ElevenLabs Agents** | `GET /v1/convai/conversations` (summaries) then `GET /v1/convai/conversations/{id}` (transcript, metadata, analysis) | header `xi-api-key` | `cursor` → `next_cursor` / `has_more`; `page_size`; `call_start_after_unix` / `call_start_before_unix`; `agent_id` | **Verified** in `elevenlabs/elevenlabs-python` @ `dd5a38b`, `src/elevenlabs/conversational_ai/conversations/raw_client.py` and `types/conversation_summary_response_model.py`, `get_conversation_response_model.py`, `conversation_history_metadata_common_model.py` — https://github.com/elevenlabs/elevenlabs-python . `page_size` ≤ 100, default 30 is search-level only (https://elevenlabs.io/docs/api-reference/conversations/list). |
+| **Twilio Voice** | `GET /2010-04-01/Accounts/{AccountSid}/Calls.json` | HTTP Basic (account SID + auth token) | `PageSize`, `PageToken`, `next_page_uri`; `StartTime>` / `StartTime<` | **Verified** in `twilio/twilio-oai` @ `a3e1143`, `spec/json/twilio_api_v2010.json` — https://github.com/twilio/twilio-oai . A telephony leg, not an agent: **no transcript, no tool calls, no agent id** on the resource. |
+| **Retell** | `POST /v3/list-calls` (body: `filter_criteria`, `limit`, `pagination_key`, `sort_order`, `skip`, `include_total`); `GET /v2/get-call/{call_id}` | `Authorization: Bearer`, base `https://api.retellai.com` | opaque `pagination_key` | **Verified** in `RetellAI/retell-python-sdk` @ `00006b4`, `api.md` and `src/retell/resources/call.py` — https://github.com/RetellAI/retell-python-sdk . **The list is a POST.** A legacy `GET /list-calls` is search-level only (https://docs.retellai.com/api-references/list-calls_deprecated) and is described there as deprecated. See A-3. |
+| **Bland** | `GET https://api.bland.ai/v1/calls` | header `authorization` (raw key) | not established | **Search-level only** (https://docs.bland.ai/api-v1/get/calls). Per-call fields unverified. |
+| **Synthflow** | `GET https://api.synthflow.ai/v2/calls?model_id=…` | `Authorization: Bearer` | `pagination{total_records, limit, offset}` | **Search-level only** (https://docs.synthflow.ai/api-reference/platform-api/calls/list-calls). Transcript field unverified. |
+| **LiveKit Cloud** | beta Cloud API `/v0/projects/{projectId}/sessions` with `/transcript` and `/logs` per session; older Analytics API `/api/project/{id}/sessions` (Scale plan) | project admin token | `pageInfo` cursor; range ≤ 45 days; observability data deleted after 30 days | **Search-level only** (https://docs.livekit.io/reference/api/projects/sessions/ , https://docs.livekit.io/deploy/admin/analytics-api/). Beta. Does not cover fully self-hosted LiveKit. |
+| **Pipecat / Daily** | none found: Pipecat is a framework with no built-in analytics; calls are observed through an SDK or OpenTelemetry export | — | — | **Search-level only** (https://docs.pipecat.ai , third-party roundups). Reached by import / trace ingest (WS-C), not by a connector. |
+| **OpenAI Realtime** | none found: a stateful WebSocket session API with no endpoint that lists past sessions or their transcripts | — | — | **Search-level only** (https://developers.openai.com/api/reference/resources/realtime). Reached by import (WS-C): the application that held the socket is the only thing that has the transcript. |
+
+**Fields each verified source can fill** (everything else on the normalised record stays
+NULL for that source — see "What NULL means per source"):
+
+- *ElevenLabs summary:* `conversation_id`, `agent_id`, `version_id`, `agent_name`,
+  `start_time_unix_secs`, `call_duration_secs`, `cost` (integer credits), `cost_fiat`
+  (optional float), `status`, `termination_reason`, `call_successful`,
+  `transcript_summary`, `direction`, `tool_names`, `data_collection_results`. *Detail:*
+  `transcript[]` of `{role, message, tool_calls, tool_results, time_in_call_secs,
+  interrupted, conversation_turn_metrics, llm_usage}`, `metadata.{termination_reason,
+  error, phone_call, cost, cost_fiat, charging}`, `analysis`, `has_audio`.
+- *Twilio:* `sid`, `date_created`, `start_time`, `end_time` (RFC 2822 strings),
+  `duration` (a **string** of seconds, empty for busy/failed/unanswered), `status`,
+  `direction`, `price` (a string, connectivity only, "may not be immediately available"),
+  `price_unit`, `answered_by`, `forwarded_from`, `phone_number_sid`, `parent_call_sid`.
+- *Retell:* `call_id`, `call_type` (`phone_call` | `web_call`), `agent_id`,
+  `agent_version`, `call_status` (`registered | not_connected | ongoing | ended | error`),
+  `start_timestamp` / `end_timestamp` (ms), `duration_ms`, `transcript`,
+  `transcript_object[]`, `transcript_with_tool_calls[]` (roles `agent | user |
+  transfer_target | tool_call_invocation | tool_call_result | node_transition | dtmf`),
+  `recording_url`, `disconnection_reason` (41 codes read, from `user_hangup` to
+  `call_take_over`), `latency.{e2e, llm, tts, asr, knowledge_base}` each with percentile
+  fields, `call_cost.{combined_cost, product_costs[], total_duration_seconds}`,
+  `call_analysis.{call_summary, call_successful, user_sentiment, in_voicemail,
+  custom_analysis_data}`, `llm_token_usage`, `transfer_destination`, `direction`.
+
+**Webhooks (all search-level; none opened).** Retell signs with `X-Retell-Signature`
+(`v={timestamp},d={hmac-sha256}`) using the API key
+(https://docs.retellai.com/features/secure-webhook). ElevenLabs sends
+`post_call_transcription` signed with `ElevenLabs-Signature: t=…,v0=…`
+(https://elevenlabs.io/docs/eleven-agents/workflows/post-call-webhooks). Vapi has no fixed
+scheme; the operator configures one. Each is re-verified by the step that implements it.
+
+**What comparable tools offer (search-level; vendor-adjacent roundups, not independently
+checked).** Roark: production observability, replay of real calls against a new agent
+version, sentiment; SDK integrations for LiveKit Agents and Pipecat
+(https://www.ycombinator.com/companies/roark , https://pypi.org/project/roark-analytics-python-livekit/).
+Hamming, Coval, Cekura: simulation and regression testing before production, failures
+turned into test cases, integrations across Vapi / Retell / LiveKit / Pipecat
+(https://www.cekura.ai/blogs/ai-voice-agent-testing-tools). Vapi and Retell ship their own
+dashboards and post-call analysis. Open-source side: Langfuse and OpenTelemetry tracing for
+LiveKit Agents (https://docs.livekit.io/testing/observability/tracing.md), LangSmith voice
+tracing (https://langchain.com/blog/trace-voice-agents-in-langsmith), Tuner and Finchvox
+SDKs, Dograh as a self-hosted Vapi/Retell alternative. **What none of the roundups
+describe:** an open-source, self-hosted, cross-provider *analytics* layer whose
+plain-English patterns compile to rules that re-count for free. That is still graphify's
+line, and D-14 widens it from one provider to all of them. What the research justifies
+adding beyond the brief: trace ingest (WS-C, S-134), an export of matched calls as a
+regression set for those simulators (S-172), and monitors (S-171).
+
+## The source model
+
+**Three shapes a source can take, one record they all produce.**
+
+1. **Pull** — a provider with a read API and a key (`Source`, below). Vapi today.
+2. **Import** — a file somebody already has (S-102: normalised JSON/JSONL; S-130: CSV with
+   a mapping). No key, no network, no vendor.
+3. **Push** — a webhook or a trace stream the provider or the user's own agent sends
+   (S-132 … S-134). Inbound only; graphify sends nothing back but a status code.
+
+**The seam (`engine/src/source.rs`, S-101).** One trait, no vendor's name in the file:
+
+```rust
+pub trait Source {
+    fn provider(&self) -> &'static str;                       // what orgs.provider holds
+    fn catalog(&self, org_id: i64) -> Pending<'_, Catalog>;   // tools + assistants, normalised
+    fn calls<'a>(&'a self, window: &'a Window, scope: &'a Scope<'a>)
+        -> Pending<'a, Vec<Record>>;                          // newest first, normalised
+}
+pub struct Record  { pub call: db::Call, pub tools: Vec<db::ToolCall> }
+pub struct Window  { pub last: usize, pub since: Option<String> }
+pub struct Scope<'a> { pub org_id: i64, pub transfer_tools: &'a HashSet<String> }
+pub struct Catalog { pub tools: Vec<db::Tool>, pub assistants: Vec<db::Assistant> }
+```
+
+A source returns rows; it never touches the database, the clock, or retention. `sync` owns
+all three, so retention (D-5), `synced_at` and the `--last` / `--since` arithmetic are
+written once and every provider inherits them. `sources::open(db, secrets, org)` is the
+only place a provider's name is turned into a `Source`; an org whose `provider` it does
+not know is an error naming the ones it does. `Pending` is a pinned boxed future, the same
+hand-made `dyn`-compatible shape `decide.rs` uses (S-71e).
+
+**The normalised call record.** It is the `calls` row that already exists (D-13: "`calls`
+is a generic call record"), plus its `tool_calls` rows. Nothing is added for D-14; three
+things are *named* that were implicit:
+
+| Column(s) | Meaning for every source | A source that cannot say |
+|---|---|---|
+| `id` | the provider's own call id, unchanged | — (required; a record without one is refused) |
+| `created_at`, `started_at`, `ended_at` | RFC 3339 UTC, millisecond precision, fixed width (string order = time order) | NULL; a source with epoch or RFC 2822 times converts in its own file |
+| `duration_s` | seconds, real | NULL — never 0 for "busy" |
+| `ended_reason` / `ended_group` | the provider's own code, verbatim / one of D-11's eleven groups, mapped in that provider's file | both NULL when the provider gave no code; group `other` when it gave one nobody has mapped |
+| `cost` + breakdown | USD. `cost_vapi` means "the platform's own fee" (renamed `cost_platform` by S-105) | NULL. Credits are **not** dollars: ElevenLabs `cost` (credits) stays out of `cost`; only `cost_fiat` may fill it |
+| `transferred`, `transfer_destination` | did the agent hand the call to a human/number | NULL when the source cannot tell; `false` only when it positively can |
+| `tool_calls`, `tool_failures`, rows in `tool_calls` | invocations the agent made | NULL (not 0) for a source with no tool data, e.g. Twilio |
+| `turns`, `lat_*` | per-turn latency, ms | NULL per component not reported |
+| `success_eval`, `summary`, `structured` | the provider's own post-call analysis | NULL |
+| `transcript` | one string of `Speaker: line` rows; speakers `User` and `AI` (what `rules.rs` already parses; `Bot` / `Assistant` accepted) | NULL |
+| `recording_url` | a URL, never audio | NULL |
+| `slim` | what no column holds, by allowlist, per provider | NULL |
+
+**What NULL means per source.** A chart over a column a source never fills shows "—" with
+the reason ("Twilio does not report tool calls"), not an empty bar and not a zero. That is
+S-108 (the capability list a source declares) and S-142 (the UI that reads it).
+
+**Identity.** `calls.id` is a primary key on its own today, and `upsert_call` is
+`INSERT OR REPLACE`: two orgs holding the same id would silently move the row. Vapi ids
+are UUIDs so it never bit; an import's ids are whatever the file says. S-102 refuses an id
+that already belongs to another org; S-104 makes the key `(org_id, id)`.
+
+## Must never, per provider (D-14 restates; it relaxes nothing)
+
+- **Read-only.** Every pull connector is a *data connector*: its file goes on
+  `DATA_CONNECTORS` in `engine/tests/outbound.rs` and may name no verb but `get` —
+  the same text guard, the same synthetic tests, and a wire test of its own against a
+  mock that accepts every method (the shape of
+  `every_request_the_data_connector_makes_is_a_get`). A connector is not merged without
+  all three. A provider whose only list endpoint is a POST (Retell) does **not** get on
+  the list by being useful: see A-3.
+- **No audio.** A `recording_url` is stored; no connector may name a recording, audio or
+  media *download* path, and each connector's test file asserts the paths it requested.
+  Imports carry URLs only; a record with inline audio is refused.
+- **Keys.** One secret name per provider, the provider's id (`vapi`, `elevenlabs`, …), on
+  `secrets::ORG_NAMES`, encrypted as D-6 says, env override per provider. A key appears
+  in exactly one place per connector — the auth header — and never in an error, a log, a
+  URL, argv, or the browser. Twilio's account SID is not a secret but its token is; both
+  are stored as secrets so neither is special-cased. A `file` org has no key at all.
+- **Cost before a model call.** Unchanged and provider-independent: import, sync and
+  webhooks are free; anything that calls a model (label, synthesize, ask, and S-135's
+  mapping suggestion) shows a cost and waits for a go. An import never triggers a model
+  call by itself.
+- **NULL, never 0.** Restated at the seam: a `Record` field a source did not report is
+  `None`. Each connector's test file has a "missing is NULL" test per numeric column it
+  maps, seen failing with a `unwrap_or(0)` in its place.
+- **Vocabulary.** A provider's words live in that provider's files; `source.rs`,
+  `sync.rs`, `queries.rs`, `rules.rs`, the brain and the UI name none. S-106 makes this a
+  test instead of a sentence.
+- **Retention.** D-5's 14-day cap applies to every source, including import: a file of
+  last year's calls is imported and then purged, and the import says how many it purged.
+  Whether imports should be allowed a longer window is the owner's call and is **not**
+  decided here (open question Q-1).
+
+## Amendments proposed (none approved; a step that needs one is blocked on it)
+
+- **A-3 — a read-only POST, one path, one file.** Retell's current list endpoint is
+  `POST /v3/list-calls` (verified above). Options: (a) refuse Retell pull and support it
+  through import and webhook only; (b) use the deprecated `GET /list-calls` while it
+  lasts; (c) allow `retell.rs` exactly one `.post(` to exactly one path, held by a wire
+  test that fails on any other path or verb — a third connector role beside Data and
+  Decision. **Recommendation: (a) now, (c) if the owner wants pull.** Blocks S-122.
+- **A-4 — an inbound endpoint that accepts a provider's POST.** D-4 said "webhook v2".
+  This is inbound, so the outbound rule is untouched, but it is a new attack surface on
+  a server that may be bound beyond localhost: per-org ingest token, signature check
+  where the provider signs, size cap, and the same slimming as a pull. Blocks S-132/133.
+- **A-5 — a notification connector.** A monitor that tells somebody (S-171) must send
+  something somewhere, which today's rules forbid outright. Proposed: a third list,
+  `NOTIFY_CONNECTORS`, one file, POST only, to a URL the operator typed, carrying counts
+  and never transcripts. Blocks S-171.
+
+## Open questions for the owner
+
+- **Q-1** Retention for imports (above). **Q-2** Is scoring / "was this call good" still
+  out (it is "Deliberately does not do" today, and every comparable tool does it)?
+  **Q-3** Which provider keys can the owner supply for probes — a connector step needs a
+  live probe recorded as a fixture, the way S-7 had one. **Q-4** A-3, A-4, A-5.
+
+## Workstreams
+
+Steps inside a workstream are ordered; workstreams run in parallel once **S-101** has
+landed, which is the only step everything depends on. `[Rust]` = Fable/Opus only, as
+before. Every connector step in WS-B additionally depends on **its probe**: one authorised
+read against a real account, by the owner, saved (scrubbed) as that connector's fixture.
+
+| WS | What | Steps | Can start |
+|---|---|---|---|
+| WS-0 | Ground: the suite is green on any date | S-100 | now |
+| WS-A | The seam and what it exposes | S-101, S-103 … S-110 | S-101 now; rest after it |
+| WS-B | Provider connectors | S-120 … S-125 | after S-101 + own probe |
+| WS-C | Import, push, export | S-102, S-130 … S-137 | S-102 after S-101; rest after S-102 |
+| WS-D | Cross-provider charts (UI) | S-140 … S-144 | after S-103 |
+| WS-E | Patterns across providers | S-150 … S-154 | after S-101 |
+| WS-F | Packaging and docs | S-160 … S-164 | now |
+| WS-G | What the research justifies | S-170 … S-173 | after S-102 |
+
+---
+
+# Step register — Expansion
+
+## WS-0 — Ground
+
+### S-100 — A fixture that does not age ☐
+
+**PR:** one. **Depends on:** nothing. **Research:** none.
+
+**Files:** `engine/tests/db.rs`.
+
+**Today:** `cargo test -q` on `main` is **red on 2026-12-27**: 407 pass, 3 fail, all in
+`engine/tests/db.rs` — `purging_a_call_by_age_takes_every_row_keyed_to_it`,
+`the_count_a_purge_returns_is_calls_not_rows`,
+`purging_an_org_takes_the_jobs_that_read_its_calls`. Each builds an "old" row dated 2020
+and a "new" row dated `2026-09-07`, purges at 30 days, and expects one row gone. On any day
+after 2026-10-07 the "new" row is old too and two rows go. The program is right; the
+fixture carried a date that was "recent" on the day it was written.
+
+**Change:** the "new" row is stamped from the clock (`graphify::now()`), the "old" row
+stays a fixed 2020 date. No assertion changes.
+
+**Acceptance:** WHEN `cargo test -q` runs on any date THEN the three tests SHALL pass, and
+they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
+
+**Must not:** touch `engine/src`; loosen an assertion; skip a test.
+
+---
+
+## WS-A — The seam `[Rust]`
+
+### S-101 — A source has a seam before it has a second provider `[Rust]` ☐
+
+**PR:** one. **Depends on:** S-100. **Research:** none.
+
+**Files:** `engine/src/source.rs` (new), `engine/src/sources/mod.rs` (new),
+`engine/src/sources/vapi.rs` (new), `engine/src/sync.rs`, `engine/src/assistants.rs`,
+`engine/src/cli.rs`, `engine/src/lib.rs`, `engine/tests/source.rs` (new), and the call
+sites in `engine/tests/sync.rs`, `engine/tests/sync_daily.rs`, `engine/tests/assistants.rs`.
+
+**Today:** `sync.rs` imports `vapi::fetch_calls_at` and `extract::extract` by name and
+carries a `base` and a `key`; `assistants.rs` fetches `tool`, `assistant` and `squad` and
+maps Vapi's JSON to rows in the same file that writes them; `cli.rs` has `vapi_key`. A
+second provider would mean an `if provider ==` in each of the three. D-13 named three
+Vapi-shaped files; `assistants.rs` is a fourth nobody listed.
+
+**Change:**
+1. `source.rs`: the trait and four plain structs in "The source model", and nothing else.
+   No vendor's name, no HTTP client, no database handle.
+2. `sources/vapi.rs`: `Vapi { base, key, retry }` implementing `Source` by calling the
+   unchanged `vapi.rs` client and the unchanged `extract::extract`; the catalog mapping
+   (`tool_row`, `assistant_row`, `system_prompt`, `structured_schema`,
+   `squad_assistants`) moves here from `assistants.rs`, byte for byte.
+3. `sources/mod.rs`: `PROVIDERS`, and `open(db, secrets, org) -> Box<dyn Source>` — the
+   one place a provider's name becomes a source. A NULL provider is `vapi`, as the
+   column's default has always said.
+4. `sync::run(db, &Opts { org, last, since }, &dyn Source)` and
+   `assistants::run(db, org, &dyn Source)`: the same statements in the same order, with
+   the two provider calls replaced by the trait's. `sync` stamps `synced_at`,
+   `assistants` stamps `fetched_at`.
+5. `cli.rs` asks `sources::open` instead of `vapi_key`. Messages unchanged.
+
+**Acceptance:** WHEN the existing `sync`, `sync_daily`, `assistants`, `vapi`, `extract`
+and `outbound` suites run with only their call sites edited THEN every test SHALL pass
+with its assertions untouched; AND WHEN `sync::run` is handed a source that is not Vapi
+(a fake in `engine/tests/source.rs`) THEN the same rows SHALL land, `synced_at` SHALL be
+stamped, and retention SHALL run; AND `source.rs` SHALL name no provider and no HTTP
+client, held by a test.
+
+**Must not:** change a request Vapi receives, a row that lands, or a message a person
+reads; edit `vapi.rs`, `extract.rs`, `ended_reason.rs` or `engine/tests/outbound.rs`'s
+lists; add a dependency; add a second real provider.
+
+### S-103 — An org says which provider it is `[Rust]` ☐
+**PR:** one. **Depends on:** S-101. **Files:** `engine/src/server.rs`,
+`engine/src/secrets.rs`, `engine/src/db.rs`, `ui/src/Settings.tsx`.
+**Today:** `POST /api/orgs` takes a name; every org is `vapi` by column default;
+`ORG_NAMES = ["vapi"]`. **Change:** `provider` on create, validated against
+`sources::PROVIDERS`, immutable afterwards; `GET /api/sources` lists providers with the
+secret names each needs; `ORG_NAMES` is derived per provider so an org can only hold its
+own provider's key; Settings shows a provider picker and only that provider's key fields.
+**Acceptance:** WHEN an org is created with an unknown provider THEN 400 naming the known
+ones; WHEN a `file` org is PUT a `vapi` secret THEN 400. **Must not:** let a provider
+change on an org that holds calls; return a key.
+
+### S-104 — A call id belongs to its org `[Rust]` ☐
+**PR:** one. **Depends on:** S-101. **Files:** `engine/migrations/0005_*.sql`,
+`engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`. **Today:** `calls.id`
+is the primary key alone and every child table keys on `call_id`. **Change:** primary key
+`(org_id, id)`; child tables gain `org_id`; every join and purge carries it; migration
+copies rows, verified by row counts before and after. **Acceptance:** WHEN two orgs hold a
+call with the same id THEN both rows exist and neither org's query sees the other's.
+**Must not:** lose a row in migration; widen a query across orgs.
+
+### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☐
+**PR:** one. **Depends on:** S-101. **Files:** migration, `db.rs`, `queries.rs`,
+`extract.rs`, `ui/src`. **Today:** a provider's name is a column name, read by
+`queries.rs` and the UI — a standing breach of D-13. **Change:** `ALTER TABLE … RENAME
+COLUMN`; API field renamed; UI label "Platform fee". **Acceptance:** `grep -ri vapi
+engine/src/queries.rs ui/src` returns nothing but connector labels. **Must not:** change a
+number on any chart.
+
+### S-106 — A provider's words stay in a provider's files `[Rust]` ☐
+**PR:** one. **Depends on:** S-105. **Files:** `engine/tests/vocabulary.rs` (new),
+`brain/tests/`. **Today:** Must-never #6 is a sentence. **Change:** a table of
+`provider → (its files, its words)`; a tree walk failing when a word appears outside its
+files in `engine/src`, `brain/src`, `brain/baml_src`, `ui/src`; synthetic tests on the
+rule itself (S-72's lesson). **Acceptance:** adding `"endedReason"` to `queries.rs` fails
+the suite. **Must not:** pass by listing exceptions without a reason beside each.
+
+### S-107 — Connectors live under `engine/src/sources/<provider>/` `[Rust]` ☐
+**PR:** one. **Depends on:** S-106. **Change:** `vapi.rs`, `extract.rs`,
+`ended_reason.rs` move to `sources/vapi/{client,extract,ended}.rs`; `outbound.rs` and
+`vocabulary.rs` lists follow; re-exports keep test imports stable for one release.
+**Acceptance:** suites green with only paths edited. **Must not:** change a line of logic
+in a moved file.
+
+### S-108 — What a source can and cannot report `[Rust]` ☐
+**PR:** one. **Depends on:** S-103. **Change:** `Source::reports() -> &'static [Field]`
+(an enum over the normalised columns); `GET /api/sources` carries it; a conformance test
+asserts a connector never fills a column it does not declare and that a declared column is
+non-NULL on its fixture. **Acceptance:** Twilio (when it exists) declares no transcript
+and the API says so. **Must not:** let a capability stand in for a value — a declared
+column may still be NULL on a given call.
+
+### S-109 — "Test connection" goes through the seam `[Rust]` ☐
+**PR:** one. **Depends on:** S-103. **Change:** `Source::check()` — one cheap read per
+provider; `server.rs` stops naming `vapi`. **Must not:** make a call that costs money or
+a model call (S-74 #7).
+
+### S-110 — The drawer's timeline is ours `[Rust]` ☐
+**PR:** one. **Depends on:** S-104. **Change:** `slim` v2: a normalised
+`timeline[] = {at_s, role: user|agent|tool_call|tool_result|system, text, name, failed}`
+written by every source; the call drawer reads it and nothing provider-shaped.
+**Must not:** store a key nobody named (S-48); store caller PII with no reader.
+
+---
+
+## WS-B — Provider connectors `[Rust]`
+
+Each is one PR with: the client file on `DATA_CONNECTORS`, its extract and ended-reason
+map, a scrubbed fixture from the owner's probe, the conformance tests of S-108, a wire
+test that every request is a GET and none names an audio path, and a "missing is NULL"
+test per numeric column.
+
+### S-120 — ElevenLabs Agents ☐
+**Depends on:** S-101, S-103, probe. **Research:** verified from the vendor SDK (above);
+`page_size` cap and the audio path are to be confirmed by the probe. **Change:**
+`GET /v1/convai/conversations` paged by `cursor` with `call_start_after_unix` for
+`since`, then one `GET /v1/convai/conversations/{id}` per new conversation (N+1, bounded
+by `--last`, retried like Vapi). Times from unix seconds. `termination_reason` → groups.
+`cost` (credits) is not dollars and stays out of `cost`; `cost_fiat` fills it when
+present. **Must not:** call the same paths' `DELETE` / `POST` (the SDK has both); fetch
+audio.
+
+### S-121 — Twilio Voice (the telephony leg) ☐
+**Depends on:** S-101, S-103, S-108, probe. **Research:** verified from Twilio's OpenAPI.
+**Change:** `GET …/Calls.json` paged by `next_page_uri`; RFC 2822 → RFC 3339; `duration`
+string → `duration_s` (empty → NULL); `price` string → `cost_transport` only when
+`price_unit` is USD, else NULL; `status` → groups. No transcript, tools, latency or
+analysis: all NULL and declared so. **Must not:** fetch `Recordings` media; present a
+Twilio org as an agent-analytics org without S-142's "not reported" state.
+
+### S-122 — Retell ☐ (blocked on A-3)
+**Depends on:** S-101, S-103, A-3, probe. **Research:** verified from the vendor SDK.
+**Change (if A-3 option c):** `retell.rs` with one `.post(` to `/v3/list-calls` and
+nothing else; `disconnection_reason` (41 codes) → groups; `latency.e2e` → `lat_turn_*`;
+`call_cost.combined_cost` is **cents** per the SDK's field naming — to be confirmed by
+probe before it is divided by anything. **Must not:** name `update-call`, `delete-call`,
+`stop-call` or any create path.
+
+### S-123 — Bland ☐ · S-124 — Synthflow ☐ · S-125 — LiveKit Cloud sessions ☐
+**Depends on:** S-101, S-103, probe, **and a research step first**: none of the three is
+verified beyond a search result. Each starts by reading the vendor's reference from a
+machine that can reach it, recording URL + date here, and only then gets a full step.
+LiveKit additionally waits on the Cloud API leaving beta or the owner accepting the risk.
+
+---
+
+## WS-C — Import, push, export
+
+### S-102 — A file of calls is a source `[Rust]` ☐
+
+**PR:** one. **Depends on:** S-101. **Research:** none (the format is ours).
+
+**Files:** `engine/src/import.rs` (new), `engine/src/sources/mod.rs`,
+`engine/src/sources/file.rs` (new), `engine/src/db.rs`, `engine/src/cli.rs`,
+`engine/src/lib.rs`, `engine/tests/import.rs` (new),
+`engine/tests/fixtures/import_calls.jsonl` (new), `README.md`.
+
+**Today:** the only way a call enters graphify is a Vapi key. Somebody on Pipecat, on
+OpenAI Realtime, on a platform with no connector, or with an export from last week has no
+way in.
+
+**Change:**
+1. **The record, v1** — one JSON object per call, as a JSON array or as JSON Lines. Keys
+   are the normalised column names: `id` (required), `created_at`, `started_at`,
+   `ended_at`, `duration_s`, `assistant_id`, `assistant_version`, `phone_number_id`,
+   `call_type`, `status`, `ended_reason`, `ended_group`, `cost`, `cost_stt`, `cost_llm`,
+   `cost_tts`, `cost_platform`, `cost_transport`, `cost_analysis`, `llm_prompt_tokens`,
+   `llm_completion_tokens`, `llm_cached_tokens`, `tts_characters`, `transferred`,
+   `transfer_destination`, `success_eval`, `summary`, `structured` (object), `transcript`
+   (string) **or** `turns` (`[{role: user|agent|system, text}]`, rendered to the
+   `User:` / `AI:` rows the rule engine reads), `turn_latencies_ms` (numbers → `turns`,
+   avg, p50, p95), `recording_url`, `tool_calls` (`[{name, seconds_from_start, failed,
+   arguments, result}]`).
+2. **Strict, and all-or-nothing.** An unknown key, a wrong type, a missing `id`, an
+   `ended_group` outside D-11's eleven, a timestamp that is not RFC 3339, both
+   `transcript` and `turns`, or a duplicate `id` in the file is an error naming the
+   record number and the key — and **nothing is written**. A key that is absent is NULL.
+   A key present as `null` is NULL. Nothing is defaulted to 0.
+3. **Derived only where Vapi's path derives too:** `duration_s` from `started_at` and
+   `ended_at` when not given; `ended_group` is `other` when a reason is given without a
+   group; `tool_calls` / `tool_failures` counts from the `tool_calls` array when given
+   (absent array → NULL counts, empty array → 0).
+4. **`graphify import --org NAME --file PATH [--create]`.** The org must be a `file` org;
+   `--create` makes one. An id that already belongs to a *different* org is refused
+   (until S-104). Rows go through the same `store` the pull uses, then the same retention.
+   Prints `org NAME: imported N, M total, purged P`.
+5. **`sources/file.rs`**: the `file` provider as a `Source` that pulls nothing, so
+   `graphify sync --org all` still applies retention and re-runs rules for an imported
+   org instead of failing on a missing key.
+
+**Acceptance:** WHEN a JSONL file of call records is imported into a `file` org THEN each
+record SHALL land as a `calls` row with its `tool_calls` rows, every key the file did not
+carry SHALL be NULL, and a rule over `ended_groups`, a tool name or a user phrase SHALL
+match those calls with no model call; AND WHEN any record is invalid THEN the command
+SHALL fail naming it and the database SHALL be unchanged.
+
+**Must not:** make a request; read or accept a key; accept audio or a non-URL
+`recording_url`; write a partial file; default a number; call a model.
+
+### S-130 — CSV, with a mapping `[Rust]` ☐
+**Depends on:** S-102. **Change:** `graphify import --csv PATH --map map.json` where the
+map is `{column → record key}` plus per-column transforms from a closed list (`epoch_s`,
+`epoch_ms`, `rfc2822`, `cents`, `bool`). Unmapped columns are reported, not stored.
+**Must not:** guess a mapping (that is S-135, with a cost shown).
+
+### S-131 — Import in the browser `[Rust]` + UI ☐
+**Depends on:** S-102, S-103. **Change:** `POST /api/orgs/{id}/import` (our own server
+accepting a POST is not an outbound request), size-capped, same validation, a dry-run
+that returns what would land and what would be purged; Settings gets a drop zone.
+**Must not:** hold the whole DB lock while parsing.
+
+### S-132 — A webhook receiver `[Rust]` ☐ (blocked on A-4)
+**Depends on:** S-102, A-4. **Change:** `POST /api/ingest/{org}` taking the record v1,
+authenticated by a per-org ingest token (a secret; shown once), body cap, same validation.
+### S-133 — Provider webhook adapters `[Rust]` ☐ (blocked on A-4, research)
+Vapi end-of-call report, Retell `call_analyzed`, ElevenLabs `post_call_transcription` →
+record v1, each verifying its provider's signature. All three payloads are unverified.
+
+### S-134 — Trace ingest for self-hosted frameworks ☐ (research first)
+**Depends on:** S-132. Pipecat and LiveKit Agents export OpenTelemetry; a session's spans
+become one record (turns, per-turn latency, tool calls). Research step: read both
+exporters' span schemas; decide OTLP/HTTP receiver vs. a file of spans.
+
+### S-135 — A model proposes the mapping ☐
+**Depends on:** S-130. BAML `MapColumns(headers, 5 sample rows, record keys)` → mapping +
+confidence; cost shown, explicit go; the result is a `map.json` a person reads before any
+row is written. **Must not:** send more than the sample rows; run without a go.
+
+### S-136 — Export `[Rust]` ☐
+**Depends on:** S-102. `graphify export --org NAME` writes record v1 JSONL; an
+export-then-import round trip is a test.
+
+### S-137 — Emit helpers ☐
+**Depends on:** S-102. A documented ~50-line Python snippet per framework (Pipecat,
+LiveKit Agents, OpenAI Realtime) that writes record v1 lines from the app that held the
+session. Docs and examples, not a dependency.
+
+---
+
+## WS-D — Cross-provider charts (load the `dataviz` skill first)
+
+### S-140 — Provider on every row, and a filter `[Rust]` + UI ☐
+**Depends on:** S-103. `provider` on `/api/orgs`, the call table and the filter bar.
+### S-141 — Compare sources ☐
+**Depends on:** S-140. Ended group, turn latency p50/p95, cost per minute and transfer
+rate, side by side per org/provider over one window — normalised columns only.
+### S-142 — "Not reported by this source" ☐
+**Depends on:** S-108. A chart whose column a source never fills renders the reason
+instead of an empty plot; a mixed selection says which orgs are missing from the series.
+**Must not:** draw a zero for a NULL, or average over orgs that cannot report.
+### S-143 — All orgs at once ☐
+**Depends on:** S-140. An overview across orgs (today every view is one org).
+### S-144 — Money that can be compared `[Rust]` ☐
+**Depends on:** S-141. `cost_currency` beside `cost`; non-USD and credits are shown in
+their own unit and excluded from cross-org sums with a note. **Must not:** convert
+currency (no rate source, no outbound request).
+
+---
+
+## WS-E — Patterns across providers
+
+### S-150 — The wizard asks for a source, not for Vapi ☐
+**Depends on:** S-103. Config step reads the org's provider; "read the agent's prompt" is
+offered only when the source has a catalog, else a paste box.
+### S-151 — A rule knows which words are portable `[Rust]` ☐
+**Depends on:** S-101. `ended_reasons` are a provider's codes; `rule-check` warns when a
+rule using them is applied to another provider's org, and `SynthesizeRule` is told to
+prefer `ended_groups`.
+### S-152 — Copy a pattern to another org ☐
+**Depends on:** S-151. Re-validated against that org's own sample (labels cost money:
+cost shown, go required); agreement recorded per org.
+### S-153 — No provider's name in a prompt ☐
+**Depends on:** S-106. The brain's BAML and Python name no provider; a test holds it.
+### S-154 — Speakers are normalised at the seam `[Rust]` ☐
+**Depends on:** S-110. Each source maps its roles to `User` / `AI`; `rules.rs` stops
+accepting synonyms.
+
+---
+
+## WS-F — Packaging and docs
+
+### S-160 — Say what it is now ☐
+README, `Cargo.toml` description, CLI `about`, `.claude/CLAUDE.md` first paragraph.
+### S-161 — How to write a connector ☐
+`docs/connectors.md`: the checklist in WS-B, a template file, the conformance kit.
+### S-162 — Releases ☐
+Tagged builds: binaries per platform and a container image, from CI.
+### S-163 — `graphify demo` `[Rust]` ☐
+**Depends on:** S-102. A synthetic, clearly labelled dataset imported into a `demo` org,
+so the dashboard can be seen with no key.
+### S-164 — `graphify doctor` `[Rust]` ☐
+Per org: provider, key present, last sync, rows, what the source cannot report.
+
+---
+
+## WS-G — What the research justifies
+
+### S-170 — A read-only MCP server `[Rust]` ☐
+**Depends on:** S-104. Tools over the normalised store: list calls, stats, pattern counts.
+No tool writes, none returns a key, none calls a model.
+### S-171 — Monitors ☐ (blocked on A-5)
+A threshold on a chart or a pattern count, evaluated at sync; notification per A-5.
+### S-172 — Matched calls as a regression set `[Rust]` ☐
+**Depends on:** S-136. Export the calls a pattern matched as test cases (JSONL) for the
+simulators the research found. A file; nothing is sent.
+### S-173 — Per-turn latency waterfall ☐
+**Depends on:** S-110, S-142. For sources that report component latency per turn.
