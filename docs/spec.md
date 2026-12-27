@@ -8262,7 +8262,7 @@ they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
 
 ## WS-A — The seam `[Rust]`
 
-### S-101 — A source has a seam before it has a second provider `[Rust]` ☐
+### S-101 — A source has a seam before it has a second provider `[Rust]` ☑
 
 **PR:** one. **Depends on:** S-100. **Research:** none.
 
@@ -8303,6 +8303,73 @@ client, held by a test.
 **Must not:** change a request Vapi receives, a row that lands, or a message a person
 reads; edit `vapi.rs`, `extract.rs`, `ended_reason.rs` or `engine/tests/outbound.rs`'s
 lists; add a dependency; add a second real provider.
+
+**Files (as built):** `engine/src/source.rs` (new, 77 lines), `engine/src/sources/mod.rs`
+(new), `engine/src/sources/vapi.rs` (new; the catalog mapping moved from `assistants.rs`
+unchanged but for `fetched_at`), `engine/src/sync.rs`, `engine/src/assistants.rs`,
+`engine/src/cli.rs`, `engine/src/lib.rs`, `engine/tests/source.rs` (new, 11 tests).
+`engine/tests/sync.rs` and `engine/tests/assistants.rs` each gained one local shim (their
+old `Opts` and `run`, now building a `Vapi` source) and **no test body or assertion in
+either changed**. `vapi.rs`, `extract.rs`, `ended_reason.rs`, `engine/tests/outbound.rs`
+and `engine/Cargo.toml` are unedited.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `store` stops stamping `synced_at` | `sync_writes_what_any_source_hands_it`, and the old `sync_stamps_the_row_the_extractor_left_null` |
+| 2 | the Vapi source ignores `window.since` | `an_explicit_since_ignores_what_is_already_stored` (old suite) |
+| 3 | the catalog refreshed after the calls instead of before | `the_catalog_is_stored_before_the_calls_are_asked_for` |
+| 4 | a vendor's name written into `source.rs` | `the_seam_names_no_platform_and_no_client` |
+| 5 | the Vapi source hands the extractor an empty transfer-tool set | **nothing**, first time — see (a) |
+
+**Verified:** `cargo test -q` 421 passed over 23 suites (410 over 22 at S-74, with 3 of
+those red before S-100); `cargo clippy --all-targets -- -D warnings` clean.
+
+**Learned:**
+
+**(a) The refactor's most likely casualty had no test, and never had.** Break 5 cut the
+one thread that crosses the seam in the other direction — the stored catalog telling the
+extractor which tools are transfers — and all 420 tests stayed green. `extract`'s own
+tests pass a set in by hand; `assistants`' tests check the set is stored; nothing drove
+catalog → sync → extractor → row. It was equally uncovered before this step, which is why
+"the old suites pass unchanged" was not evidence of no behaviour change here.
+`a_transfer_only_the_catalog_can_name_survives_the_seam` now drives it through a mock.
+
+**(b) A break run on the wrong tree looks exactly like a break nothing catches.** The
+first pass of breaks 2 and 5 printed no failures because a careless `git checkout --` had
+restored `sync.rs` from HEAD and the crate no longer compiled — and a filter that greps
+for `FAILED` prints nothing for a compile error. One of the two "holes" was real and one
+was not. The break harness now prints `^error` lines too. S-71 found a break red for the
+wrong reason; this is a break *green* for the wrong reason.
+
+**(c) Two failure orderings moved, and that is a behaviour change, stated rather than
+hidden.** A source returns its whole catalog, and its whole page of calls, before `sync`
+writes any of it. Before: a failing `GET /assistant` left the tools already written, and
+a call with no `id` in the middle of a page left the calls before it written. Now neither
+writes anything. Both are the safer direction (a failed sync changes nothing) and neither
+had a test saying otherwise, but it is not "byte for byte".
+
+**(d) `assistants.rs` was a fourth Vapi-shaped file nobody had listed.** D-13 named
+three. The seam found the fourth by needing somewhere to put it; its mapping now lives in
+`sources/vapi.rs` and `assistants.rs` names no provider.
+
+**(e) A source that cannot touch the database cannot get retention wrong.** The trait
+could have taken `&mut Db`. Returning rows instead means the clock, `--last` arithmetic
+and the purge exist once, and `retention_applies_to_whatever_a_source_returns` is true of
+every connector that will ever be written, including ones nobody here reviews.
+
+**Not done:**
+- **`server.rs` still names Vapi**: "test connection" calls `vapi::fetch_all_at` directly
+  and reads the `vapi` secret (S-109). The server never syncs, so it did not need the seam.
+- **`secrets::ORG_NAMES` is still `["vapi"]`** and an org's provider still cannot be set
+  through the API (S-103).
+- **Not `Send`.** `Pending` is a non-`Send` future because `sync` holds `&mut Db` across
+  the await, as it always did. A server-side sync would need that revisited.
+- **No capability declaration** (S-108), no `check` (S-109), no vocabulary guard beyond
+  the one file (S-106), and the Vapi files have not moved (S-107).
+- **`cargo fmt --check` is not clean on `main`** and is not in CI; new files follow the
+  surrounding style but were not machine-formatted.
 
 ### S-103 — An org says which provider it is `[Rust]` ☐
 **PR:** one. **Depends on:** S-101. **Files:** `engine/src/server.rs`,

@@ -16,6 +16,8 @@ pub mod rules;
 pub mod schedule;
 pub mod secrets;
 pub mod server;
+pub mod source;
+pub mod sources;
 pub mod sync;
 pub mod ui;
 pub mod vapi;

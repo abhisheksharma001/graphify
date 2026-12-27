@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, db, jobs, rules, schedule, secrets, server, sync, vapi};
+use graphify::{assistants, auth, db, jobs, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -133,14 +133,9 @@ impl Cli {
             }
             Command::Assistants { org } => {
                 let db = db::Db::open(db::default_path())?;
-                let key = vapi_key(&db, &org)?;
-                let opts = assistants::Opts {
-                    org,
-                    base: vapi::DEFAULT_BASE.to_string(),
-                    key,
-                };
-                let report =
-                    tokio::runtime::Runtime::new()?.block_on(assistants::run(&db, &opts))?;
+                let source = source_for(&db, &org)?;
+                let report = tokio::runtime::Runtime::new()?
+                    .block_on(assistants::run(&db, &org, source.as_ref()))?;
                 for name in &report.names {
                     println!("{name}");
                 }
@@ -209,15 +204,14 @@ const ALL: &str = "all";
 /// `GRAPHIFY_DAILY_CAP_USD`.
 fn sync_org(org: &str, last: usize, since: Option<String>) -> Result<()> {
     let mut db = db::Db::open(db::default_path())?;
-    let key = vapi_key(&db, org)?;
+    let source = source_for(&db, org)?;
     let opts = sync::Opts {
         org: org.to_string(),
         last,
         since,
-        base: vapi::DEFAULT_BASE.to_string(),
-        key,
     };
-    let report = tokio::runtime::Runtime::new()?.block_on(sync::run(&mut db, &opts))?;
+    let report =
+        tokio::runtime::Runtime::new()?.block_on(sync::run(&mut db, &opts, source.as_ref()))?;
     println!("{report}");
 
     // The cap is read here rather than out there, so a `GRAPHIFY_DAILY_CAP_USD` nobody can
@@ -236,19 +230,14 @@ fn sync_org(org: &str, last: usize, since: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// The org's Vapi key: the environment first, then the encrypted store. This is what S-11
-/// deferred to S-12 — until the API existed there was no way to put a key in the store, so
-/// there was nothing to read. The environment still wins, so a setup that worked before
-/// works unchanged.
-fn vapi_key(db: &db::Db, org: &str) -> Result<String> {
+/// The org's source, holding its key: the environment first, then the encrypted store.
+/// Which source an org uses, and what key that takes, is `sources::open`'s to say.
+fn source_for(db: &db::Db, org: &str) -> Result<Box<dyn graphify::source::Source>> {
     let Some(row) = db.org_by_name(org)? else {
         bail!("no org named {org}");
     };
     let store = secrets::Secrets::open(secrets::default_key_path())?;
-    match store.get(db, Some(row.id), "vapi")? {
-        Some(key) => Ok(key.expose().to_string()),
-        None => bail!("no Vapi key for org {org}: set VAPI_API_KEY or store one via the API"),
-    }
+    sources::open(db, &store, &row)
 }
 
 fn read(path: &Path) -> Result<String> {

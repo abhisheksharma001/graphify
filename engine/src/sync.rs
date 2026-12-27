@@ -1,5 +1,5 @@
-//! `graphify sync`: pull calls from Vapi, extract them into rows, drop what retention no
-//! longer covers. This is the first place the client (S-7) and the extractor (S-8) meet.
+//! `graphify sync`: pull calls from the org's source, write them, drop what retention no
+//! longer covers. Which source that is, is not this file's business (`source.rs`, S-101).
 //!
 //! Two bounds decide what gets fetched, and they mean different things. `--last N` is a
 //! target size for the org, so rows already stored count against it. `--since DATE` is a
@@ -8,12 +8,11 @@
 
 use crate::assistants;
 use crate::db::Db;
-use crate::extract::extract;
 use crate::jobs;
 use crate::now;
 use crate::rules;
 use crate::secrets::Secrets;
-use crate::vapi::{fetch_calls_at, FetchOpts, Retry};
+use crate::source::{Record, Scope, Source, Window};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::fmt;
@@ -29,8 +28,6 @@ pub struct Opts {
     pub org: String,
     pub last: usize,
     pub since: Option<String>,
-    pub base: String,
-    pub key: String,
 }
 
 /// What one sync did, in the shape the spec prints it.
@@ -52,7 +49,7 @@ impl fmt::Display for Report {
     }
 }
 
-pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
+pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report> {
     let Some(org) = db.org_by_name(&opts.org)? else {
         bail!("no org named {}", opts.org);
     };
@@ -71,15 +68,7 @@ pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
     // recognise a transfer that `endedReason` alone does not name, so a stale tools table
     // silently under-counts transfers on every call written below. The counts are dropped
     // on purpose: this is a precondition of extracting, not something `sync` was asked for.
-    assistants::run(
-        db,
-        &assistants::Opts {
-            org: opts.org.clone(),
-            base: opts.base.clone(),
-            key: opts.key.clone(),
-        },
-    )
-    .await?;
+    assistants::run(db, &opts.org, source).await?;
 
     let stored = db.count_calls(org.id)?;
     let budget = match opts.since {
@@ -89,26 +78,22 @@ pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
     let since = match &opts.since {
         Some(s) => Some(s.clone()),
         // `max()` over TEXT is lexicographic, which is chronological for the fixed-width
-        // UTC instants Vapi returns — the same property the `createdAtLt` cursor rests on.
+        // UTC instants every source returns — the property a source's own cursor rests on.
         None => db.newest_call_created_at(org.id)?,
     };
 
     if budget > 0 {
-        let fetch = FetchOpts {
+        let window = Window {
             last: budget,
             since,
-            ..FetchOpts::default()
         };
-        let calls = fetch_calls_at(&opts.base, &opts.key, &fetch, Retry::default()).await?;
-
         let transfer_tools = db.transfer_tool_names(org.id)?;
-        let synced_at = now();
-        for raw in &calls {
-            let (mut call, tools) = extract(raw, org.id, &transfer_tools)?;
-            call.synced_at = Some(synced_at.clone());
-            db.upsert_call(&call)?;
-            db.replace_tool_calls(&call.id, &tools)?;
-        }
+        let scope = Scope {
+            org_id: org.id,
+            transfer_tools: &transfer_tools,
+        };
+        let records = source.calls(&window, &scope).await?;
+        store(db, records)?;
     }
 
     // Counted, not assumed: a call that was already stored adds nothing to `new`, however
@@ -127,6 +112,18 @@ pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
         total: db.count_calls(org.id)?,
         purged,
     })
+}
+
+/// Write what a source handed over, stamped with one reading of the clock. The one way a
+/// call reaches the database, whichever source it came from.
+pub fn store(db: &mut Db, records: Vec<Record>) -> Result<()> {
+    let synced_at = now();
+    for Record { mut call, tools } in records {
+        call.synced_at = Some(synced_at.clone());
+        db.upsert_call(&call)?;
+        db.replace_tool_calls(&call.id, &tools)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

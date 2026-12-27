@@ -1,6 +1,7 @@
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use graphify::db::Db;
-use graphify::sync::{run, Opts};
+use graphify::sources::vapi::Vapi;
+use graphify::sync::{self, Report};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -141,6 +142,25 @@ impl Fixture {
             .collect::<rusqlite::Result<_>>()
             .unwrap()
     }
+}
+
+/// What these tests have always said: an org, a window, and where its Vapi account is.
+/// S-101 put the account behind `Source`; this is the only place that changed.
+struct Opts {
+    org: String,
+    last: usize,
+    since: Option<String>,
+    base: String,
+    key: String,
+}
+
+async fn run(db: &mut Db, o: &Opts) -> anyhow::Result<Report> {
+    let opts = sync::Opts {
+        org: o.org.clone(),
+        last: o.last,
+        since: o.since.clone(),
+    };
+    sync::run(db, &opts, &Vapi::at(&o.base, &o.key)).await
 }
 
 fn opts(server: &MockServer, last: usize) -> Opts {
