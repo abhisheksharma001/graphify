@@ -9446,8 +9446,49 @@ person has to remember, and why S-134's trace ingest is the sturdier route for b
 
 ## WS-D — Cross-provider charts (load the `dataviz` skill first)
 
-### S-140 — Provider on every row, and a filter `[Rust]` + UI ☐
+### S-140 — Provider on every row, and a filter `[Rust]` + UI ☑
 **Depends on:** S-103. `provider` on `/api/orgs`, the call table and the filter bar.
+
+**Files (as built):** `engine/src/queries.rs` (`Filters.provider`, `CallRow.provider`,
+`providers`), `engine/src/sources/mod.rs` (`DEFAULT`), `engine/src/server.rs`
+(`list_orgs`), `engine/tests/across.rs` (new, 4 tests), `ui/src/filters.ts`
+(`provider`, `providersOf`, `withProvider`), `ui/src/FilterBar.tsx` (the Source select),
+`ui/src/CallTable.tsx` + `ui/src/pdf/calls.ts` (the Source column),
+`ui/src/pdf/selection.ts`, `ui/src/api.ts`, `ui/src/FilterBar.test.tsx` (new, 5 tests).
+
+**As built.** A call does not say where it came from; its org does. So `provider` is not
+a column of `calls`: `/api/calls` and `/api/calls/{id}` carry the org's word on each row,
+and `?provider=` is `org_id IN (the orgs on that source)`, on every endpoint that takes
+the filter set. `/api/orgs` now never sends a NULL provider: a row from before the column
+meant anything goes out as what `sources::provider_of` says it means. The filter bar gains
+a Source select built from the orgs' own providers; choosing one narrows the Org select
+and moves to the first org on it if the current one is not.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the filter compares `provider` without the NULL rule | `an_org_with_no_provider_in_its_row_is_on_the_first_source_everywhere`: `left: [] right: ["o-1"]` (and the filter test, which then matched every org) |
+| 2 | rows are not stamped with the org's provider | `every_call_row_says_which_source_its_org_is_on`: `left: Null right: "vapi"` |
+
+**Verified:** `cargo test -q` 577 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 75 passed.
+
+**Learned:**
+- **`provider` was already on `/api/orgs`** (S-103); what was missing was the NULL. The
+  UI's type said `string | null` and every reader would have had to know the default.
+- **An unknown provider is a 400, not an empty list.** `?provider=carrier-pigeon` naming
+  no org would answer "no calls" and be believed; the parser refuses it with the list of
+  sources this build knows, the same words `POST /api/orgs` uses.
+- **The filter and the org are both sent.** The bar never offers an org off the chosen
+  source, but a hand-typed `?org=1&provider=file` is answered with nothing rather than
+  with org 1's calls.
+
+**Not done:**
+- **The Source select filters orgs, not calls, on the one-org screens.** Dashboard,
+  Patterns and Ask are still one org at a time; a selection that spans orgs is S-141 and
+  S-143.
+
 ### S-141 — Compare sources ☐
 **Depends on:** S-140. Ended group, turn latency p50/p95, cost per minute and transfer
 rate, side by side per org/provider over one window — normalised columns only.

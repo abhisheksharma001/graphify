@@ -51,6 +51,7 @@ export default function CallTable({
             <thead>
               <tr>
                 <th>Started</th>
+                <th>Source</th>
                 <th className="name">Assistant</th>
                 <th>Duration</th>
                 <th className="ended">Ended</th>
@@ -69,6 +70,7 @@ export default function CallTable({
                       {row.created_at ? full.format(new Date(row.created_at)) : DASH}
                     </button>
                   </td>
+                  <td>{row.provider ?? DASH}</td>
                   <td className="name">{row.assistant_name ?? row.assistant_id ?? DASH}</td>
                   <td>{seconds(row.duration_s)}</td>
                   {/* The swatch carries the group; the words carry the reason. Text never

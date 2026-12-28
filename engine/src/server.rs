@@ -296,8 +296,14 @@ async fn list_notices(State(app): State<App>) -> Result<Response, ApiError> {
     Ok(Json(json!({ "notices": notices, "dropped": dropped })).into_response())
 }
 
+/// Every org, each saying which source it is on (S-140). A row from before the column
+/// meant anything holds NULL there; what goes out is what that NULL means, so no reader
+/// of this list has to know the rule.
 async fn list_orgs(State(app): State<App>) -> Result<Response, ApiError> {
-    let orgs = app.db().list_orgs()?;
+    let mut orgs = app.db().list_orgs()?;
+    for org in &mut orgs {
+        org.provider = Some(sources::provider_of(org).to_string());
+    }
     Ok(Json(orgs).into_response())
 }
 

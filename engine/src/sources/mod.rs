@@ -11,6 +11,10 @@ use anyhow::{bail, Result};
 /// What `orgs.provider` may hold.
 pub const PROVIDERS: [&str; 2] = [vapi::NAME, file::NAME];
 
+/// What an org row with no provider in it means: the first provider there was, which is
+/// what the column's default has always said.
+pub const DEFAULT: &str = PROVIDERS[0];
+
 /// What there is to know about a provider before any org uses it: the word for it, and
 /// the names of the secrets an org on it holds (S-103). A provider with no key has none,
 /// and an org on it can therefore be handed none.
@@ -55,7 +59,7 @@ pub fn secret_names(provider: &str) -> &'static [&'static str] {
 /// The provider an org row means. The column defaults to the first provider there ever
 /// was, and a NULL in it predates the column meaning anything.
 pub fn provider_of(org: &Org) -> &str {
-    org.provider.as_deref().unwrap_or(vapi::NAME)
+    org.provider.as_deref().unwrap_or(DEFAULT)
 }
 
 /// The source for an org, holding whatever it needs to read that org's account.

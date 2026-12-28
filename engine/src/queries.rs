@@ -8,6 +8,7 @@
 //! wrong chart nobody could spot.
 
 use crate::db::Db;
+use crate::sources;
 use crate::timeline;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Datelike, Duration, TimeZone, Timelike, Utc};
@@ -39,6 +40,10 @@ const MAX_BUCKETS: i64 = 5_000;
 #[derive(Debug, Default, PartialEq)]
 pub struct Filters {
     pub org: Option<i64>,
+    /// Only the calls of orgs on this source (S-140). The word is what an org's `provider`
+    /// holds; one this build does not know is refused when the query is read, because a
+    /// typo that matched no org would answer "no calls" and be believed.
+    pub provider: Option<String>,
     /// Repeatable. Several ids mean "any of these", not "all of these".
     pub assistant_ids: Vec<String>,
     pub since: Option<String>,
@@ -67,6 +72,15 @@ impl Filters {
             }
             match k.as_ref() {
                 "org" => f.org = Some(v.parse().context("org must be an org id")?),
+                "provider" => {
+                    if !sources::PROVIDERS.contains(&v.as_str()) {
+                        bail!(
+                            "unknown provider {v}; this build knows {}",
+                            sources::PROVIDERS.join(", ")
+                        );
+                    }
+                    f.provider = Some(v);
+                }
                 "assistant_id" => f.assistant_ids.push(v),
                 "since" => f.since = Some(instant(&v)?),
                 "until" => f.until = Some(instant(&v)?),
@@ -246,6 +260,14 @@ fn conditions(f: &Filters, floor: Option<&str>) -> Cond {
         parts.push("org_id = ?".into());
         params.push(Sql::Integer(org));
     }
+    if let Some(provider) = &f.provider {
+        // The org says which source it is on; a call does not. An org row that predates
+        // the column meaning anything holds NULL, and means what `sources::provider_of`
+        // says it means.
+        parts.push("org_id IN (SELECT id FROM orgs WHERE coalesce(provider, ?) = ?)".into());
+        params.push(Sql::Text(sources::DEFAULT.to_string()));
+        params.push(Sql::Text(provider.clone()));
+    }
     if !f.assistant_ids.is_empty() {
         let holes = vec!["?"; f.assistant_ids.len()].join(", ");
         parts.push(format!("assistant_id IN ({holes})"));
@@ -322,6 +344,10 @@ fn selection(f: &Filters, floor: Option<&str>, limit: i64) -> (String, Vec<Sql>)
 pub struct CallRow {
     pub id: String,
     pub org_id: Option<i64>,
+    /// Which source the call's org is on (S-140). The org's fact, repeated on the row so a
+    /// list that spans orgs can say where each call came from. NULL only for a row whose
+    /// org is gone.
+    pub provider: Option<String>,
     pub assistant_id: Option<String>,
     pub assistant_name: Option<String>,
     pub created_at: Option<String>,
@@ -353,11 +379,12 @@ const CALL_COLUMNS: &str = "sel.id, sel.org_id, sel.assistant_id, a.name, sel.cr
 
 /// The seventeen columns of `CALL_COLUMNS`, in order. `evidence` is not among them — it
 /// is not a column of `calls` at all — so it is left empty here and filled in by the one
-/// caller that selects it.
+/// caller that selects it. Nor is `provider`, which is the org's: see `providers`.
 fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
     Ok(CallRow {
         id: r.get(0)?,
         org_id: r.get(1)?,
+        provider: None,
         assistant_id: r.get(2)?,
         assistant_name: r.get(3)?,
         created_at: r.get(4)?,
@@ -404,7 +431,23 @@ pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let rows = stmt.query_map(params_from_iter(params), |r| {
         Ok(CallRow { evidence: r.get(17)?, ..call_row(r)? })
     })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let by_org = providers(db)?;
+    for row in &mut rows {
+        row.provider = row.org_id.and_then(|org| by_org.get(&org).cloned());
+    }
+    Ok(rows)
+}
+
+/// Which source each org is on, by org id. Asked of the org rows through
+/// `sources::provider_of`, so a row and `/api/orgs` cannot disagree about what a NULL in
+/// that column means.
+fn providers(db: &Db) -> Result<BTreeMap<i64, String>> {
+    Ok(db
+        .list_orgs()?
+        .iter()
+        .map(|org| (org.id, sources::provider_of(org).to_string()))
+        .collect())
 }
 
 /// How many calls of this selection each pattern matched, by pattern id. A pattern with
@@ -566,6 +609,7 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
     let Some((slim, mut detail)) = found else {
         return Ok(None);
     };
+    detail.row.provider = providers(db)?.remove(&org_id);
     let mut stmt = conn.prepare(
         "SELECT name, seconds_from_start, failed, arguments, result_excerpt
            FROM tool_calls WHERE org_id = ?1 AND call_id = ?2 ORDER BY seconds_from_start",

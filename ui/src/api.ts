@@ -229,6 +229,9 @@ export type Call = {
   /** Whose call it is. An id names a call only inside an org: two orgs may hold the same
    * one, so the pair is what a row is keyed by and what the drawer asks for. */
   org_id: number | null
+  /** Which source the call's org is on. The org's fact, on the row so a list across orgs
+   * can say where each call came from. */
+  provider: string | null
   created_at: string | null
   assistant_id: string | null
   assistant_name: string | null
