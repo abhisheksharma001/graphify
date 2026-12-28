@@ -213,9 +213,10 @@ fn what_a_source_declares_and_what_the_calls_show_are_two_lists() {
     assert!(!silent.iter().any(|c| never.iter().any(|n| n == c)), "{silent:?} / {never:?}");
     assert!(demo.contradicted.is_empty(), "{:?}", demo.contradicted);
 
-    // A source that declares every column never-reports nothing, and everything empty is
-    // then something it could have said.
-    assert_eq!(acme.never.as_deref(), Some(&[][..]));
+    // The other source declares all but one column — the normalised per-turn list, which
+    // only a file fills (S-139) — and everything else empty is something it could have said.
+    assert_eq!(acme.never.as_deref(), Some(&["turn_latencies_ms".to_string()][..]));
+    assert!(!acme.silent().contains(&"turn_latencies_ms"));
     assert!(acme.silent().contains(&"transcript"));
 
     let text = said(&mut graphify(&f.path));
@@ -227,7 +228,7 @@ fn what_a_source_declares_and_what_the_calls_show_are_two_lists() {
     assert!(measured.contains("recording_url"), "{measured}");
     assert!(!measured.contains("lat_model_avg_ms"), "{measured}");
     assert!(measured.contains(&format!("on any of the {} stored calls", demo::CALLS)), "{measured}");
-    assert!(line(&text, "acme", "never reports").contains("nothing"), "{text}");
+    assert!(line(&text, "acme", "never reports").ends_with("cannot report: turn_latencies_ms"), "{text}");
 
     // The closing sentence says which list is which, and no longer says there is no
     // declared one.

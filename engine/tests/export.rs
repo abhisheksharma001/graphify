@@ -101,6 +101,9 @@ fn full() -> Value {
         "structured": { "intent": "reschedule", "nested": { "n": 1.5 } },
         "transcript": "AI: Thanks for calling.\nUser: I need to speak to a person, \"now\".",
         "recording_url": "https://recordings.example.test/full-1.wav",
+        // Not in order, a whole number beside a fraction, and one value twice: what comes
+        // back out has to be this list and not a tidied one (S-139).
+        "turn_latencies_ms": [900, 700.5, 1500, 800, 900],
         "tool_calls": [
             { "name": "lookupBooking", "seconds_from_start": 12.5, "failed": false,
               "arguments": "{\"ref\":\"A1\"}", "result": "found" },
@@ -124,7 +127,9 @@ fn an_export_imports_back_as_the_same_rows() {
     silent["tool_calls"] = json!([]);
     let mut unknown = bare("unknown");
     unknown["tool_calls"] = json!([{ "name": "lookup" }]);
-    a.import("first", &[full(), bare("bare"), silent, unknown]);
+    let mut untimed = bare("untimed");
+    untimed["turn_latencies_ms"] = json!([]);
+    a.import("first", &[full(), bare("bare"), silent, unknown, untimed]);
 
     let (file, report) = a.export("first");
     let mut b = fixture();
@@ -138,9 +143,35 @@ fn an_export_imports_back_as_the_same_rows() {
     assert_eq!(b.export("second").0, file, "the second generation is not the first");
     assert_eq!(
         report,
-        export::Report { org: "first".into(), exported: 4, keep_days: 14, ..Default::default() }
+        export::Report { org: "first".into(), exported: 5, keep_days: 14, ..Default::default() }
     );
-    assert_eq!(report.to_string(), "org first: exported 4 calls");
+    assert_eq!(report.to_string(), "org first: exported 5 calls");
+
+    // Latency is part of the round trip (S-139), and the comparison above is not passing
+    // on NULLs: the copy has the count, the three statistics and the list itself.
+    assert_eq!(
+        b.dump("calls", "id", &[])
+            .iter()
+            .find(|row| row.contains(&"id=Text(\"full-1\")".to_string()))
+            .unwrap()
+            .iter()
+            .filter(|c| c.starts_with("turns=") || c.starts_with("lat_turn_") || c.starts_with("turn_latencies_ms="))
+            .collect::<Vec<_>>(),
+        [
+            "turns=Integer(5)",
+            "lat_turn_avg_ms=Real(960.1)",
+            "lat_turn_p50_ms=Real(900.0)",
+            "lat_turn_p95_ms=Real(1500.0)",
+            "turn_latencies_ms=Text(\"[900,700.5,1500,800,900]\")",
+        ]
+    );
+    let line = |id: &str| -> Value {
+        file.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|v| v["id"] == id).unwrap()
+    };
+    assert_eq!(line("full-1")["turn_latencies_ms"].to_string(), "[900,700.5,1500,800,900]");
+    // "No turns were timed" is a statement and round-trips as one; no list is no key.
+    assert_eq!(line("untimed")["turn_latencies_ms"], json!([]));
+    assert_eq!(line("bare").get("turn_latencies_ms"), None);
 }
 
 /// Must-never #5, outbound: what is NULL in the database is a key the line does not have.
@@ -179,30 +210,60 @@ fn no_tool_data_an_empty_list_and_unknown_failures_stay_apart() {
     assert_eq!(by_id("unknown")["tool_calls"], json!([{ "name": "lookup" }]));
 }
 
-/// Record v1 takes per-turn latencies and the database keeps their summary. There is
-/// nothing true to write, so nothing is written — and the report counts the calls, so the
-/// NULLs in a re-import are not mistaken for calls that never had latency.
+/// The only latency a line may carry is a per-turn list that was received (S-139). A row
+/// that holds a summary and no list — every call imported before the list was kept, and
+/// every pulled call — gets no list made up for it from the summary, and the component
+/// latencies have no key at all. Both are counted, so the NULLs in a re-import are not
+/// mistaken for calls that never had latency.
 #[test]
-fn latency_is_left_out_and_the_report_says_so() {
+fn a_per_turn_list_that_was_not_received_is_never_written() {
     let mut f = fixture();
     let mut timed = bare("timed");
     timed["turn_latencies_ms"] = json!([900, 700, 1500]);
-    f.import("o", &[timed, bare("plain")]);
+    f.import("o", &[timed, bare("before"), bare("pulled"), bare("plain")]);
+    // A row as it was stored before the list was kept: the summary and nothing else.
+    f.exec("UPDATE calls SET turns = 3, lat_turn_avg_ms = 1033.3, lat_turn_p50_ms = 900.0,
+                             lat_turn_p95_ms = 1500.0 WHERE id = 'before'");
     // What a pulled call carries beside it, none of which has a key.
-    f.exec("UPDATE calls SET lat_model_avg_ms = 410.0 WHERE id = 'plain'");
+    f.exec("UPDATE calls SET lat_model_avg_ms = 410.0 WHERE id = 'pulled'");
 
     let (file, report) = f.export("o");
 
-    assert!(!file.contains("latenc") && !file.contains("lat_"), "was: {file}");
-    assert_eq!(report.latency, 2);
+    let line = |id: &str| -> Value {
+        file.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|v| v["id"] == id).unwrap()
+    };
+    assert_eq!(line("timed")["turn_latencies_ms"], json!([900, 700, 1500]));
+    for id in ["before", "pulled", "plain"] {
+        let text = line(id).to_string();
+        assert!(!text.contains("latenc") && !text.contains("lat_"), "{id}: {text}");
+    }
+    assert_eq!((report.latency, report.components), (1, 1));
     assert_eq!(
         report.to_string(),
-        "org o: exported 2 calls\nnot exported: latency on 2 calls \
-         (record v1 carries per-turn latencies, and only their summary is stored)"
+        "org o: exported 4 calls\n\
+         not exported: latency on 1 call (only its summary is stored: no per-turn list was \
+         received, and record v1 carries nothing else)\n\
+         not exported: component latency on 1 call (record v1 has no key for it)"
     );
     let mut b = fixture();
     import::run(&mut b.db, "o", &file, true).unwrap();
-    assert_eq!(b.count("SELECT count(*) FROM calls WHERE turns IS NULL AND lat_turn_avg_ms IS NULL"), 2);
+    assert_eq!(b.count("SELECT count(*) FROM calls WHERE turns IS NULL AND lat_turn_avg_ms IS NULL"), 3);
+    assert_eq!(b.count("SELECT count(*) FROM calls WHERE turn_latencies_ms IS NOT NULL"), 1);
+}
+
+/// A stored list that is not one — not JSON, or not a list — is not passed on as if it
+/// were. It is counted with the latency that did not leave.
+#[test]
+fn a_stored_list_that_cannot_be_read_is_counted_and_not_written() {
+    let mut f = fixture();
+    f.import("o", &[bare("a"), bare("b")]);
+    f.exec("UPDATE calls SET turn_latencies_ms = 'not json' WHERE id = 'a'");
+    f.exec(r#"UPDATE calls SET turn_latencies_ms = '{"p50":900}' WHERE id = 'b'"#);
+
+    let (file, report) = f.export("o");
+
+    assert!(!file.contains("latenc"), "was: {file}");
+    assert_eq!((report.exported, report.latency), (2, 2));
 }
 
 /// What a pulled call may hold that the format has no legal spelling for is dropped by
@@ -324,8 +385,7 @@ fn the_command_writes_records_to_stdout_and_the_report_to_stderr() {
     }
     assert_eq!(
         stderr,
-        "org demo: exported 2 calls\nnot exported: latency on 1 call \
-         (record v1 carries per-turn latencies, and only their summary is stored)\n"
+        "org demo: exported 2 calls\n"
     );
 
     // And back in through the command, from the file a shell redirect would have made.

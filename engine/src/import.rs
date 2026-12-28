@@ -257,6 +257,10 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
 
     let tools = r.tool_calls()?;
     let mut turn_ms = r.numbers("turn_latencies_ms")?;
+    // The list as it arrived, before it is sorted for the percentiles: the order, and a
+    // whole number still written as one (S-139). It is what an export writes back, so it
+    // is kept only when a list was sent and is never made from the summary below.
+    let turn_latencies_ms = turn_ms.as_ref().and(r.get("turn_latencies_ms")).map(Value::to_string);
     if let Some(ms) = turn_ms.as_mut() {
         ms.sort_by(f64::total_cmp);
     }
@@ -332,6 +336,7 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         }),
         transcript,
         recording_url,
+        turn_latencies_ms,
         ..Call::default()
     };
 

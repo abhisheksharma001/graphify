@@ -125,6 +125,8 @@ fields! {
     Transcript => transcript,
     RecordingUrl => recording_url,
     Slim => slim,
+    // Last, as the column is: a migration appended it (S-139).
+    TurnLatenciesMs => turn_latencies_ms,
 }
 
 /// What a source's methods return. Spelled out by hand for the reason `decide.rs` gives:

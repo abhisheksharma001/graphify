@@ -114,6 +114,8 @@ pub fn extract(
         // say the call was looked at and nothing happened on it.
         slim: messages.map(|m| timeline::slim(timeline(m, &tools))),
         synced_at: None,
+        // Not this source's to fill (S-139): see `sources/vapi.rs`, `REPORTS`.
+        turn_latencies_ms: None,
     };
 
     Ok((call, tools))

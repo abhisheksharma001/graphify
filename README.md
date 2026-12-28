@@ -114,7 +114,8 @@ And the same file comes back out, for a backup, another machine, or another tool
     graphify export --org my-agent > calls.jsonl
 
 One call per line, in the format the import reads; what is "—" in the dashboard
-is simply not in the line. The few things the format cannot carry are counted on
+is simply not in the line. Per-turn latencies a file brought in go back out as
+they came. The few things the format cannot carry are counted on
 standard error rather than approximated, and calls past the org's retention are
 not exported. A file on your disk is yours to keep or delete: graphify's 14-day
 retention does not follow it.

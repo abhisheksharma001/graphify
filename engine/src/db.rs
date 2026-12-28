@@ -14,6 +14,7 @@ const JOBS_ORG: &str = include_str!("../migrations/0003_jobs_org.sql");
 const JOBS_NOTE: &str = include_str!("../migrations/0004_jobs_note.sql");
 const CALL_ORG_KEY: &str = include_str!("../migrations/0005_call_org_key.sql");
 const COST_PLATFORM: &str = include_str!("../migrations/0006_cost_platform.sql");
+const TURN_LATENCIES_MS: &str = include_str!("../migrations/0007_turn_latencies_ms.sql");
 
 /// How long an open connection waits for another one to let go before giving up. Long
 /// enough to cover any statement this file runs; short enough that a genuinely stuck
@@ -191,6 +192,10 @@ pub struct Call {
     pub recording_url: Option<String>,
     pub slim: Option<String>,
     pub synced_at: Option<String>,
+    /// The per-turn latencies as the source sent them: a JSON array of milliseconds, in
+    /// the order received (S-139). `None` when no such list arrived — never one made from
+    /// the summary columns. Last, because the column was added last.
+    pub turn_latencies_ms: Option<String>,
 }
 
 /// One `tool_calls` row. The owning call id is passed separately to `replace_tool_calls`.
@@ -284,6 +289,7 @@ impl Db {
             M::up(JOBS_NOTE),
             M::up(CALL_ORG_KEY),
             M::up(COST_PLATFORM),
+            M::up(TURN_LATENCIES_MS),
         ])
             .to_latest(&mut conn)
             .context("running migrations")?;
@@ -343,7 +349,8 @@ impl Db {
                 transferred, transfer_destination, tool_calls, tool_failures, turns,
                 lat_turn_avg_ms, lat_turn_p50_ms, lat_turn_p95_ms, lat_model_avg_ms,
                 lat_voice_avg_ms, lat_transcriber_avg_ms, lat_endpointing_avg_ms, turn_latencies,
-                success_eval, summary, structured, transcript, recording_url, slim, synced_at
+                success_eval, summary, structured, transcript, recording_url, slim, synced_at,
+                turn_latencies_ms
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
@@ -352,7 +359,8 @@ impl Db {
                 ?25, ?26, ?27, ?28, ?29,
                 ?30, ?31, ?32, ?33,
                 ?34, ?35, ?36, ?37,
-                ?38, ?39, ?40, ?41, ?42, ?43, ?44
+                ?38, ?39, ?40, ?41, ?42, ?43, ?44,
+                ?45
             )",
             params![
                 c.id,
@@ -399,6 +407,7 @@ impl Db {
                 c.recording_url,
                 c.slim,
                 c.synced_at,
+                c.turn_latencies_ms,
             ],
         )?;
         Ok(())

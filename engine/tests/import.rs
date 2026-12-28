@@ -105,6 +105,27 @@ fn a_file_of_calls_lands_as_rows() {
     assert_eq!(f.count("SELECT CAST(lat_turn_avg_ms AS INTEGER) FROM calls WHERE id = 'full-1'"), 975);
 }
 
+/// S-139: the per-turn list is kept as it arrived — its order, and a whole number still a
+/// whole number — beside the summary made from it. No list is NULL; an empty one is `[]`.
+#[test]
+fn the_per_turn_list_is_kept_as_it_was_received() {
+    let mut f = fixture();
+    let mut none_timed = bare("none-timed");
+    none_timed["turn_latencies_ms"] = json!([]);
+    let mut mixed = bare("mixed");
+    mixed["turn_latencies_ms"] = json!([1200.5, 300, 300]);
+
+    import::run(&mut f.db, "o", &lines(&[full(), bare("b"), none_timed, mixed]), true).unwrap();
+
+    let list = |id: &str| f.text(&format!("SELECT turn_latencies_ms FROM calls WHERE id = '{id}'"));
+    assert_eq!(list("full-1").as_deref(), Some("[900,700,1500,800]"));
+    assert_eq!(list("mixed").as_deref(), Some("[1200.5,300,300]"));
+    assert_eq!(list("none-timed").as_deref(), Some("[]"));
+    assert_eq!(list("b"), None);
+    // The other blob is one provider's and an import has never written it.
+    assert_eq!(f.count("SELECT count(*) FROM calls WHERE turn_latencies IS NOT NULL"), 0);
+}
+
 #[test]
 fn the_platform_fee_lands_in_the_platform_column() {
     let mut f = fixture();

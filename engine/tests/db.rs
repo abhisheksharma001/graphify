@@ -660,6 +660,65 @@ fn a_child_row_with_no_org_is_refused_rather_than_stored_as_an_orphan() {
     }
 }
 
+/// S-139's migration adds a column and touches no row: a call stored before it keeps the
+/// latency summary it had, and has no per-turn list — NULL, not `[]`, and not one worked
+/// backwards from the summary.
+#[test]
+fn a_call_stored_before_the_per_turn_list_was_kept_is_left_as_it_was() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphify.db");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/0001_init.sql"),
+        include_str!("../migrations/0002_global_secrets.sql"),
+        include_str!("../migrations/0003_jobs_org.sql"),
+        include_str!("../migrations/0004_jobs_note.sql"),
+        include_str!("../migrations/0005_call_org_key.sql"),
+        include_str!("../migrations/0006_cost_platform.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute_batch(
+        r#"PRAGMA user_version = 6;
+           INSERT INTO orgs (id, name, provider) VALUES (1, 'sheet', 'file'), (2, 'acme', 'vapi');
+           INSERT INTO calls (id, org_id, created_at, turns, lat_turn_avg_ms, lat_turn_p50_ms,
+                              lat_turn_p95_ms, turn_latencies)
+             VALUES ('imported', 1, '2026-12-20T09:00:00.000Z', 3, 1033.3, 900.0, 1500.0, NULL),
+                    ('pulled', 2, '2026-12-20T09:00:00.000Z', 2, 800.0, 700.0, 900.0,
+                     '[{"turnLatency":700},{"turnLatency":900}]'),
+                    ('plain', 1, '2026-12-20T09:00:00.000Z', NULL, NULL, NULL, NULL, NULL);"#,
+    )
+    .unwrap();
+    let digest = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT group_concat(id || '|' || org_id || '|' || created_at || '|'
+                                 || coalesce(turns, '-') || '|' || coalesce(lat_turn_avg_ms, '-') || '|'
+                                 || coalesce(lat_turn_p50_ms, '-') || '|' || coalesce(lat_turn_p95_ms, '-')
+                                 || '|' || coalesce(turn_latencies, '-'), ';')
+               FROM (SELECT * FROM calls ORDER BY id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before = digest(&old);
+    assert!(old.prepare("SELECT turn_latencies_ms FROM calls").is_err(), "the fixture is not old");
+    drop(old);
+
+    Db::open(&path).expect("the upgrade refused a database it should have taken");
+    let c = Connection::open(&path).unwrap();
+
+    assert_eq!(digest(&c), before, "a call's values changed on the way through");
+    assert_eq!(count(&c, "SELECT count(*) FROM calls"), 3);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM calls WHERE turn_latencies_ms IS NOT NULL"),
+        0,
+        "a call stored before the list was kept was given one"
+    );
+    assert!(count(&c, "PRAGMA user_version") >= 7);
+}
+
 /// A database as it stood before this step — `calls.id` a key on its own, no org on any
 /// child — upgraded in place. Every row is still there, each child knows its org, and the
 /// key is the new one. The fixture has the awkward rows in it on purpose: a tool call

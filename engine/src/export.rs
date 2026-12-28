@@ -8,9 +8,12 @@
 //! - **Absent is NULL.** A column that is NULL is a key that is not written. No `null`,
 //!   no 0, no "".
 //! - **Nothing that record v1 cannot say is approximated.** Where a stored value has no
-//!   key — the latency summary, `slim` — or no legal spelling in one, it is left out and
-//!   the report counts it. A lossy export that says nothing is a NULL the reader believes
-//!   was never there.
+//!   key — the component latencies, `slim` — or no legal spelling in one, it is left out
+//!   and the report counts it. A lossy export that says nothing is a NULL the reader
+//!   believes was never there.
+//! - **Latency is the list that was received, or nothing** (S-139). The format's one
+//!   latency key is the per-turn list. A call stored with that list gets it back exactly;
+//!   a call stored with only a summary gets no list made up from the summary.
 //! - **Retention.** A call older than the org keeps is not exported, whether or not the
 //!   purge has run yet: D-5 says it is gone.
 //!
@@ -71,21 +74,26 @@ const COLUMNS: [(&str, &str, Col); 27] = [
 ];
 
 /// Read after `COLUMNS`, in this order: the three values that need a second look, then
-/// whether the call has a tool count at all, then whether it has any latency stored.
+/// whether the call has a tool count at all, then the per-turn list as it was received,
+/// whether any of the latency summary is stored, and whether any component latency is.
 const EXTRA: &str = "transcript, structured, recording_url, tool_calls IS NOT NULL, \
+     turn_latencies_ms, \
      turns IS NOT NULL OR lat_turn_avg_ms IS NOT NULL OR lat_turn_p50_ms IS NOT NULL \
-     OR lat_turn_p95_ms IS NOT NULL OR lat_model_avg_ms IS NOT NULL \
-     OR lat_voice_avg_ms IS NOT NULL OR lat_transcriber_avg_ms IS NOT NULL \
-     OR lat_endpointing_avg_ms IS NOT NULL";
+     OR lat_turn_p95_ms IS NOT NULL, \
+     lat_model_avg_ms IS NOT NULL OR lat_voice_avg_ms IS NOT NULL \
+     OR lat_transcriber_avg_ms IS NOT NULL OR lat_endpointing_avg_ms IS NOT NULL";
 
 /// What one export wrote, and what it could not.
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
     pub org: String,
     pub exported: usize,
-    /// Calls with latency stored. Record v1 carries the per-turn latencies, and only
-    /// their summary is kept, so there is nothing true to write under that key.
+    /// Calls with a latency summary stored and no per-turn list that can be written: the
+    /// list was never received (or never kept), and record v1 carries nothing else.
     pub latency: usize,
+    /// Calls with a component latency stored (model, voice, transcriber, endpointing),
+    /// which record v1 has no key for.
+    pub components: usize,
     /// Calls whose stored `structured` is not a JSON object, which is all the key takes.
     pub structured: usize,
     /// Calls whose stored `recording_url` is not an http(s) URL.
@@ -102,7 +110,12 @@ impl fmt::Display for Report {
         let s = if self.exported == 1 { "" } else { "s" };
         write!(f, "org {}: exported {} call{s}", self.org, self.exported)?;
         let lines = [
-            (self.latency, "latency on", "record v1 carries per-turn latencies, and only their summary is stored".to_string()),
+            (self.latency, "latency on", if self.latency == 1 {
+                "only its summary is stored: no per-turn list was received, and record v1 carries nothing else".to_string()
+            } else {
+                "only their summary is stored: no per-turn list was received, and record v1 carries nothing else".to_string()
+            }),
+            (self.components, "component latency on", "record v1 has no key for it".to_string()),
             (self.structured, "structured on", "it is not a JSON object".to_string()),
             (self.recording_url, "recording_url on", "it is not an http(s) URL".to_string()),
             (self.expired, "", format!("older than the {} days this org keeps", self.keep_days)),
@@ -149,7 +162,7 @@ pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
     let mut rows = calls.query(params![row.id, format!("-{keep_days} days")])?;
     while let Some(r) = rows.next()? {
         let n = COLUMNS.len();
-        if r.get::<_, bool>(n + 5)? {
+        if r.get::<_, bool>(n + 7)? {
             report.expired += 1;
             continue;
         }
@@ -194,8 +207,24 @@ pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
                 .collect::<rusqlite::Result<Vec<Value>>>()?;
             rec.insert("tool_calls".into(), Value::Array(list));
         }
-        if r.get::<_, bool>(n + 4)? {
-            report.latency += 1;
+        // The list that arrived, written back as it is stored: the same numbers in the
+        // same order. Anything else in that column is not a list and is not passed on as
+        // one; `import::record` below still checks that what it holds are numbers.
+        let list = r
+            .get::<_, Option<String>>(n + 4)?
+            .map(|text| serde_json::from_str::<Value>(&text).ok().filter(Value::is_array));
+        match list {
+            Some(Some(ms)) => {
+                rec.insert("turn_latencies_ms".into(), ms);
+            }
+            // A list is stored and cannot be read as one.
+            Some(None) => report.latency += 1,
+            // No list was received. A summary alone is not turned back into one.
+            None if r.get::<_, bool>(n + 5)? => report.latency += 1,
+            None => {}
+        }
+        if r.get::<_, bool>(n + 6)? {
+            report.components += 1;
         }
 
         let value = Value::Object(rec);

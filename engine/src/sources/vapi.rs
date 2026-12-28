@@ -20,10 +20,58 @@ pub const NAME: &str = "vapi";
 pub const KIND: super::Kind = super::Kind {
     provider: NAME,
     secrets: &[NAME],
-    // Every column there is: the schema was drawn from this provider's payload.
-    reports: Field::ALL,
+    reports: REPORTS,
     env: &[(NAME, "VAPI_API_KEY")],
 };
+
+/// Every column but one: the schema was drawn from this provider's payload. The one left
+/// out is the normalised per-turn list (S-139). This provider's per-turn data goes into
+/// `turn_latencies` in its own shape, and its average is the provider's own figure rather
+/// than one worked out from a list, so a list written here could not be read back into
+/// the same summary.
+const REPORTS: &[Field] = &[
+    Field::AssistantId,
+    Field::AssistantVersion,
+    Field::PhoneNumberId,
+    Field::CallType,
+    Field::Status,
+    Field::CreatedAt,
+    Field::StartedAt,
+    Field::EndedAt,
+    Field::DurationS,
+    Field::WhyEnded,
+    Field::EndedGroup,
+    Field::Cost,
+    Field::CostStt,
+    Field::CostLlm,
+    Field::CostTts,
+    Field::CostPlatform,
+    Field::CostTransport,
+    Field::CostAnalysis,
+    Field::LlmPromptTokens,
+    Field::LlmCompletionTokens,
+    Field::LlmCachedTokens,
+    Field::TtsCharacters,
+    Field::Transferred,
+    Field::TransferDestination,
+    Field::ToolCalls,
+    Field::ToolFailures,
+    Field::Turns,
+    Field::LatTurnAvgMs,
+    Field::LatTurnP50Ms,
+    Field::LatTurnP95Ms,
+    Field::LatModelAvgMs,
+    Field::LatVoiceAvgMs,
+    Field::LatTranscriberAvgMs,
+    Field::LatEndpointingAvgMs,
+    Field::TurnLatencies,
+    Field::SuccessEval,
+    Field::Summary,
+    Field::Structured,
+    Field::Transcript,
+    Field::RecordingUrl,
+    Field::Slim,
+];
 
 pub struct Vapi {
     base: String,

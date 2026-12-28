@@ -9321,6 +9321,8 @@ holds one provider's shape and nothing reads it), and the export writes
 `turn_latencies_ms` from it — lossless for imported calls, still nothing for pulled ones
 until their connector fills the same shape; (iii) leave it, as built: the export is
 honest about the loss and a re-import shows "—". Recommendation: (ii), alongside S-110.
+**Answered by S-139 (2026-12-28):** (ii), in a column of its own; the table above and the
+break rows describe the export as S-136 built it.
 
 **Not done:**
 - **No filter** — no `--since`, no assistant, no "calls a pattern matched" (that is S-172).
@@ -9488,6 +9490,70 @@ no check in `run_values`):
 - **A `created_at` that is not an instant at all** is not this rule's: the import already
   refuses one, and a pull source's is stored as before.
 - **`started_at` / `ended_at`** are not checked; retention reads `created_at` only.
+
+### S-139 — Latency survives an export `[Rust]` ☑
+**Depends on:** S-102, S-136. **Answers:** S-136's open question, with its option (ii).
+**Change:** the import keeps the per-turn list a record carries, as received, in a new
+column `calls.turn_latencies_ms`; the export writes it back under `turn_latencies_ms`.
+**Must not:** write a per-turn list that was not received; change record v1; touch a row
+already stored.
+
+**Files (as built):** `engine/migrations/0007_turn_latencies_ms.sql` (new),
+`engine/src/db.rs` (`Call.turn_latencies_ms`, the upsert), `engine/src/source.rs`
+(`Field::TurnLatenciesMs`, last), `engine/src/import.rs`, `engine/src/export.rs`,
+`engine/src/sources/file.rs` (declares it), `engine/src/sources/vapi.rs` (an explicit
+`REPORTS`: every field but this one), `engine/src/extract.rs` (one `None`). Tests:
+`engine/tests/export.rs` (round trip now with latency; one test replaced by two),
+`engine/tests/import.rs` (+1), `engine/tests/db.rs` (+1), `engine/tests/doctor.rs` (one
+assertion).
+
+**As built.**
+- **Migration 0007** is `ALTER TABLE calls ADD COLUMN turn_latencies_ms JSON` and nothing
+  else. Rows already stored keep every value and get NULL in the new column.
+- **Import** stores the JSON array exactly as the record spelled it — order kept, `900`
+  still `900` and not `900.0` — before sorting a copy for the percentiles. No list is
+  NULL; `[]` is `[]`. The summary columns are computed as they always were.
+- **Export** writes the stored array back as it is. A call with a latency summary and no
+  list (anything imported before this step, and every pulled call) gets **no** latency
+  key, and is counted: `not exported: latency on N calls (only their summary is stored:
+  no per-turn list was received, and record v1 carries nothing else)`. Component
+  latencies are counted on their own line: `not exported: component latency on N calls
+  (record v1 has no key for it)`. A stored value that is not a JSON array is counted with
+  the first and not written.
+- **Record v1 is unchanged**: no new key, so a strict reader of today's files reads these.
+- **The round trip** (`an_export_imports_back_as_the_same_rows`) now carries
+  `[900, 700.5, 1500, 800, 900]` and compares `turns`, the three statistics and the list
+  across both databases and both files, with a clean report.
+
+**Why a new column and not `turn_latencies`.** That column holds one provider's per-turn
+objects in that provider's spelling; a second shape in it would need a version marker and
+a reader that tells them apart. A column of its own means "the list as received, ms".
+
+**Breaks:** seen red with the column in place and nothing writing or reading it:
+`an_export_imports_back_as_the_same_rows`,
+`a_per_turn_list_that_was_not_received_is_never_written`,
+`a_stored_list_that_cannot_be_read_is_counted_and_not_written`,
+`the_command_writes_records_to_stdout_and_the_report_to_stderr`,
+`the_per_turn_list_is_kept_as_it_was_received`.
+
+**Verified:** `cargo test -q` 583 passed over 35 suites; clippy clean. By hand: a file
+with a list imported, exported, imported into a second database and exported again — the
+two files identical, the second database holding `5, 960.1, 900.0, 1500.0` and the list.
+
+**Choices made for the owner:**
+- **Option (ii), in a new column** (above).
+- **Vapi does not fill the column.** Its `turns` counts entries whether or not each has a
+  usable latency, and its average is the provider's own figure, so a list exported from a
+  pulled call would re-import as a slightly different summary — a change of meaning. Its
+  declaration is therefore every field but this one, and a pulled call's latency is still
+  counted as not exported.
+- **The report line's wording changed**, and split in two.
+
+**Not done:**
+- **Calls imported before this step have no list** and cannot be given one; re-importing
+  the original file fills it.
+- **Pulled calls** (above). **Component latencies** still have no key in record v1.
+- **Nothing in the UI reads the list** (S-173 is the waterfall).
 
 ---
 
@@ -9929,8 +9995,9 @@ refusals, unchanged and still held by their tests).
 
 **What it prints now**, per org, after `last sync`:
 - `never reports` — **declared**: the columns of `calls` not on the provider's
-  `Kind.reports`. About the source, so it is printed with no call stored. `nothing: a vapi
-  source declares it can report every column` when the list is empty; `unknown: this build
+  `Kind.reports`. About the source, so it is printed with no call stored. `nothing: a … source
+  declares it can report every column` when the list is empty (no source's is, since
+  S-139); `unknown: this build
   has no declaration for a … source` for a provider with no source here.
 - `not reported` — **measured**: columns the source *can* report that are NULL on every
   stored call (`Org::silent()`: S-164's `unreported` minus the declared list). With no

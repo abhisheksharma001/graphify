@@ -1,0 +1,13 @@
+-- `turn_latencies_ms`: the per-turn latency list a call arrived with (S-139).
+--
+-- A JSON array of numbers, milliseconds, in the order and the spelling the source sent
+-- them. `turns` and `lat_turn_avg/p50/p95_ms` are a summary of this list and cannot be
+-- turned back into it, which is why an export had no latency to write (S-136).
+--
+-- Not `turn_latencies`: that column holds one provider's own per-turn objects, as that
+-- provider spells them, and stays as it is.
+--
+-- A new column and nothing else. Every row already stored keeps what it has and gets
+-- NULL here: no list was kept for it, so there is none to write, and one is not worked
+-- backwards from a summary.
+ALTER TABLE calls ADD COLUMN turn_latencies_ms JSON;
