@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, db, demo, import, jobs, rules, schedule, secrets, server, sources, sync};
+use graphify::{assistants, auth, db, demo, doctor, import, jobs, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -53,6 +53,9 @@ pub enum Command {
     /// Fill an org called `demo` with synthetic calls — made up, about nobody — so the
     /// dashboard can be seen with no key and no file. Makes no request and calls no model.
     Demo,
+    /// Say what is stored, org by org: provider, whether a key is present, calls, last
+    /// sync, and what no stored call reports. Reads only: no request, no write, no key shown.
+    Doctor,
     /// Refresh the org's tools and assistants. `sync` does this first on its own.
     Assistants {
         /// Org to refresh, by name.
@@ -171,6 +174,10 @@ impl Cli {
             Command::Demo => {
                 let mut db = db::Db::open(db::default_path())?;
                 println!("{}", demo::run(&mut db, chrono::Utc::now())?);
+                Ok(())
+            }
+            Command::Doctor => {
+                println!("{}", doctor::run(&db::default_path())?);
                 Ok(())
             }
             Command::Apply => {

@@ -7,6 +7,7 @@ pub mod auth;
 pub mod db;
 pub mod decide;
 pub mod demo;
+pub mod doctor;
 pub mod ended_reason;
 pub mod extract;
 pub mod import;

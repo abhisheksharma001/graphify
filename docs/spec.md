@@ -8897,8 +8897,96 @@ returns its calls in seven ended groups and twelve daily buckets, with `cost_ana
   a failed `bookAppointment` would match, but no pattern is created: that takes the brain.
 - **`--org`, `--calls`, a seed**: none. One org, one size, one dataset.
 - The dashboard was not opened in a browser for this step; the API was read with curl.
-### S-164 — `graphify doctor` `[Rust]` ☐
+### S-164 — `graphify doctor` `[Rust]` ☑
 Per org: provider, key present, last sync, rows, what the source cannot report.
+
+**Files (as built):** `engine/src/doctor.rs` (new), `engine/src/lib.rs` (one line),
+`engine/src/cli.rs` (the `Doctor` variant and a three-line arm), `engine/tests/doctor.rs`
+(new, 12 tests), `README.md` ("When a chart is empty"). No dependency, no migration.
+
+**What it prints**, per org, by name: the provider (and, for one not on
+`sources::PROVIDERS`, that this build cannot sync it); the key as one of *not needed* /
+*present, from the environment (VARIABLE)* / *present, in the encrypted store (not
+decrypted or tested here)* / *missing — set VARIABLE…*; the number of calls and the newest
+one's `created_at`; `last sync` (`last import` for a `file` org) as the newest
+`synced_at`, or `never`; and **not reported**: the columns of `calls` that are NULL on
+every one of that org's stored calls.
+
+**One line of the step was not buildable as written, and what was built instead.** "What
+the source cannot report" is a *declaration*, and S-108 — the capability list a source
+declares — is not built. What `doctor` prints is the *measurement*: read off the rows,
+per org, and labelled as that in its own output ("read off the calls stored … not a list
+the source declares"). With no calls stored it says nothing can be said, rather than
+listing every column. When S-108 lands the declared list goes beside the measured one;
+the two disagreeing is exactly what a doctor is for.
+
+**Three refusals, each with a guard of its own:**
+- **No request.** `doctor.rs` names no client and opens no source (text guard, plus the
+  existing `outbound.rs` walk), and `doctor_sends_nothing_to_anyone` runs the binary with
+  a key present and every proxy variable pointed at a mock that accepts anything, then
+  asserts the mock saw nothing.
+- **No key, nor any part of one.** Presence is "the variable is set and not blank" and
+  `SELECT 1 FROM secrets …`. The ciphertext and `last4` are never selected and the secret
+  store is never opened, so there is nothing in the process to print. Two tests put a
+  sentinel key in the store and in the environment and look for every four-character
+  window of it in stdout and stderr.
+- **No write.** The database is opened `SQLITE_OPEN_READ_ONLY`, not through `Db::open`:
+  it is not created, not migrated, and no `.secret` is made beside it. A test compares
+  every file in the directory byte for byte, before and after.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `last4` selected and printed | `a_stored_key_is_reported_present_and_no_part_of_it_is_printed`, `the_doctor_never_has_a_key_in_its_hands` |
+| 2 | the environment variable's value printed beside its name | `a_key_in_the_environment_is_reported_present_and_no_part_of_it_is_printed` |
+| 3 | the database opened through `Db::open` | `doctor_does_not_create_a_database_to_examine`, `doctor_does_not_migrate` |
+| 4 | the CLI arm makes one `GET /tool` after the report (in `cli.rs`, where the text guard does not look) | `doctor_sends_nothing_to_anyone` |
+| 5 | "not reported" read across every org | `what_is_not_reported_is_counted_per_org`, `it_reports_each_org_as_stored` |
+| 6 | an org with no calls lists every column | `an_org_with_no_calls_says_nothing_about_what_is_reported` |
+| 7 | a stored 0 counted as not reported | `it_reports_each_org_as_stored` |
+| 8 | a `file` org asked for a key | `it_reports_each_org_as_stored` |
+
+**Verified:** `cargo test -q` 487 passed over 28 suites; `cargo clippy --all-targets --
+-D warnings` clean. By hand: `graphify doctor` over the demo database, and over a path
+with no database (prints "not there yet", creates nothing). Brain and UI untouched.
+
+**Learned:**
+- **(a) "Never print a key" is weaker than "never hold one", and only the second can be
+  checked by reading the file.** The Settings page shows a key's last four characters, on
+  purpose (S-11). For `doctor` those four are a part of the key, so it cannot reuse
+  `Secrets::status`, which returns them. It asks the table whether a row exists and
+  nothing else.
+- **(b) Break 4 reached for the network for real.** While the CLI arm carried a
+  `GET /tool`, every *other* doctor test ran that binary with the machine's own proxy
+  settings, and eight connections to the provider's host were attempted from this build
+  machine. All eight were refused by the machine's egress proxy before a connection
+  opened, each would have been a GET with a placeholder key, and the break was reverted —
+  but a break that makes a request should be run with the one test that contains it, not
+  the whole file. Recorded rather than left out.
+- **(c) A read-only open is the only honest "changes nothing".** `Db::open` on a current
+  database writes no row, and a byte comparison alone stayed green with it in place
+  (break 3). What caught it was the two cases where it *does* write: a database that is
+  not there, and one that is behind.
+- **(d) The column list comes from the table, not from this file.** `pragma_table_info`
+  means S-105's rename and any column a later migration adds are reported under their
+  own names with no edit here; `cost_vapi` is shown as `cost_platform` until then.
+- **(e) A 0 is reported.** `count(col)` counts non-NULL, so a stored zero is a value the
+  source gave. The reverse mistake — treating 0 as absent — is the Must-never read
+  backwards, and has a test.
+
+**Not done:**
+- **Declared capabilities** (S-108), as above.
+- **Whether a stored key decrypts** under the current `GRAPHIFY_SECRET` — the failure the
+  README's scheduling section warns about. Checking it means opening the secret store,
+  which is the thing (a) rules out; it would need a way to test a ciphertext without
+  returning the plaintext.
+- **Whether a key works.** That is a request, and "test connection" is S-109's.
+- **The install-wide keys** (model providers, the decision provider), the brain binary,
+  the schedule, the daily cap: the step says "per org" and this stops there.
+- **Exit status** is 0 whenever the database could be read, including with a key
+  missing. Whether `doctor` should fail a script on a finding is the owner's call.
+- **`--org NAME` / `--json`**: none.
 
 ---
 

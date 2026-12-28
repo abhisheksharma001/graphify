@@ -86,6 +86,16 @@ calls no model, re-runs your rules for free, and applies the same 14-day
 retention a sync does — it tells you how many calls that removed. The full key
 list is in `docs/spec.md` under S-102.
 
+## When a chart is empty
+
+    graphify doctor
+
+prints, for every org: its provider, whether a key for it is present, how many
+calls are stored and when the last ones arrived, and which columns are empty on
+every stored call — the ones whose charts read "—". It only reads: it makes no
+request to any provider (so it says a key is *present*, not that it works),
+changes nothing in the database, and never prints a key or any part of one.
+
 ## Every morning
 
 One command prints the two ways a machine can run the daily sync — a crontab
