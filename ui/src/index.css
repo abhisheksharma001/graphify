@@ -1433,3 +1433,16 @@ thead th {
   align-items: baseline;
   gap: 12px;
 }
+
+/* What a chart cannot show (S-142). The note sits under the plot in the hint ink; the
+ * whole-card version is the notice, with its first words in the body ink so "not reported"
+ * is read before the reason. */
+.gap-note {
+  margin: 8px 0 0;
+  line-height: 1.45;
+}
+
+.not-reported b {
+  color: var(--ink);
+  font-weight: 600;
+}

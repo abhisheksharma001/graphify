@@ -13,10 +13,10 @@
 // Nothing here spends a model token. Every number was extracted at sync time and has been
 // sitting in the database since; this is a read.
 
-import type { Stats, StructuredField } from '../api'
+import type { Source, Stats, StructuredField } from '../api'
 import { mean } from '../format'
 import Bucketed from './Bucketed'
-import { card } from './entry'
+import { card, reported } from './entry'
 import type { Entry } from './entry'
 import NotChartable from './NotChartable'
 import Ranked from './Ranked'
@@ -71,7 +71,11 @@ function chartFor(field: StructuredField, bucketSize: string, stale: boolean): E
   })
 }
 
-export default function analysisEntries(stats: Stats, stale: boolean): Entry[] {
+export default function analysisEntries(
+  stats: Stats,
+  stale: boolean,
+  source: Source | null,
+): Entry[] {
   const evaluations: Item[] = Object.entries(stats.success_eval_counts).map(
     ([name, value]) => ({ name, value }),
   )
@@ -80,9 +84,10 @@ export default function analysisEntries(stats: Stats, stale: boolean): Entry[] {
     /* No colour verdict on the bars. The success evaluation is whatever rubric the assistant
      * was given — "true", "8", a sentence — and painting a guess at which of those is good
      * would be the dashboard inventing an opinion it does not have. */
-    card('success_eval', 'Success evaluation', (title) => (
+    reported('success_eval', 'Success evaluation', ['success_eval'], source, stale, (title, note) => (
       <Ranked
         title={title}
+        note={note}
         sub="The provider's own verdict, counted. A call it did not evaluate is not in here."
         items={evaluations}
         unit="calls"

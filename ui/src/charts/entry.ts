@@ -5,7 +5,11 @@
 // dashboard says which of them appear and in what order, and neither needs to know
 // anything else about the other.
 
+import { createElement } from 'react'
 import type { ReactNode } from 'react'
+import type { Source } from '../api'
+import { gap } from '../reports'
+import NotReported from './NotReported'
 
 /** One card, and the id the saved layout knows it by.
  *
@@ -24,4 +28,24 @@ export type Entry = {
  * it, so the two can never come to disagree about what a chart is called. */
 export function card(id: string, title: string, node: (title: string) => ReactNode): Entry {
   return { id, title, node: node(title) }
+}
+
+/** A card over columns a source may not fill (S-142). `needs` is every column the chart
+ * reads. A source that fills none of them gets the reason where the chart would be; one
+ * that fills some gets the chart, handed a note naming the series that will never appear.
+ * A source nobody has described gets the chart as it always was. */
+export function reported(
+  id: string,
+  title: string,
+  needs: string[],
+  source: Source | null,
+  stale: boolean,
+  node: (title: string, note: string | undefined) => ReactNode,
+): Entry {
+  const g = gap(needs, source)
+  return card(id, title, (t) =>
+    g?.all
+      ? createElement(NotReported, { title: t, reason: g.text, stale })
+      : node(t, g?.text),
+  )
 }

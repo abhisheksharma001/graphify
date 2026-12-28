@@ -66,12 +66,17 @@ export function Legend({ keys }: { keys: Key[] }) {
 export function Panel({
   title,
   sub,
+  note,
   stale,
   table,
   children,
 }: {
   title: string
   sub?: string
+  /** What this chart cannot show and why (S-142): a series the source never fills, or the
+   * orgs of a mixed selection that are not in it. Under the plot, because it qualifies
+   * what was just read. */
+  note?: string
   stale: boolean
   table: ReactNode
   children: ReactNode
@@ -83,6 +88,7 @@ export function Panel({
       {sub && <p className="sub">{sub}</p>}
       <div className={stale ? 'stale' : undefined}>
         {children}
+        {note && <p className="hint gap-note">{note}</p>}
         <button className="table-toggle" onClick={() => setOpen(!open)}>
           {open ? 'Hide table' : 'Show table'}
         </button>

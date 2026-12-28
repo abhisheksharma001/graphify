@@ -9492,10 +9492,61 @@ and moves to the first org on it if the current one is not.
 ### S-141 — Compare sources ☐
 **Depends on:** S-140. Ended group, turn latency p50/p95, cost per minute and transfer
 rate, side by side per org/provider over one window — normalised columns only.
-### S-142 — "Not reported by this source" ☐
+### S-142 — "Not reported by this source" ☑
 **Depends on:** S-108. A chart whose column a source never fills renders the reason
 instead of an empty plot; a mixed selection says which orgs are missing from the series.
 **Must not:** draw a zero for a NULL, or average over orgs that cannot report.
+
+**Files (as built):** `ui/src/reports.ts` (new: `gap`, `unreported`, `absent`,
+`absentNote`, `sourceOf`), `ui/src/charts/NotReported.tsx` (new),
+`ui/src/charts/entry.ts` (`reported`), `ui/src/charts/Pack.tsx` and
+`ui/src/charts/Analysis.tsx` (each card names the columns it reads),
+`ui/src/charts/frame.tsx` + `Bucketed.tsx` + `Ranked.tsx` (`note`), `ui/src/Dashboard.tsx`,
+`ui/src/App.tsx` (loads `/api/sources` once), `ui/src/index.css`,
+`ui/src/reports.test.tsx` (new, 7 tests). No engine change: `/api/sources` already says
+it (S-108).
+
+**As built.** Every dashboard card now names the `calls` columns it draws — for the
+bucketed charts, read off the measures the chart was already given, so the chart and its
+reason cannot be about different columns. The org's source's declared `reports` decides
+one of three things. It fills all of them: the chart, unchanged. It fills none: the card
+stays in its place and reads "Not reported by this source. `<provider>` does not report
+…. That is not a zero: there is no number here to draw." It fills some: the chart, with a
+line under the plot naming the series that will never appear — a `file` org's turn-latency
+chart keeps its p50/p95 lines and says the four component latencies are not reported.
+For a selection across orgs, `absent` lists the orgs whose source fills none of a
+series' columns and `absentNote` is the sentence under the chart.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | any missing column counts as the whole chart (`all: missing.length > 0`) | `a source that fills some of them is a note beside a real chart`, `a chart the source half fills keeps its plot and says what is missing from it` |
+
+**Verified:** `pnpm build` clean, `pnpm test` 82 passed over 8 files; engine untouched
+since S-140 (`cargo test -q --test vocabulary` 10 passed — the UI names no provider).
+
+**Learned:**
+- **The declaration decides, and one test holds it to that.** `the same empty numbers
+  read differently on a source that could have sent them` renders the pack twice over
+  identical all-NULL data: on a source that declares no cost columns the card says "not
+  reported"; on one that declares them it says "No cost breakdown was reported for these
+  calls", as it always did. Nothing looks at the values to choose.
+- **An unknown source is not accused.** Before `/api/sources` answers, or for an org on a
+  word it does not list, `gap` is null and the chart is drawn as before. "We have not been
+  told" must not render as "it cannot".
+- **The reason names columns, not charts.** A source that reports `cost` but no breakdown
+  gets "does not report model cost, voice cost, …" on the Cost card, because that card
+  draws the six slices; the total is still in the ended-group chart's tooltip and table.
+
+**Not done:**
+- **Structured-key cards have no "not reported" state.** They exist only when a call
+  carried the key, so a source that does not report `structured` has no card to replace.
+- **`tool_calls` rows are not declared** (S-108's own gap), so "Tool failures by tool"
+  goes by the `tool_failures` column.
+- **The cross-org sentence is built and tested here but first drawn by S-141 and S-143**,
+  the first screens with more than one org on them.
+
 ### S-143 — All orgs at once ☐
 **Depends on:** S-140. An overview across orgs (today every view is one org).
 ### S-144 — Money that can be compared `[Rust]` ☐

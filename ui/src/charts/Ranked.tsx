@@ -72,6 +72,7 @@ function Tip({ active, payload, unit }: TipProps) {
 export default function Ranked({
   title,
   sub,
+  note,
   items,
   unit,
   stale,
@@ -79,6 +80,8 @@ export default function Ranked({
 }: {
   title: string
   sub?: string
+  /** Passed to the panel: what this chart cannot show, and why. */
+  note?: string
   items: Item[]
   /** What one unit of the bar is, for the tooltip and the table header. */
   unit: string
@@ -89,7 +92,7 @@ export default function Ranked({
   const rows = rank(items)
 
   return (
-    <Panel title={title} sub={sub} stale={stale} table={<Table rows={rows} unit={unit} />}>
+    <Panel title={title} sub={sub} note={note} stale={stale} table={<Table rows={rows} unit={unit} />}>
       {rows.length === 0 ? (
         <p className="notice">{empty}</p>
       ) : (

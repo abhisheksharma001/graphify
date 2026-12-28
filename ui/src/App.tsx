@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
-import type { Assistant, Org } from './api'
+import type { Assistant, Org, Source } from './api'
 import Ask from './Ask'
 import CallTable from './CallTable'
 import Dashboard from './Dashboard'
@@ -22,6 +22,7 @@ import Settings from './Settings'
 import Patterns from './patterns/Patterns'
 import { initial, SETTLE_MS, toParams } from './filters'
 import { describe } from './pdf/selection'
+import { sourceOf } from './reports'
 import type { Filters } from './filters'
 import { load } from './series'
 import type { Chart } from './series'
@@ -44,6 +45,8 @@ export default function App() {
   const [signedOut, setSignedOut] = useState(false)
   const [orgs, setOrgs] = useState<Org[] | null>(null)
   const [assistants, setAssistants] = useState<Assistant[]>([])
+  /** What each source can report. Asked once: it is a fact about the build. */
+  const [sources, setSources] = useState<Source[] | null>(null)
   const [filters, setFilters] = useState<Filters>(initial)
   /** The chart, tagged with the query that produced it. Comparing that tag to the current
    * query is what "stale" means, so there is no loading flag to keep in step with it. */
@@ -68,6 +71,20 @@ export default function App() {
   }, [fail])
 
   useEffect(loadOrgs, [loadOrgs])
+
+  // Once there are orgs, which is also once the session is known to be good.
+  const known = orgs !== null
+  useEffect(() => {
+    if (!known) return
+    let live = true
+    api
+      .sources()
+      .then((list) => live && setSources(list))
+      .catch(fail)
+    return () => {
+      live = false
+    }
+  }, [known, fail])
 
   useEffect(() => {
     if (filters.org == null) return
@@ -215,6 +232,10 @@ export default function App() {
               <Dashboard
                 key={filters.org}
                 org={filters.org}
+                source={sourceOf(
+                  sources,
+                  orgs.find((o) => o.id === filters.org)?.provider ?? null,
+                )}
                 chart={chart.data}
                 selection={selection}
                 stale={stale}
