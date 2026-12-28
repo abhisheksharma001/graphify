@@ -11,7 +11,7 @@
 // are already stored; the only thing in graphify that lets a model read a call is the go
 // button in the wizard.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as api from '../api'
 import type { Assistant, Call, Org, Pattern, Source, Stats } from '../api'
@@ -67,6 +67,15 @@ export default function Patterns({
 }) {
   const [selected, setSelected] = useState<number | null>(null)
   const [wizard, setWizard] = useState(false)
+  // Leaving the wizard puts focus back on the button that opened it. "← Patterns" is gone
+  // with the wizard, and focus left on nothing starts again from the top of the page.
+  const newPattern = useRef<HTMLButtonElement>(null)
+  const cameBack = useRef(false)
+  useEffect(() => {
+    if (wizard || !cameBack.current) return
+    cameBack.current = false
+    newPattern.current?.focus()
+  }, [wizard])
   /** Bumped by anything that changed what is stored — a save, a re-apply, or coming back
    * from the wizard. The filters did not move, so this is what makes the loads run again. */
   const [changed, setChanged] = useState(0)
@@ -126,6 +135,7 @@ export default function Patterns({
           type="button"
           className="back"
           onClick={() => {
+            cameBack.current = true
             setWizard(false)
             setChanged((n) => n + 1)
           }}
@@ -149,6 +159,7 @@ export default function Patterns({
           stale={listStale}
           onSelect={setSelected}
           onNew={() => setWizard(true)}
+          newRef={newPattern}
         />
 
         {showing === null ? (

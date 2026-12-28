@@ -10,7 +10,7 @@
 // The browser never talks to a provider. "Test connection" asks the engine to make one `GET`
 // with the key it already holds, and reads the verdict.
 
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
 import type { Org, SecretStatus, Source } from './api'
@@ -66,6 +66,9 @@ function KeyField({
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  // Made here, not out of the key's name: two orgs on one source each have a field for the
+  // same key, and two fields with one id is a label that focuses the other org's box.
+  const id = useId()
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -90,20 +93,27 @@ function KeyField({
 
   return (
     <form className="key" onSubmit={submit}>
-      <label htmlFor={`key-${status.name}`}>{label(status.name)} key</label>
+      <label htmlFor={id}>{label(status.name)} key</label>
       <Stored status={status} />
       <input
-        id={`key-${status.name}`}
+        id={id}
         type="password"
         ref={field}
         autoComplete="off"
         placeholder={status.set ? 'Replace it' : 'Paste it'}
+        aria-describedby={`${id}-hint`}
       />
       <button type="submit" disabled={busy}>
         {busy ? 'Saving…' : 'Save'}
       </button>
-      <p className="hint span">{hint}</p>
-      {failed && <p className="error span">{failed}</p>}
+      <p className="hint span" id={`${id}-hint`}>
+        {hint}
+      </p>
+      {failed && (
+        <p className="error span" role="alert">
+          {failed}
+        </p>
+      )}
     </form>
   )
 }
@@ -178,8 +188,16 @@ function Limits({
         {MAX_KEEP_DAYS} days is the cap and cannot be raised here. Whatever falls outside
         either limit is deleted on the next sync.
       </p>
-      {saved && <p className="hint span">Saved.</p>}
-      {failed && <p className="error span">{failed}</p>}
+      {saved && (
+        <p className="hint span" role="status">
+          Saved.
+        </p>
+      )}
+      {failed && (
+        <p className="error span" role="alert">
+          {failed}
+        </p>
+      )}
     </form>
   )
 }
@@ -225,7 +243,7 @@ function TestKey({
         {busy ? 'Testing…' : 'Test connection'}
       </button>
       {result && (
-        <span className={ok ? 'verdict ok' : 'verdict bad'}>
+        <span className={ok ? 'verdict ok' : 'verdict bad'} role="status">
           <b>{ok ? 'Works' : 'Failed'}</b> {result}
         </span>
       )}
@@ -234,6 +252,11 @@ function TestKey({
 }
 
 type Format = 'json' | 'csv'
+
+/** Said when a CSV is sent without its map. Named, because this one refusal is about the
+ * map and every other is about the file, and the form marks the field the sentence is
+ * about rather than whichever one comes first. */
+const NEEDS_MAP = 'A CSV needs a map: a JSON file saying which column is which record key.'
 
 /** A file of calls, for an org that is filled by import (S-131).
  *
@@ -278,7 +301,7 @@ function ImportFile({
       return
     }
     if (format === 'csv' && !map) {
-      setFailed('A CSV needs a map: a JSON file saying which column is which record key.')
+      setFailed(NEEDS_MAP)
       return
     }
     setBusy(dryRun ? 'check' : 'import')
@@ -307,11 +330,20 @@ function ImportFile({
       }}
     >
       <label htmlFor={`import-file-${org.id}`}>Import a file</label>
+      {/* The limit and the refusal are both about this file, so the field carries them:
+          a reader who lands on it hears how big a file may be before choosing one, and
+          hears why the last one was turned down when they come back to choose another. */}
       <input
         id={`import-file-${org.id}`}
         type="file"
         accept=".json,.jsonl,.ndjson,.csv,application/json,text/csv"
         onChange={(e) => choose(e.target.files?.[0] ?? null)}
+        aria-invalid={failed !== null && failed !== NEEDS_MAP}
+        aria-describedby={
+          failed === null
+            ? `import-hint-${org.id}`
+            : `import-hint-${org.id} import-error-${org.id}`
+        }
       />
       <label htmlFor={`import-format-${org.id}`}>Read it as</label>
       <select
@@ -329,6 +361,9 @@ function ImportFile({
             id={`import-map-${org.id}`}
             type="file"
             accept=".json,application/json"
+            aria-required="true"
+            aria-invalid={failed === NEEDS_MAP}
+            aria-describedby={failed === null ? undefined : `import-error-${org.id}`}
             onChange={(e) => {
               setMap(e.target.files?.[0] ?? null)
               setReport(null)
@@ -345,7 +380,7 @@ function ImportFile({
           {busy === 'import' ? 'Importing…' : 'Import'}
         </button>
       </p>
-      <p className="hint span">
+      <p className="hint span" id={`import-hint-${org.id}`}>
         Up to {MAX_UPLOAD_BYTES / (1024 * 1024)} MiB, read by the engine on this machine and
         stored nowhere but its database. One bad record and nothing is written. Retention
         applies as soon as the file lands, so calls older than this org keeps are removed
@@ -357,7 +392,7 @@ function ImportFile({
         </pre>
       )}
       {failed && (
-        <p className="error span" role="alert">
+        <p className="error span" role="alert" id={`import-error-${org.id}`}>
           <b>Nothing was imported.</b> {failed}
         </p>
       )}
@@ -451,6 +486,20 @@ function AddOrg({
   // One uncontrolled field per key the chosen provider takes, for the reason `KeyField`
   // gives: a key is never React state.
   const fields = useRef(new Map<string, HTMLInputElement>())
+  // Closing the form — Cancel, or an org added — puts focus back on the button that opened
+  // it. Both of those buttons go with the form, and focus left on nothing starts again
+  // from the top of the page, a whole screen of key fields above where the reader was.
+  const opener = useRef<HTMLButtonElement>(null)
+  const closed = useRef(false)
+  useEffect(() => {
+    if (open || !closed.current) return
+    closed.current = false
+    opener.current?.focus()
+  }, [open])
+  const close = () => {
+    closed.current = true
+    setOpen(false)
+  }
 
   // The engine's first provider until the person picks another.
   const chosen = sources.find((s) => s.provider === provider) ?? sources[0]
@@ -479,7 +528,7 @@ function AddOrg({
         setNote(answer.ok ? `Key works: ${answer.assistants} assistants.` : `Key failed: ${answer.error}`)
       }
       setName('')
-      setOpen(false)
+      close()
       onAdded()
     } catch (err) {
       if (err instanceof Unauthorized) onError(err)
@@ -492,10 +541,15 @@ function AddOrg({
   if (!open)
     return (
       <p className="add">
-        <button type="button" onClick={() => setOpen(true)}>
+        <button type="button" ref={opener} onClick={() => setOpen(true)}>
           + Add an org
         </button>
-        {note && <span className="hint"> {note}</span>}
+        {note && (
+          <span className="hint" role="status">
+            {' '}
+            {note}
+          </span>
+        )}
       </p>
     )
 
@@ -547,11 +601,15 @@ function AddOrg({
         <button type="submit" disabled={busy || !chosen}>
           {busy ? 'Adding…' : 'Add'}
         </button>
-        <button type="button" onClick={() => setOpen(false)}>
+        <button type="button" onClick={close}>
           Cancel
         </button>
       </p>
-      {failed && <p className="error span">{failed}</p>}
+      {failed && (
+        <p className="error span" role="alert">
+          {failed}
+        </p>
+      )}
     </form>
   )
 }

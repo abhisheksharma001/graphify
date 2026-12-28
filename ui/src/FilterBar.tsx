@@ -58,7 +58,9 @@ export default function FilterBar({ filters, orgs, assistants, onChange }: Props
 
       <div className="field">
         <span className="label">Window</span>
-        <div className="presets">
+        {/* A group with a name: on its own a button reads "5h, pressed", which is an
+            answer with no question. */}
+        <div className="presets" role="group" aria-label="Window">
           {WINDOWS.map((w) => (
             <button
               key={w}
@@ -98,7 +100,7 @@ export default function FilterBar({ filters, orgs, assistants, onChange }: Props
 
       <div className="field">
         <label htmlFor="last">Last</label>
-        <div className="presets">
+        <div className="presets" role="group" aria-label="Last">
           {LASTS.map((n) => (
             <button
               key={n}

@@ -190,7 +190,8 @@ export default function Dashboard({
   )
 }
 
-function Menu({
+/** Which charts are drawn and in what order. Exported for its test and for nothing else. */
+export function Menu({
   list,
   onToggle,
   onMove,
@@ -220,20 +221,28 @@ function Menu({
           </label>
           {!row.present && <span className="hint">not in this range</span>}
           {/* Dragging is for a pointer and nothing else, so the order is reachable by a
-              pair of real buttons too. */}
+              pair of real buttons too.
+
+              `aria-disabled` at the two ends, not `disabled`: the arrow that takes a row
+              to the top switches itself off under the finger that pressed it, and a
+              disabled button cannot keep the focus — it fell to the page, with the row
+              the reader was moving left behind (S-168). Said as unavailable, still
+              where the reader is, and pressing it moves nothing. */}
           <button
+            type="button"
             className="nudge"
-            disabled={i === 0}
+            aria-disabled={i === 0}
             aria-label={`Move ${row.title} up`}
-            onClick={() => onMove(i, i - 1)}
+            onClick={() => i > 0 && onMove(i, i - 1)}
           >
             ↑
           </button>
           <button
+            type="button"
             className="nudge"
-            disabled={i === list.length - 1}
+            aria-disabled={i === list.length - 1}
             aria-label={`Move ${row.title} down`}
-            onClick={() => onMove(i, i + 1)}
+            onClick={() => i < list.length - 1 && onMove(i, i + 1)}
           >
             ↓
           </button>

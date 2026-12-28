@@ -76,6 +76,9 @@ export default function CallDrawer({
     <dialog
       ref={dialog}
       className="drawer"
+      // Named by its own heading. A modal with no name is announced as "dialog" and
+      // nothing more, to a reader who has just been moved into it.
+      aria-labelledby="call-drawer-title"
       onClose={onClose}
       // The backdrop belongs to the dialog element, so a backdrop click reports the
       // dialog as its target. Comparing the point to the panel's box rather than
@@ -95,15 +98,19 @@ export default function CallDrawer({
     >
       <header>
         <div>
-          <h2>Call</h2>
+          <h2 id="call-drawer-title">Call</h2>
           <p className="hint mono">{id}</p>
         </div>
-        <button className="close" onClick={() => dialog.current?.close()}>
+        <button type="button" className="close" onClick={() => dialog.current?.close()}>
           Close
         </button>
       </header>
 
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
       {!call && !error && <p className="notice">Loading…</p>}
       {call && <Body call={call} source={sourceOf(sources, call.provider)} />}
     </dialog>
@@ -176,7 +183,14 @@ function Body({ call, source }: { call: api.CallDetail; source: api.Source | nul
       <section>
         <h3>Tool calls</h3>
         {tools.length === 0 ? (
-          <p className="hint">This call made no tool calls.</p>
+          // The count is what the table's Tools cell reads, and null there is a dash: the
+          // source said nothing about tools on this call. "Made none" is a count of zero,
+          // which is a different thing and is only said when zero is what was reported.
+          <p className="hint">
+            {call.tool_calls === null
+              ? `${DASH} No tool calls were reported for this call.`
+              : 'This call made no tool calls.'}
+          </p>
         ) : (
           <ul className="tools">
             {tools.map((tool, i) => (

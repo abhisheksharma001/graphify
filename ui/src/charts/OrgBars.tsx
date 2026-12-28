@@ -123,6 +123,8 @@ export default function OrgBars({
               layout="vertical"
               barGap={0}
               margin={{ top: 4, right: 76, bottom: 0, left: 0 }}
+              // The plot takes focus, for the arrow keys; named, so it says what it is.
+              aria-label={title}
             >
               <CartesianGrid horizontal={false} stroke="var(--grid)" />
               <XAxis
@@ -189,7 +191,7 @@ function Table({
       <thead>
         <tr>
           <th>org</th>
-          <th>source</th>
+          <th className="name">source</th>
           {series.map((s) => (
             <th key={s.key}>{s.label}</th>
           ))}
@@ -199,7 +201,7 @@ function Table({
         {rows.map((row) => (
           <tr key={row.name}>
             <td>{row.name}</td>
-            <td>{row.provider}</td>
+            <td className="name">{row.provider}</td>
             {series.map((s) => (
               <td key={s.key}>{row.values[s.key] == null ? DASH : format(row.values[s.key])}</td>
             ))}

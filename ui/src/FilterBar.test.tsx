@@ -4,7 +4,7 @@
 // be left naming an org and a source that org is not on, and what it sends must say both.
 
 import { afterEach, expect, test } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 
@@ -82,4 +82,20 @@ test('the bar offers only the orgs on the chosen source', async () => {
   expect(names()).toEqual(['south', 'east'])
   expect((screen.getByLabelText('Org') as HTMLSelectElement).value).toBe('2')
   expect(screen.getByRole('status').textContent).toContain('org=2&provider=beta')
+})
+
+test('the presets are groups with a name, so a button is an answer to a question (S-168)', () => {
+  // On its own a preset reads "5h, pressed". The label beside the row is a `span`, which
+  // names nothing; the row is a group called what the label says.
+  render(<Bar />)
+
+  const window = screen.getByRole('group', { name: 'Window' })
+  const spans = within(window).getAllByRole('button')
+  expect(spans.length).toBeGreaterThan(1)
+  expect(spans.filter((b) => b.getAttribute('aria-pressed') === 'true')).toHaveLength(1)
+
+  const last = screen.getByRole('group', { name: 'Last' })
+  expect(within(last).getAllByRole('button').length).toBeGreaterThan(0)
+  // The box for a count of one's own is in the group with the presets it is an alternative to.
+  expect(within(last).getByLabelText('Last')).toBeTruthy()
 })

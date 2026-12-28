@@ -10687,6 +10687,248 @@ the sections went stale.
 **Verified:** every column in the block was read off the migrations; `cargo test -q`
 593 passed (the suites that read this file's paths and wording are among them).
 
+### S-168 — One pass over every screen: accessibility and consistency ☑
+**Depends on:** S-140 – S-144, S-150, S-152, S-173 — the screens that were built side by
+side in a day and never looked at together. UI and docs. **Must not:** redesign, add a
+dependency, change the engine or any route, or weaken a test. What was found is a table
+in `docs/backlog/bugs.md` under this step's number: 32 rows, 20 fixed here and 12 left
+with the reason. The standard is WCAG 2.1 AA.
+
+**Files (as built):** `ui/src/index.css`; `ui/src/ScrollX.tsx` (new); `ui/src/App.tsx`,
+`FilterBar.tsx`, `Dashboard.tsx` (`Menu` exported), `CallTable.tsx`, `CallDrawer.tsx`,
+`TurnWaterfall.tsx`, `Overview.tsx`, `Compare.tsx`, `Settings.tsx`, `Ask.tsx`, `Login.tsx`;
+`ui/src/charts/frame.tsx` (`TableToggle`), `Bucketed.tsx`, `EndedGroups.tsx`, `OrgBars.tsx`,
+`OrgCalls.tsx`, `OrgEnded.tsx`, `Ranked.tsx`; `ui/src/patterns/Wizard.tsx`, `Editor.tsx`,
+`List.tsx`, `Patterns.tsx`; `ui/src/pdf/doc.ts` (one constant); `ui/vite.config.ts` (one
+setting, for the tests). Twelve new test files — `stylesheet.test.ts` (31),
+`ScrollX.test.tsx` (9), `patterns/WizardKeys.test.tsx` (7), `charts/names.test.tsx` (5),
+`patterns/Editor.test.tsx` (5), `App.test.tsx` (4), `CallDrawer.test.tsx` (4),
+`Dashboard.test.tsx` (3), `patterns/PatternsFocus.test.tsx` (3), `Login.test.tsx` (2),
+`charts/frame.test.tsx` (2), `CallTable.test.tsx` (1) — and twelve tests added to four
+files that existed (`Settings.test.tsx` +8, `waterfall.test.tsx` +2, `FilterBar.test.tsx`
++1, `patterns/Wizard.test.tsx` +1). No assertion that existed was changed.
+`docs/backlog/bugs.md`. **No engine file**, no migration, no dependency, no route.
+`ui/src/patterns/Elsewhere.tsx` was not touched: another step was open in it.
+
+**As built.**
+- **Three inks.** The muted ink is darker in both schemes and now passes as text on a
+  card, on the page and on a wash (`#6b6964`: 5.34 / 5.20 / 4.91; `#a19f98`: 6.58 / 7.34 /
+  5.59). Error text has an ink of its own, `--ink-error`, instead of the `llm-error`
+  series red (3.85:1 in light). A field's outline has a token of its own, `--edge`
+  (3.50:1 on a card in light, 3.77 in dark), where it was the chart's axis line (1.75,
+  1.48). Placeholders wear the muted ink. The PDFs' small print — labels, table heads,
+  the footer — is the light muted ink too: 5.48:1 on white, where it was 3.59.
+  `stylesheet.test.ts` works every ratio out from the two files.
+- **390 px.** The header wraps between tabs; the settings forms' tracks are
+  `minmax(0, 1fr)` and stack under 480 px; the new-org form's heading is a line of its
+  own. No page scrolls sideways at 390, 1024 or 1440 px. The two smallest targets are
+  24 px. The one transition is off under `prefers-reduced-motion`.
+- **Focus goes somewhere.** A screen opened from another screen's content puts focus on
+  its own tab. Each wizard step puts it on the step's heading; leaving the wizard, on
+  "New pattern"; closing the new-org form, on "+ Add an org". A reorder arrow that has
+  taken its row to an end is `aria-disabled` and keeps the focus it was pressed with.
+- **Nothing changes on focus.** In the wizard a radio button changes when it is clicked
+  or its box is typed in. Tabbing through step 1 changes nothing, so a quote already on
+  the spend button stays there.
+- **Everything says what it is.** `main`; navigations "Screens" and "Patterns"; preset
+  groups "Window" and "Last"; the drawer named by its heading; every plot named by its
+  card; "Show table: *chart*" with `aria-expanded`; the wizard's two radio buttons and
+  the box beside each named separately; a key field's `id` its own (`useId`).
+- **What appears is said.** `role="status"` on what was asked for and arrived — a
+  connection verdict, "Saved.", "Matched N of M", the price on Ask, the wizard's busy
+  line, the count of calls a filter changes, the header's "loading…" — and `role="alert"`
+  on what went wrong, on the page, in the drawer, in the wizard, the editor and at the
+  password gate. An error is tied to the field it is about: the upload's file or its
+  map, the rule box, the cap, the password.
+- **A table that scrolls can be reached.** `ScrollX` is the one box a table scrolls
+  sideways in. While it overflows it is a tab stop, a `region`, and named for its card;
+  a table that fits is left as it was.
+- **Words.** A call whose tool data is NULL reads "— No tool calls were reported for this
+  call."; only a list that arrived empty reads "This call made no tool calls." A turn
+  with no total is spoken as "the source gave no total", not "not reported". The
+  editor's cap says "in dollars" and the sentence about it says "above". The Source
+  column is on the left in every table.
+
+**Breaks:** sixty-nine, each on the working tree and restored from a copy; the tree's
+hash was the same before and after.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the light muted ink back to `#898781` | `light --ink-muted is text: 4.5:1 on everything it is written on` (+1) |
+| 2 | the dark muted ink back to `#898781`, both blocks | the same, in both dark blocks |
+| 3 | `.error` in the series red | `an error is written in the error ink, not in a series hue` (+1) |
+| 4 | the light `--ink-error` set to the series red | `light --ink-error is text: 4.5:1 on everything it is written on` |
+| 5 | fields outlined with `--axis` | `every field is outlined with the edge, and none with the chart’s axis line` |
+| 6 | the light `--edge` as faint as the axis line | `light the edge of a field is 3:1 against the surface it is filled with and the page under it` |
+| 7 | the drawer's Close on the hairline | as 5 |
+| 8 | the `::placeholder` rule removed | `a placeholder is written in the muted ink rather than the browser’s own grey` |
+| 9 | the reduced-motion block removed | `the one transition on the page is switched off for a reader who asked for no motion` |
+| 10 | one dark block changed and not the other | `dark is declared twice and says the same thing both times` |
+| 11 | the header does not wrap | `the header wraps instead of pushing every screen sideways` |
+| 12 | a settings track is a bare `1fr` | `on a phone a settings form is one column, and no field is wider than its card` |
+| 13 | the forms' phone layout removed | the same |
+| 14 | the new-org heading is a grid cell | `the new-org form’s heading is a line of its own, not the first cell of its grid` |
+| 15 | the menu's arrows 20 px by 14 | `the two smallest things to press are 24px to hit` |
+| 16 | a link keeps the browser's ring | `every kind of control wears the one focus ring` |
+| 17 | the Source column on the right | `a name is on the left in every table, and only numbers line up on the right` |
+| 18 | a box picks its radio button on focus | `tabbing through step 1 changes no setting, so the quote is still on the button` (+2) |
+| 19 | the labels point at the boxes, so the radio buttons have no name | `both answers have a name, and so does the box beside each` (+4) |
+| 20 | typing in a box does not pick it | `typing in a box picks it` |
+| 21 | a step takes no focus when it arrives | `focus lands on the heading of the step that arrived` |
+| 22 | a wizard failure is not an alert | `a step that could not be started says so aloud` |
+| 23 | the drawer says "made no tool calls" whatever was reported | `a call nobody reported tool data for says so with a dash, not with "none"` |
+| 24 | the dialog has no name | `the drawer is a dialog called what its heading calls it` |
+| 25 | the drawer's load error is not an alert | `a detail that would not load is said aloud, inside the drawer` |
+| 26 | a turn with no total is "total not reported" | `a row is said in words, and a turn with no total is not called "not reported" (S-168)` |
+| 27 | a key field's `id` from the key's name | `two orgs on one source each have a key field of their own` |
+| 28 | a key field not described by its hint | `a key field is described by what happens to the key` |
+| 29 | the upload field tied to nothing | `the upload field carries its limit, and the refusal once there is one` |
+| 30 | a missing map marks the file | `a CSV with no map marks the map, not the file` |
+| 31 | "Saved." is not a status | `saving the limits says that it saved` |
+| 32 | a connection verdict is not a status | `what a connection test found is said, in words, whichever way it went` |
+| 33 | closing the new-org form leaves focus on nothing | `closing the new-org form puts focus back on the button that opened it` (+1) |
+| 34 | a table toggle with no `aria-expanded` | `the toggle is named for its chart and says whether its table is open` (+1) |
+| 35 | a table toggle with no chart in its name | the same (+2) |
+| 36 – 41 | each of the six charts' plots unnamed, one at a time | that chart's test in `charts/names.test.tsx`, one each |
+| 42 | the preset rows are not groups | `the presets are groups with a name, so a button is an answer to a question (S-168)` |
+| 43 | the editor's cap label and sentence as they were | `the cap says its unit in its label, and the sentence about it points the right way` (+1) |
+| 44 | the editor's typed errors tied to nothing | `a rule that is not JSON yet is said on the box it was typed into, and not shouted` (+1) |
+| 45 | the editor's refusal and re-count not announced | `a rule the engine refuses is announced, in the engine’s words` (+1) |
+| 46 | opening an org from All orgs leaves focus on nothing | `opening an org from All orgs leaves focus on the tab of the screen that opened` |
+| 47 | no `main` | `one main region, and a navigation that says which it is and where the reader is` |
+| 48 | the page's error is not an alert | `a load that fails is announced` |
+| 49 | the header's "loading…" arrives with its words in it | `a changed filter says it is being answered, as a status that was already there` |
+| 50 | the header's "loading…" is not a status | the same |
+| 51 | leaving the wizard leaves focus on nothing | `leaving the wizard puts focus back on the button that opened it` |
+| 52 | the pattern list is a navigation with no name | `the list of patterns is a navigation with a name of its own` |
+| 53 | the Patterns screen takes focus whenever it is shown | `the screen does not take focus when it is only arrived at` |
+| 54 | the login refusal tied to no field | `a wrong password is said aloud, on the field, by keyboard alone` (+1) |
+| 55 | the password field does not say what it is for | `the field is labelled, says what it is for, and is where the reader starts` |
+| 56 | the login refusal is not an alert | as 54 |
+| 57 | the reorder arrows `disabled` at the ends | all three in `Dashboard.test.tsx` |
+| 58 | an arrow with nowhere to go still asks for a move | `the arrow that takes a row to the top is still where the reader is` (+1) |
+| 59 | the count of calls is not a status | `how many calls the selection holds is a status, and follows the selection` |
+| 60 | the status is the whole sentence | the same |
+| 61 | a table that overflows is never a stop | `a table wider than its card is a stop a keyboard reaches, named for what it holds` (+4) |
+| 62 | every table is a stop | `a table that fits its card is not a stop and not a region` (+2) |
+| 63 | the stop has no name | as 61 |
+| 64 | the box is measured once | `it follows the box: narrowed it becomes a stop, widened it stops being one` |
+| 65 | the box keeps watching after it is gone | `nothing is left watching once the table is gone` |
+| 66 | a pixel of rounding is an overflow | `a pixel of rounding is not an overflow` |
+| 67 | the compare table in a bare scrolling `div` | `no table scrolls sideways in a box of its own making` |
+| 68 | a table twin's box has another name | `the table behind a chart is in one, named for its chart` |
+| 69 | the PDF's small print back in the old grey | `a downloaded page is printed in inks that read on paper, and its quiet one is the screen’s` |
+
+**Verified:** `pnpm build` clean (`tsc -b`, then Vite, whose one warning — a chunk over
+500 kB — is older than this step); `pnpm test` 237 passed over 26 files (149 over 14
+before); `cargo test -q` 681 passed, 0 failed; clippy clean. `oxlint` reports the 13
+warnings it reported before, none in a line this step wrote. **In a browser** (Chromium
+through Playwright; nothing was installed) against `graphify serve` on a scratch
+database — `graphify demo`, a file org priced in EUR with `turn_latencies_ms`, one in
+`credits`, a keyed org of twelve calls written in by hand, two patterns; no provider was
+asked for anything:
+- six passes of 29 screens, light and dark at 1440, 1024 and 390 px: no console error,
+  no failed request, no 4xx, and no page wider than its window;
+- every screen walked by keyboard alone, in light and dark at 1440 px and in light at
+  390: every stop ringed and named, focus never left on `<body>`, the drawer closing
+  back onto the row that opened it;
+- contrast measured in the page in both schemes: the only text under its ratio is the
+  arrow of a reorder button that has nowhere to go;
+- each refusal and each status provoked on purpose — a record the format does not know,
+  a CSV with no map, a connection test with no key, a rule the engine refuses, a cap of
+  nothing — and read back as an `alert`, a `status`, or the description of the field it
+  is about;
+- the password gate on a second scratch server; the outage banner, served a made-up
+  notice; WCAG's text-spacing overrides; and every scrolling table checked for being a
+  named stop exactly when it overflows, and scrolled with the arrow keys;
+- the dashboard's two PDFs saved before and after, and a pattern's two after, and
+  rendered: the small print's colour read out of the files, `#898781` before and
+  `#6b6964` after.
+Screenshots were taken before and after, and looked at.
+
+**Learned:**
+- **Vitest hands a test an empty stylesheet.** Every CSS import is stubbed unless
+  `test.css` says otherwise, `?raw` included, so the first contrast test had an empty
+  string to read. One setting in `vite.config.ts` and the arithmetic runs on the real
+  file — and the ratios it works out are the ones Chromium measured, to the second
+  decimal, so the unit test is enough to hold them.
+- **The UI a server shows is the one inside the binary.** `build.rs` embeds `ui/dist`, so
+  `pnpm build` alone changes nothing a running `graphify serve` serves. It is
+  `pnpm build`, `cargo build`, restart, and only then does a browser check mean anything.
+- **A choice that changed on focus cost a quote.** Tabbing through step 1 of the wizard
+  went through the count box and the call-ids box, each of which selected its radio
+  button on focus; the second changed which calls would be read, and the priced run on
+  the spend button was thrown away. Found by pressing Tab. The code read as a courtesy.
+- **A button that switches itself off drops whoever pressed it.** The arrow that takes a
+  row to the top of the Charts menu became `disabled` under the finger and the focus went
+  to `<body>`. In Chromium the next Tab happens to carry on from the same place; nothing
+  says so, and it is not promised elsewhere.
+- **A zero can be said in words.** "This call made no tool calls." was on screen for a
+  call whose tool data is NULL. The rule against drawing a missing value as 0 is a rule
+  about sentences too — and about the ones only a screen reader says, which is where
+  "total not reported" was.
+- **Overflow belongs to the card, not to the phone.** Two table twins, "Cost" and
+  "Tokens", are wider than their cards at 1440 px. A check for sideways scrolling that is
+  only run at 390 px does not see them.
+- **A duplicate `id` needs two of something.** The key field's `id` was made from the
+  key's name; the demo has one org on each source, so it never showed. Two orgs on one
+  source, and the second label focused the first box.
+- **A measurement and a screenshot disagreed, and the screenshot was right.** A
+  date-time field has seven stops inside it in Chromium. On the last, the picker's
+  button, the field no longer matches `:focus-visible` and its computed outline is
+  `none` — and a ring is on screen, drawn by the browser round the icon.
+- **Recharts draws under jsdom once something tells it a size.** A `ResizeObserver` that
+  calls back with a box is enough for the plot to render with its role, so "every plot
+  has a name" is a unit test and not only something seen in a browser.
+- **A status has to be there before it speaks.** The header's "loading…" was a node that
+  arrived with its words already in it, which is not reliably announced. It is in the
+  page all the time now, and empty until there is something to say.
+- **A colour copied by hand gets left behind.** The PDF has no stylesheet, so it declares
+  its greys itself; the screen's muted ink was darkened and the PDF's twin of it was not,
+  until the files it makes were opened. A test now holds the two together.
+
+**Choices made for the owner:**
+- **The muted ink was darkened; the type was not enlarged.** One token in each scheme.
+  The three inks are still three, closer together than they were.
+- **A field's edge has its own token.** `--axis` is a chart's axis line and is meant to
+  sit behind the data; it is as faint as it was. `--edge` is what a control is outlined
+  with, and has to be seen.
+- **Error text has its own ink**, apart from the `llm-error` red, which the charts keep.
+- **24 px is the floor for a target** — WCAG 2.2's; 2.1 has none at AA. 44 px would
+  re-space every screen and is left.
+- **Where focus goes when its control leaves the page**: to the tab of the screen that
+  opened; to the heading of the wizard step, which only a script can focus; back to the
+  button that opened whatever closed.
+- **An arrow at an end stays in the tab order** and says it is unavailable, rather than
+  focus moving to its neighbour, which does the opposite thing.
+- **Only the count is the status** on the Calls card. The instruction after it would be
+  read out again at every change of filter.
+- **A table is a region only while it overflows**, so a dashboard of tables that fit has
+  no extra stops and no extra landmarks.
+- **NULL tool data** reads "— No tool calls were reported for this call.", after S-173's
+  sentence for per-turn latency.
+
+**Not done** (rows 21 – 32 of the table, each with its reason):
+- **A source still has two names**: "File import" in Settings and the wizard, `file` in
+  the filter, the Source column and the notes. Both are specified and both are tested.
+- **`ui/src/patterns/Elsewhere.tsx`**: "Spend cap" has no unit, and four messages there
+  are announced by nothing. One attribute each, once the step open in that file lands.
+- **All orgs and Compare say nothing when a window is chosen**: the page dims, and there
+  is no line to make a status of.
+- **Recharts' tooltip** cannot be moved onto or dismissed with Escape; the numbers are
+  in each table.
+- **A downloaded PDF is untagged**, with no title and no language, and the dashboard's is
+  a picture of each chart. jsPDF does not write tags; that is a dependency and another
+  kind of export. Until then the screen is the version that can be read.
+- **Smaller things**, left as they are: controls under 44 px; a row that reads as text
+  until it is focused; `h1` to `h3` in the wizard; a long pattern name cut in the list;
+  lower-case heads on the table twins and two sets of names for the pipeline's stages;
+  dollars, counts and milliseconds not grouped by thousands; a twin scrolled sideways
+  losing its first column.
+- **Not checked at all**: no screen reader was run — names, roles and states were read
+  off the page, not listened to; Chromium only, so the scrolling-table fix has not been
+  seen in the browser it is for; no forced-colours mode.
+
 ---
 
 ## WS-G — What the research justifies

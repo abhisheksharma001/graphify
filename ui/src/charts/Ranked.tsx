@@ -101,6 +101,8 @@ export default function Ranked({
             data={rows}
             layout="vertical"
             margin={{ top: 4, right: 12, bottom: 0, left: 0 }}
+            // The plot takes focus, for the arrow keys; named, so it says what it is.
+            aria-label={title}
           >
             <CartesianGrid horizontal={false} stroke="var(--grid)" />
             <XAxis

@@ -148,6 +148,16 @@ export default function Wizard({
     }
   }, [])
 
+  // The step's own heading takes focus when the step arrives: on opening the wizard, and on
+  // Next, Back and "Start another". Each of those buttons is gone the moment it is pressed
+  // — it belonged to the screen or the step before — and focus left on nothing starts
+  // again from the top of the page. The heading is where the new step begins, and it says
+  // which step this is to a reader who cannot see that the card changed.
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    heading.current?.focus()
+  }, [step])
+
   /** The go, once. A ref and not a piece of state: it has to be true for the very next
    * event, and a re-render is too late for the second click of a double-click. */
   const went = useRef(false)
@@ -411,7 +421,9 @@ export default function Wizard({
       <div className="wizard-left">
         {step === 1 ? (
           <div className="card">
-            <h3>1 &middot; Which calls</h3>
+            <h3 ref={heading} tabIndex={-1}>
+              1 &middot; Which calls
+            </h3>
 
             {/* Where the calls come from, said before anything is chosen: everything
                 below is offered or not because of it. */}
@@ -457,11 +469,21 @@ export default function Wizard({
             <fieldset className="field">
               <legend className="label">Calls to read</legend>
               {/* Two answers to one question, so picking either clears the other. Typing in
-                  a box picks it: reaching for the number and then wondering why the paste
-                  box won is the kind of thing nobody reports and everybody hits. */}
+                  a box picks it, and so does clicking into it: reaching for the number and
+                  then wondering why the paste box won is the kind of thing nobody reports
+                  and everybody hits.
+
+                  Typing and clicking, not focus. Tab passes through both boxes on its way
+                  down the form, and a box that chose itself on focus left a keyboard
+                  reader on "these call ids" having chosen nothing — and, since which of
+                  the two is chosen is part of what a quote is for, threw away a priced run
+                  they tabbed past. Each radio is labelled by its own words, and each box
+                  says what it holds: a label that pointed at the box left the radio with
+                  no name at all. */}
               <div className="row">
-                <label htmlFor="w-last">
+                <label htmlFor="w-source-last">
                   <input
+                    id="w-source-last"
                     type="radio"
                     name="w-source"
                     checked={source === 'last'}
@@ -474,13 +496,18 @@ export default function Wizard({
                   type="number"
                   min="1"
                   className="last-custom"
+                  aria-label="How many of the newest calls"
                   value={sample}
-                  onChange={(e) => setSample(e.target.value)}
-                  onFocus={() => setSource('last')}
+                  onChange={(e) => {
+                    setSample(e.target.value)
+                    setSource('last')
+                  }}
+                  onClick={() => setSource('last')}
                 />
               </div>
-              <label htmlFor="w-ids">
+              <label htmlFor="w-source-ids">
                 <input
+                  id="w-source-ids"
                   type="radio"
                   name="w-source"
                   checked={source === 'ids'}
@@ -491,9 +518,13 @@ export default function Wizard({
               <textarea
                 id="w-ids"
                 rows={3}
+                aria-label="The call ids to read"
                 value={pasted}
-                onChange={(e) => setPasted(e.target.value)}
-                onFocus={() => setSource('ids')}
+                onChange={(e) => {
+                  setPasted(e.target.value)
+                  setSource('ids')
+                }}
+                onClick={() => setSource('ids')}
                 placeholder="One per line, or separated by commas"
               />
             </fieldset>
@@ -568,7 +599,9 @@ export default function Wizard({
           </div>
         ) : (
           <div className="card">
-            <h3>2 &middot; What to count</h3>
+            <h3 ref={heading} tabIndex={-1}>
+              2 &middot; What to count
+            </h3>
 
             <div className="field">
               <label htmlFor="w-criterion">In a line</label>
@@ -771,10 +804,16 @@ export default function Wizard({
               </div>
             )}
 
-            {busy !== null && <p className="hint">{busy}</p>}
+            {busy !== null && (
+              <p className="hint" role="status">
+                {busy}
+              </p>
+            )}
             {failed !== null && (
               <div className="failed">
-                <p className="error">{failed.message}</p>
+                <p className="error" role="alert">
+                  {failed.message}
+                </p>
                 {failed.log !== '' && (
                   <details>
                     <summary>Everything the brain wrote</summary>

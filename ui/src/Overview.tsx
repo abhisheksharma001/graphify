@@ -18,6 +18,7 @@ import { providersOf } from './filters'
 import { DASH, full, money } from './format'
 import { amount, USD } from './money'
 import { absent, absentNote, sourceOf, unreported } from './reports'
+import ScrollX from './ScrollX'
 
 const COST = ['cost']
 
@@ -129,7 +130,7 @@ export default function Overview({
         </div>
         <div className="field">
           <span className="label">Window</span>
-          <div className="presets">
+          <div className="presets" role="group" aria-label="Window">
             {SPANS.map((w) => (
               <button key={w} type="button" aria-pressed={span === w} onClick={() => setSpan(w)}>
                 {w}
@@ -175,12 +176,12 @@ export default function Overview({
             <p className="sub">
               One row per org, over the last {span}. Open one for its dashboard.
             </p>
-            <div className="scroll-x">
+            <ScrollX label="Orgs">
               <table>
                 <thead>
                   <tr>
                     <th>Org</th>
-                    <th>Source</th>
+                    <th className="name">Source</th>
                     <th>Calls</th>
                     <th>Share of calls</th>
                     <th>Cost</th>
@@ -195,7 +196,7 @@ export default function Overview({
                           {o.name}
                         </button>
                       </td>
-                      <td>{o.provider}</td>
+                      <td className="name">{o.provider}</td>
                       <td>{o.calls}</td>
                       {/* A share of nothing is not 0%: with no calls anywhere there is
                           nothing to have a share of. */}
@@ -212,7 +213,7 @@ export default function Overview({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollX>
           </section>
         </div>
       )}

@@ -138,7 +138,12 @@ export default function Bucketed({
         <>
           <Legend keys={keys} />
           <ResponsiveContainer width="100%" height={220}>
-            <ComposedChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+            <ComposedChart
+              data={rows}
+              margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
+              // The plot takes focus, for the arrow keys; named, so it says what it is.
+              aria-label={title}
+            >
               <CartesianGrid vertical={false} stroke="var(--grid)" />
               <XAxis
                 dataKey="ms"

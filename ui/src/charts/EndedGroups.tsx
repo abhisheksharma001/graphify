@@ -18,7 +18,8 @@ import { day, full, hour, money } from '../format'
 import { colour } from '../groups'
 import type { Group } from '../groups'
 import type { Chart, Series } from '../series'
-import { BAR, Segment } from './frame'
+import ScrollX from '../ScrollX'
+import { BAR, Segment, TableToggle } from './frame'
 
 type Row = {
   ms: number
@@ -88,7 +89,7 @@ function Tip({ active, payload, chart, hovered }: TipProps) {
 
 function Table({ chart, rows }: { chart: Chart; rows: Row[] }) {
   return (
-    <div className="scroll-x">
+    <ScrollX label={`Table: ${TITLE}`}>
       <table>
         <thead>
           <tr>
@@ -113,9 +114,13 @@ function Table({ chart, rows }: { chart: Chart; rows: Row[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollX>
   )
 }
+
+/** What the card is called: its heading, the name of the plot a keyboard lands on, and
+ * the name of the button that opens its table. One string, so the three cannot differ. */
+const TITLE = 'Calls by ended group'
 
 export default function EndedGroups({ chart, stale }: { chart: Chart; stale: boolean }) {
   const [hovered, setHovered] = useState<Group | null>(null)
@@ -126,7 +131,7 @@ export default function EndedGroups({ chart, stale }: { chart: Chart; stale: boo
 
   return (
     <section className="card">
-      <h2>Calls by ended group</h2>
+      <h2>{TITLE}</h2>
       <p className="sub">
         {chart.rows.length} call{chart.rows.length === 1 ? '' : 's'} ·{' '}
         {hourly ? 'hourly' : 'daily'} buckets
@@ -140,7 +145,13 @@ export default function EndedGroups({ chart, stale }: { chart: Chart; stale: boo
         <div className={stale ? 'stale' : undefined}>
           <Legend series={chart.series} />
           <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+            <BarChart
+              data={rows}
+              margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
+              // The plot takes focus so the arrow keys can read it bucket by bucket, and
+              // a thing that takes focus has to say what it is.
+              aria-label={TITLE}
+            >
               <CartesianGrid vertical={false} stroke="var(--grid)" />
               <XAxis
                 dataKey="ms"
@@ -176,9 +187,7 @@ export default function EndedGroups({ chart, stale }: { chart: Chart; stale: boo
               ))}
             </BarChart>
           </ResponsiveContainer>
-          <button className="table-toggle" onClick={() => setTable(!table)}>
-            {table ? 'Hide table' : 'Show table'}
-          </button>
+          <TableToggle of={TITLE} open={table} onToggle={() => setTable(!table)} />
           {table && <Table chart={chart} rows={rows} />}
         </div>
       )}

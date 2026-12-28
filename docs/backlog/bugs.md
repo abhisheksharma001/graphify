@@ -158,3 +158,83 @@ suspected flaky · Seen failing 2 of 200 isolated runs while S-144 was built, on
 comparison of `tool_calls` in rowid order; 6 further isolated runs on the merged tree and
 every full-suite run since were green. · Not reproduced on the base branch, so whether the
 test or the export's ordering is at fault is not known. · Not fixed. No step yet.
+
+## 2026-12-28 · Accessibility and consistency pass over the UI (S-168)
+
+Many screens were built side by side in a day and had not been looked at together: All
+orgs, Compare, the source filter and the Source column, the "not reported" notes, the
+upload card, the wizard's source step, the two cards under a pattern, and "Latency per
+turn" in the call drawer. This is what one pass over all of them found.
+
+**How it was seen.** The built app, served by `graphify serve` from a scratch database —
+`graphify demo`, a file org priced in EUR with `turn_latencies_ms`, one in `credits`, a
+keyed org with twelve calls written in by hand, two patterns — and driven in Chromium
+through Playwright: light and dark, at 1440, 1024 and 390 px, by keyboard alone and by
+pointer, 29 screens in each of the six. The password gate on a second scratch server.
+Contrast was measured in the page and worked out again from the stylesheet. The PDFs the
+dashboard and a pattern download were saved, rendered and read with `pdfinfo`. The
+standard is WCAG 2.1 AA; a number in brackets is the criterion. No provider was asked for
+anything.
+
+**Severity.** *High*: an A or AA failure on a path every reader takes, or a Must-never said
+wrong. *Medium*: an A or AA failure on a narrower path, or one a reader can get round.
+*Low*: the same thing said two ways, or advice beyond AA.
+
+| # | What | Where | Severity | Fixed here, or left and why |
+|---|---|---|---|---|
+| 1 | Muted text under 4.5:1 — every field label, hint, table head, chart tick, inactive tab and "not reported": 3.50:1 on a card, 3.41 on the page and 3.22 on a wash in light; 4.12 on a wash in dark. More than forty distinct places in light. The PDFs print their labels, table heads and footer in the same grey, at 7.5pt and 8.5pt: 3.59:1 on white. (1.4.3) | `ui/src/index.css` `--ink-muted`; `ui/src/pdf/doc.ts` `MUTED` | High | **Fixed.** `#6b6964` in light (5.34 / 5.20 / 4.91; 4.78 at worst), `#a19f98` in dark (6.58 / 7.34 / 5.59). The PDF's is the light one: 5.48:1 on white. |
+| 2 | Error text in a chart's series red — `.error`, the outage banner's heading, a short verdict: `#e34948`, 3.85:1 on a card in light and 3.45 at worst. Text wearing a mark's hue, and one the ended-group chart uses to mean something else. (1.4.3) | `ui/src/index.css` | High | **Fixed.** A text ink of its own, `--ink-error`: `#c22f2e` in light (5.47; 4.90 at worst), `#e66767` in dark (5.39; 4.58 at worst). |
+| 3 | Placeholder text in the browser's grey, `#757575`: 4.49:1 in light, 3.78 in dark. (1.4.3) | `ui/src/index.css` | Medium | **Fixed.** `::placeholder` wears the muted ink. |
+| 4 | The edge of every field and button: 1.75:1 on a card and 1.70 on the page in light, 1.48 / 1.65 in dark — and the edge is all that says where a field is. The drawer's Close was on the hairline: 1.24 / 1.34. (1.4.11) | `ui/src/index.css` | High | **Fixed.** A new token, `--edge`: `#898781` in light (3.50 / 3.41), `#767570` in dark (3.77 / 4.21), on inputs, selects, buttons, the three text areas and Close. The chart's axis line keeps `--axis`. |
+| 5 | The one transition on the page — a stale card fading — ran for a reader who asked for no motion. | `ui/src/index.css` `.stale` | Medium | **Fixed.** Off under `prefers-reduced-motion: reduce`. |
+| 6 | At 390 px every screen scrolled sideways: 467 px wide, because a header of six tabs did not wrap. Settings was 482 px: a file picker in a grid track of `1fr`, which is never narrower than what is in it. (1.4.10) | `ui/src/index.css` `.top`, `.key`, `.add-org`, `.import` | High | **Fixed.** The header wraps between tabs; the tracks are `minmax(0, 1fr)`; under 480 px the forms are one column. No page is wider than its window at 390, 1024 or 1440 px; only tables scroll, inside their cards. |
+| 7 | Settings, "New org": the heading was the first cell of the form's grid, so every label sat beside the field after its own — at every width. | `ui/src/index.css` `.add-org` | Medium | **Fixed.** The heading is a line of its own. |
+| 8 | Focus fell to `<body>` whenever the control that held it left the page: an org's row on All orgs; "New pattern"; the wizard's Next, Back and "Start another"; "← Patterns"; the new-org form's Cancel and Add; and a reorder arrow in the Charts menu that had just moved its row to an end, because a `disabled` button cannot keep the focus. (2.4.3) | `ui/src/App.tsx`, `patterns/Patterns.tsx`, `patterns/List.tsx`, `patterns/Wizard.tsx`, `Settings.tsx`, `Dashboard.tsx` | High | **Fixed.** Focus goes to the tab of the screen that opened, to the step's heading, to "New pattern", to "+ Add an org". The arrows are `aria-disabled` at the two ends: said as unavailable, still where the reader is, and moving nothing. |
+| 9 | Wizard, step 1: putting focus in the count box or the call-ids box selected its radio button. Tabbing through the form changed which calls would be read — and threw away a quote already on the spend button. The two radio buttons had no name of their own; their labels pointed at the boxes. (3.2.1, 4.1.2) | `ui/src/patterns/Wizard.tsx` | High | **Fixed.** Each radio button has its label and each box its own name; a choice changes when it is clicked or its box is typed in, never on focus. |
+| 10 | Two targets under 24 × 24 px: the Charts menu's arrows, 20 × 14, and a call row's button, 18 px tall. | `ui/src/index.css` | Medium | **Fixed.** 24 × 24 and 24 px. 2.1 has no AA criterion for this; 24 px is 2.2's. |
+| 11 | The upload card: the size limit and the engine's refusal were tied to no field, the file field never said it was invalid, and a CSV sent with no column map marked nothing. (3.3.1, 1.3.1) | `ui/src/Settings.tsx` `ImportFile` | Medium | **Fixed.** The file field is described by the limit and by the refusal; `aria-invalid` goes on the field the refusal is about — the map, when it is the map — and the map says it is required. |
+| 12 | Two orgs on one source drew two key fields with one `id`: the second org's label put focus in the first org's box. (4.1.1, 1.3.1) | `ui/src/Settings.tsx` `KeyField` | Medium | **Fixed.** `useId()`; and each key field is described by its own hint. |
+| 13 | Pattern editor: "The cap below" over a field that is above it; "Daily cap" with no unit; "Not JSON yet" and the cap's error tied to no field. | `ui/src/patterns/Editor.tsx` | Low | **Fixed.** "above"; "Daily cap, in dollars"; `aria-invalid` and `aria-describedby` on both fields. |
+| 14 | The call drawer said "This call made no tool calls." for a call whose tool data is NULL: a zero, in words, for a value nobody reported (Must never). | `ui/src/CallDrawer.tsx` | High | **Fixed.** NULL reads "— No tool calls were reported for this call."; a list that arrived empty still reads "This call made no tool calls." |
+| 15 | A row of "Latency per turn" was announced as "total not reported" for one turn's gap. The spec keeps "not reported" for a column a source never fills (S-141, S-142). | `ui/src/TurnWaterfall.tsx` | Low | **Fixed.** "the source gave no total". |
+| 16 | Names, roles and states. Every chart's toggle was "Show table" with no state — a dozen identical buttons down the dashboard. Every plot is a keyboard stop with `role="application"` and had no name. The drawer was a dialog with no name. There was no `main`, two navigations with no name, and the preset rows were unnamed groups. (4.1.2, 1.3.1, 2.4.6) | `ui/src/charts/frame.tsx` and the six chart files, `CallDrawer.tsx`, `App.tsx`, `patterns/List.tsx`, `FilterBar.tsx`, `Overview.tsx`, `Compare.tsx` | Medium | **Fixed.** "Show table: *chart*" with `aria-expanded`; each plot named by its card; the dialog labelled by its heading; one `main`; navigations "Screens" and "Patterns"; groups "Window" and "Last". |
+| 17 | Messages that appear while focus stays where it was were announced by nothing: a connection test's verdict, "Saved.", the new-org note, the editor's refusal and "Matched N of M", the price on Ask, the wizard's busy line and its failure, the page's error line, the login refusal, the drawer's load error, the header's "loading…", and the count of calls a filter changes. (4.1.3) | `ui/src/Settings.tsx`, `patterns/Editor.tsx`, `Ask.tsx`, `patterns/Wizard.tsx`, `App.tsx`, `Login.tsx`, `CallDrawer.tsx`, `CallTable.tsx` | Medium | **Fixed.** `role="status"` for what was asked for and arrived, `role="alert"` for what went wrong. The header's line is always in the page and empty when nothing is in flight, so that its words are a change. |
+| 18 | A table wider than its card scrolls inside the card, and the box that scrolls had nothing a keyboard could land on: in a browser that does not make such a box a tab stop the columns past the edge cannot be read without a pointer, and where the browser does, the stop had no name. "Cost" and "Tokens" overflow at 1440 px; at 390 px so do Calls, Orgs, "Side by side" and six table twins. (2.1.1, 4.1.2) | `ui/src/ScrollX.tsx` (new), and the six places a table is boxed | Medium | **Fixed.** A box that overflows is `tabindex="0"`, `role="region"` and named for its card; a table that fits is left alone. Seen working in Chromium only: Safari, the browser it is for, is not on the machine this was done on. |
+| 19 | The Source column was on the left in the Calls table and on the right in All orgs, Compare and every table twin. The recording link kept the browser's focus ring where everything else wears the page's. | `ui/src/index.css`, `Overview.tsx`, `Compare.tsx`, `charts/OrgBars.tsx`, `charts/OrgEnded.tsx` | Low | **Fixed.** A name is on the left in every table; `a:focus-visible` is in the one ring rule. |
+| 20 | The password gate: no `autocomplete` on the field (1.3.5), and a wrong password was not tied to it. | `ui/src/Login.tsx` | Low | **Fixed.** `current-password`; `aria-invalid` and `aria-describedby` the refusal. |
+| 21 | One source, two names. Settings and the wizard say "File import"; the source filter, the Source column and every "does not report" note say `file`. | `ui/src/Settings.tsx` `LABELS`; `FilterBar.tsx`, `CallTable.tsx`, `reports.ts` | Low | **Left.** Both are specified — S-103 names a source for a person, S-140 and S-141 print the provider as stored — and both are held by tests. Which word wins is the owner's to say. |
+| 22 | The two cards under a pattern: "Spend cap" has no unit, where the editor's cap now says "in dollars"; the first click of the two-click spend button reads "Price a check" here and "Read 25 calls" in the wizard; "Copied to …", a finished check, the busy line and a refusal are announced by nothing (4.1.3). | `ui/src/patterns/Elsewhere.tsx` | Medium | **Left.** Another change is open in that file (the agreement check), and this pass kept out of it. One attribute on each of the four messages; the label's words are held by a test. |
+| 23 | On All orgs and Compare, choosing a window dims the page and nothing says so in words. | `ui/src/Overview.tsx`, `Compare.tsx` | Low | **Left.** There is no line there to make a status of; what it should say is a copy decision. |
+| 24 | A chart's hover tooltip cannot be moved onto, and Escape does not dismiss it. (1.4.13) | every Recharts plot | Low | **Left.** The library's behaviour; the same numbers are in each chart's table. |
+| 25 | Controls are 26 to 37 px tall: under the 44 px of 2.5.5. | everywhere | Low | **Left.** AAA, and a change of density across every screen. |
+| 26 | A row in the Calls and Orgs tables is a button that reads as plain text until it is hovered or focused. | `ui/src/index.css` `.row-open` | Low | **Left.** Deliberate — the stylesheet says why — and the line over each table says to open one. |
+| 27 | The wizard's headings skip a level: `h1` to `h3`. | `ui/src/patterns/Wizard.tsx` | Low | **Left.** Advice, not a failure; the level carries the card's type size. |
+| 28 | A long pattern name is cut with an ellipsis in the list, at every width. | `ui/src/index.css` `.pattern-list .what` | Low | **Left.** By design; the whole name is the button's name and the heading beside it once chosen. |
+| 29 | Table twins head their columns in the series' own lower-case words ("bucket", "llm", "p50") where the three main tables are capitalised; and the cost chart says "llm / tts / stt" for the stages the latency chart calls "model / voice / transcriber". | `ui/src/charts/Pack.tsx` and the twins | Low | **Left.** Each twin matches its legend; renaming a series is a wording change across charts, PDFs and exports. |
+| 30 | A dollar amount of a thousand or more is not grouped (`$1234.56`) where a euro or credit amount is (`1,234.56 EUR`); nor are counts and milliseconds. | `ui/src/money.ts`, `format.ts` | Low | **Left.** S-144 kept dollars "as it always read"; one rule for every number is a decision, and the PDFs and exports share these formatters. |
+| 31 | A table twin scrolled sideways loses its first column, which is what names each row. | the table twins | Low | **Left.** A pinned first column is a design change. |
+| 32 | A downloaded PDF has no tags, no title and no language (`pdfinfo`: `Tagged: no`), so a screen reader has no structure to follow in it; and the dashboard's is a picture of each chart — none of a chart's numbers is text in the file. | `ui/src/pdf/doc.ts`, `ui/src/pdf/capture.ts` | Medium | **Left.** jsPDF does not write tagged PDF: it is another library or another kind of export, which is a dependency and a redesign of the download. The title and the language are a line each in `Doc` and are left to go with it, as one step about the file. Until then the screen is the version that can be read: each chart's numbers are in its table, and the calls are an HTML table. |
+
+**Checked and found right.** The drawer: a modal dialog, focus lands on Close, Tab stays
+inside, Escape and Close both put focus back on the row's button. Every chart has a table
+twin, reached by its toggle, holding the chart's numbers. "—" and "not reported" are each
+used as S-141 and S-142 define them on the dashboard, All orgs, Compare and the drawer.
+Money reads `$33.70`, `5.47 EUR`, `4,960.50 credits`; no amount that is not dollars stands
+under a dollar sign, and no missing value is drawn as 0 on any screen. Nothing is said by
+colour alone: a failed tool call says "failed", a verdict says "Works" or "Failed", a
+pressed preset is `aria-pressed`, the current tab is underlined and `aria-current`. Every
+stop a keyboard reaches is ringed at 2 px, 4.19:1 or better in light and 4.79:1 or better
+in dark at every stop walked; the last stop inside a date-time field is the browser's own
+picker button and wears the browser's ring. The Charts menu is a disclosure in the flow of
+the page, in reading order. With WCAG's text-spacing overrides (1.4.12) nothing is cut off
+or pushed off the page beyond row 28. The outage banner, served a made-up notice, is a
+status at 4.78:1 or better. At 390 px the only things to press that are under 24 px are a
+checkbox, whose label is the target, and the recording link in the drawer — a line of text
+17 px tall with nothing else to press within 200 px of it. The Calls PDF spells a missing
+value "—", says in its first line that a dash is not a zero, and prints dollars as the
+screen does.
+
+**Not checked.** No screen reader was run: names, roles and states were read off the page
+in Chromium, not listened to. Chromium only — no Safari, no Firefox. No forced-colours
+mode. Zoom only as the reflow it comes to at 390 px. The PDFs only for their inks, their
+words and what `pdfinfo` says of the file.

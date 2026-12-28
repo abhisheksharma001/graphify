@@ -12,7 +12,8 @@
 import { useState } from 'react'
 import type { Source } from './api'
 import { DASH, millis } from './format'
-import { Legend } from './charts/frame'
+import { Legend, TableToggle } from './charts/frame'
+import ScrollX from './ScrollX'
 import type { TimelineEvent } from './timeline'
 import { REST, chart, partsNote, reportsPerTurn } from './waterfall'
 import type { Row, TurnLatency } from './waterfall'
@@ -129,11 +130,9 @@ export default function TurnWaterfall({
           agent lines to match them to. The source does not say which line each belongs to.
         </p>
       )}
-      <button className="table-toggle" onClick={() => setOpen(!open)}>
-        {open ? 'Hide table' : 'Show table'}
-      </button>
+      <TableToggle of="Latency per turn" open={open} onToggle={() => setOpen(!open)} />
       {open && (
-        <div className="scroll-x">
+        <ScrollX label="Table: Latency per turn">
           <table className="wf-table">
             <thead>
               <tr>
@@ -164,17 +163,21 @@ export default function TurnWaterfall({
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollX>
       )}
     </section>
   )
 }
 
-/** The row in words, for a reader who is not looking at it. */
+/** The row in words, for a reader who is not looking at it.
+ *
+ * A turn with no total says so in the tip's words. It does not say "not reported": that
+ * phrase is kept for a source that never fills a column, and this is one turn that came
+ * without a value its neighbours have — the dash, which a label cannot be read aloud as. */
 function describe(row: Row, whole: boolean): string {
   const parts = row.segments.map((s) => `${s.label} ${millis(s.ms)}`)
   if (row.rest !== null && !whole) parts.push(`${REST.label} ${millis(row.rest)}`)
-  const total = row.total === null ? 'total not reported' : `${millis(row.total)}`
+  const total = row.total === null ? 'the source gave no total' : `${millis(row.total)}`
   return `Turn ${row.n}: ${total}${parts.length ? `; ${parts.join(', ')}` : ''}`
 }
 

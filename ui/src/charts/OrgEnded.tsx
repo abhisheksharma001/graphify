@@ -119,6 +119,8 @@ export default function OrgEnded({
               data={rows}
               layout="vertical"
               margin={{ top: 4, right: 16, bottom: 0, left: 0 }}
+              // The plot takes focus, for the arrow keys; named, so it says what it is.
+              aria-label="How calls ended"
             >
               <CartesianGrid horizontal={false} stroke="var(--grid)" />
               <XAxis
@@ -165,7 +167,7 @@ function Table({ rows, groups }: { rows: Row[]; groups: Group[] }) {
       <thead>
         <tr>
           <th>org</th>
-          <th>source</th>
+          <th className="name">source</th>
           {groups.map((g) => (
             <th key={g}>{g}</th>
           ))}
@@ -176,7 +178,7 @@ function Table({ rows, groups }: { rows: Row[]; groups: Group[] }) {
         {rows.map((row) => (
           <tr key={row.name}>
             <td>{row.name}</td>
-            <td>{row.provider}</td>
+            <td className="name">{row.provider}</td>
             {/* A count: an org with no call in a group has none, and none is a number. */}
             {groups.map((g) => (
               <td key={g}>{row.counts[g] ?? 0}</td>
