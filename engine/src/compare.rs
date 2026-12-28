@@ -197,12 +197,12 @@ impl Rates {
         let (cost, seconds) = (self.priced_cost?, self.priced_seconds?);
         // No minutes is no rate. Dividing would be infinity, and writing 0 would be a
         // price nobody quoted.
-        (seconds > 0.0).then(|| cost / (seconds / 60.0))
+        (seconds > 0.0).then_some(cost / (seconds / 60.0))
     }
 
     fn transfer_rate(&self) -> Option<f64> {
         let transfers = self.transfers?;
-        (self.transfer_known > 0).then(|| transfers as f64 / self.transfer_known as f64)
+        (self.transfer_known > 0).then_some(transfers as f64 / self.transfer_known as f64)
     }
 }
 
