@@ -218,7 +218,7 @@ export default function Elsewhere({
             </select>
           </div>
           <div className="field">
-            <label htmlFor="check-cap">Spend cap</label>
+            <label htmlFor="check-cap">Spend cap, in dollars</label>
             <input
               id="check-cap"
               type="number"
@@ -287,7 +287,11 @@ export default function Elsewhere({
             leaving this page does not lose it.
           </p>
         )}
-        {measured !== null && <p className="hint">{measured}</p>}
+        {measured !== null && (
+          <p className="hint" role="status">
+            {measured}
+          </p>
+        )}
       </section>
 
       <section className="card elsewhere">
@@ -325,13 +329,13 @@ export default function Elsewhere({
             </div>
             {copied !== null && (
               <>
-                <p className="hint">
+                <p className="hint" role="status">
                   Copied to {copied.to}. There, the rule matched {copied.matched} of{' '}
                   {copied.of} calls. Agreement there: {DASH} (not measured until it is
                   checked on that org&rsquo;s calls, from that org&rsquo;s patterns).
                 </p>
                 {copied.warnings.map((w) => (
-                  <p className="error" key={w}>
+                  <p className="error" role="alert" key={w}>
                     {w}
                   </p>
                 ))}
@@ -341,8 +345,16 @@ export default function Elsewhere({
         )}
       </section>
 
-      {busy !== null && <p className="hint">{busy}</p>}
-      {refused !== null && <p className="error">{refused}</p>}
+      {busy !== null && (
+        <p className="hint" role="status">
+          {busy}
+        </p>
+      )}
+      {refused !== null && (
+        <p className="error" role="alert">
+          {refused}
+        </p>
+      )}
     </>
   )
 }

@@ -216,3 +216,38 @@ test('the table twin says every number the bars do, with a dash where there is n
   ])
   expect(container.textContent).toContain('matched to the transcript by position')
 })
+
+test('the table button says it is the waterfall’s, and whether the table is open (S-168)', async () => {
+  render(<TurnWaterfall source={totals} timeline={[]} turns={[turn({ turn_ms: 800 })]} />)
+
+  const toggle = screen.getByRole('button', { name: 'Show table: Latency per turn' })
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+  await userEvent.click(toggle)
+
+  expect(screen.getByRole('button', { name: 'Hide table: Latency per turn' })).toBe(toggle)
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByRole('table')).toBeTruthy()
+})
+
+test('a row is said in words, and a turn with no total is not called "not reported" (S-168)', () => {
+  // "Not reported" is the page's phrase for a source that never fills a column. One turn
+  // that came without a total, beside turns that have one, is a dash — and a label that is
+  // read aloud says it in the tip's words instead.
+  const { container } = render(
+    <TurnWaterfall
+      source={full}
+      timeline={[]}
+      turns={[turn({ turn_ms: 1000, model_ms: 600 }), turn({ voice_ms: 300 }), turn({})]}
+    />,
+  )
+
+  const rows = [...container.querySelectorAll('.waterfall ol > li')]
+  expect(rows.map((li) => li.getAttribute('aria-label'))).toEqual([
+    'Turn 1: 1000 ms; model 600 ms, rest of the turn 400 ms',
+    'Turn 2: the source gave no total; voice 300 ms',
+    'Turn 3: the source gave no total',
+  ])
+  // Each is a stop, so the words are reachable by keyboard as the tip is.
+  expect(rows.map((li) => li.getAttribute('tabindex'))).toEqual(['0', '0', '0'])
+})

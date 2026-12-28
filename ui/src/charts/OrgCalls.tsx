@@ -151,7 +151,12 @@ export default function OrgCalls({
           {/* One org is one series, and one series has no legend: its name is said here. */}
           {series.length === 1 && <p className="hint">{series[0].label}</p>}
           <ResponsiveContainer width="100%" height={280}>
-            <BarChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+            <BarChart
+              data={rows}
+              margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
+              // The plot takes focus, for the arrow keys; named, so it says what it is.
+              aria-label="Calls by org"
+            >
               <CartesianGrid vertical={false} stroke="var(--grid)" />
               <XAxis
                 dataKey="ms"

@@ -6,6 +6,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { Rectangle } from 'recharts'
+import ScrollX from '../ScrollX'
 
 /** Rounded data-end, and the surface gap that separates one stacked fill from the next. */
 const CAP = 4
@@ -60,6 +61,38 @@ export function Legend({ keys }: { keys: Key[] }) {
   )
 }
 
+/** The button that opens a chart's table twin.
+ *
+ * Every chart has one and they all read "Show table", so its name carries which chart it
+ * belongs to: a page of twelve buttons called the same thing is twelve buttons a reader
+ * who lists the page's controls cannot tell apart. The visible words stay first in the
+ * name, so asking for "Show table" by voice still finds it. `aria-expanded` says whether
+ * the table is there, which the change of wording alone says only to someone who was
+ * looking at the button when it changed. */
+export function TableToggle({
+  of,
+  open,
+  onToggle,
+}: {
+  /** The chart's title, as its card heads it. */
+  of: string
+  open: boolean
+  onToggle: () => void
+}) {
+  const words = open ? 'Hide table' : 'Show table'
+  return (
+    <button
+      type="button"
+      className="table-toggle"
+      aria-expanded={open}
+      aria-label={`${words}: ${of}`}
+      onClick={onToggle}
+    >
+      {words}
+    </button>
+  )
+}
+
 /** The card a chart sits in, with its table twin behind a toggle. The table is not a
  * nicety: three of the light-mode hues sit under 3:1 against the surface, and a readable
  * text version is what makes them legal to use at all. */
@@ -89,10 +122,8 @@ export function Panel({
       <div className={stale ? 'stale' : undefined}>
         {children}
         {note && <p className="hint gap-note">{note}</p>}
-        <button className="table-toggle" onClick={() => setOpen(!open)}>
-          {open ? 'Hide table' : 'Show table'}
-        </button>
-        {open && <div className="scroll-x">{table}</div>}
+        <TableToggle of={title} open={open} onToggle={() => setOpen(!open)} />
+        {open && <ScrollX label={`Table: ${title}`}>{table}</ScrollX>}
       </div>
     </section>
   )

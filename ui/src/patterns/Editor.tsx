@@ -119,10 +119,16 @@ export default function Editor({
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label="Rule JSON"
+        aria-invalid={draft.error !== null}
+        aria-describedby={draft.error !== null ? 'pattern-rule-error' : undefined}
       />
       {/* Said as it is typed, and said as what it is: not JSON yet, which is a different
           complaint from "not a rule". */}
-      {draft.error !== null && <p className="error">Not JSON yet: {draft.error}</p>}
+      {draft.error !== null && (
+        <p className="error" id="pattern-rule-error">
+          Not JSON yet: {draft.error}
+        </p>
+      )}
       {draft.error === null && draft.rule === null && (
         <p className="hint">
           Empty. Saving this clears the rule, and the pattern counts nothing until it has
@@ -147,7 +153,9 @@ export default function Editor({
         </div>
 
         <div className="field">
-          <label htmlFor="pattern-cap">Daily cap</label>
+          {/* The unit is in the label: a bare number box is a guess at dollars, cents
+              or calls, and the sentence that says which only appears once it is wrong. */}
+          <label htmlFor="pattern-cap">Daily cap, in dollars</label>
           <input
             id="pattern-cap"
             type="number"
@@ -155,17 +163,23 @@ export default function Editor({
             step="0.01"
             value={cap}
             onChange={(e) => setCap(e.target.value)}
+            aria-invalid={!capOk}
+            aria-describedby={capOk ? undefined : 'pattern-cap-error'}
           />
         </div>
       </div>
       <p className="hint">
         {mode === 'free'
-          ? 'free: the rule alone decides, and no model ever reads a call. The cap below is stored for the day the mode changes.'
+          ? 'free: the rule alone decides, and no model ever reads a call. The cap above is stored for the day the mode changes.'
           : mode === 'hybrid'
             ? 'hybrid: the rule picks the candidates and a model confirms the new ones, up to the cap each day.'
             : 'full: a model reads every new call, up to the cap each day.'}
       </p>
-      {!capOk && <p className="error">The cap is dollars a day, and has to be more than nothing.</p>}
+      {!capOk && (
+        <p className="error" id="pattern-cap-error">
+          The cap is dollars a day, and has to be more than nothing.
+        </p>
+      )}
 
       <div className="actions">
         <button type="button" onClick={save} disabled={!ready}>
@@ -186,13 +200,27 @@ export default function Editor({
           recount them against the rule that is now stored.
         </p>
       )}
+      {/* The two outcomes of a button on this card, and the one thing said while it
+          works. They arrive on their own, below where the reader is, so they are
+          announced: without that a save that was refused is silent to anyone who is not
+          looking at the bottom of the card. The two errors above are different — they
+          are typed into existence, a keystroke at a time, and a box that interrupted on
+          every keystroke would be unusable. They are tied to their fields instead. */}
       {applied !== null && (
-        <p className="hint">
+        <p className="hint" role="status">
           Matched {applied.matched} of {applied.of} calls in the org.
         </p>
       )}
-      {busy !== null && <p className="hint">{busy}</p>}
-      {refused !== null && <p className="error">{refused}</p>}
+      {busy !== null && (
+        <p className="hint" role="status">
+          {busy}
+        </p>
+      )}
+      {refused !== null && (
+        <p className="error" role="alert">
+          {refused}
+        </p>
+      )}
     </section>
   )
 }

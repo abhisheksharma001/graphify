@@ -325,9 +325,9 @@ describe('checking a pattern against this org’s calls', () => {
     const user = userEvent.setup()
     show()
 
-    await user.clear(screen.getByLabelText('Spend cap'))
+    await user.clear(screen.getByLabelText('Spend cap, in dollars'))
     expect(screen.getByRole('button', { name: 'Price a check' })).toHaveProperty('disabled', true)
-    await user.type(screen.getByLabelText('Spend cap'), '1')
+    await user.type(screen.getByLabelText('Spend cap, in dollars'), '1')
     await user.clear(screen.getByLabelText('Newest calls to read'))
     await user.type(screen.getByLabelText('Newest calls to read'), '0')
     expect(screen.getByRole('button', { name: 'Price a check' })).toHaveProperty('disabled', true)
@@ -397,5 +397,50 @@ describe('copying a pattern to another org', () => {
     expect(screen.getByRole('button', { name: 'Copy · free' })).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: 'Price a check' })).toHaveProperty('disabled', true)
     await waitFor(() => expect(sent).toHaveLength(0))
+  })
+})
+
+/** Focus stays on the button through all of these, so a message nobody is told about is
+ * one a screen reader user never gets (WCAG 4.1.3). */
+describe('what happened is announced, not only drawn', () => {
+  const priceAndGo = async () => {
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+  }
+
+  test('a check that wrote its agreement is a status', async () => {
+    show()
+    await priceAndGo()
+    await waitFor(() =>
+      expect(screen.getAllByRole('status').some((e) => e.textContent?.includes('It cost $0.0312'))).toBe(true),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('a check that wrote nothing is an alert', async () => {
+    note = WROTE_NOTHING
+    show()
+    await priceAndGo()
+    expect((await screen.findByRole('alert')).textContent).toContain('It cost $0.0312')
+  })
+
+  test('the busy line is a status while the calls are read', async () => {
+    reading = 1000
+    show()
+    await priceAndGo()
+    await waitFor(() =>
+      expect(screen.getAllByRole('status').map((e) => e.textContent?.trim())).toContain('Reading the calls…'),
+    )
+  })
+
+  test('a copy is a status, and what will not carry over is an alert', async () => {
+    warnings = ['own codes for how a call ended']
+    show()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Copy · free' }))
+    await waitFor(() =>
+      expect(screen.getAllByRole('status').some((e) => e.textContent?.includes('Copied to imports'))).toBe(true),
+    )
+    expect(screen.getByRole('alert').textContent).toContain('own codes')
   })
 })

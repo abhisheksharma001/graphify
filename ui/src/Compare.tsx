@@ -20,6 +20,7 @@ import { providersOf } from './filters'
 import { count, DASH, millis, percent, perMinute } from './format'
 import { ratePerMinute, USD } from './money'
 import { absent, absentNote, unreported, sourceOf } from './reports'
+import ScrollX from './ScrollX'
 
 /** The spans a comparison is offered over. Longer than the dashboard's, because a rate
  * per org needs calls to be a rate of, and no longer than retention keeps them. */
@@ -133,7 +134,7 @@ export default function Compare({
         </div>
         <div className="field">
           <span className="label">Window</span>
-          <div className="presets">
+          <div className="presets" role="group" aria-label="Window">
             {SPANS.map((w) => (
               <button key={w} type="button" aria-pressed={span === w} onClick={() => setSpan(w)}>
                 {w}
@@ -238,12 +239,12 @@ function Summary({
         reported&rdquo; is a column that org&rsquo;s source never fills.
       </p>
       <div className={stale ? 'stale' : undefined}>
-        <div className="scroll-x">
+        <ScrollX label="Side by side">
           <table>
             <thead>
               <tr>
                 <th>Org</th>
-                <th>Source</th>
+                <th className="name">Source</th>
                 <th>Calls</th>
                 <th>Turn p50</th>
                 <th>Turn p95</th>
@@ -255,7 +256,7 @@ function Summary({
               {orgs.map((o) => (
                 <tr key={o.org_id}>
                   <td>{o.name}</td>
-                  <td>{o.provider}</td>
+                  <td className="name">{o.provider}</td>
                   <td>{o.calls}</td>
                   <td>{cell(o, ['lat_turn_p50_ms'], millis(o.latency_p50))}</td>
                   <td>{cell(o, ['lat_turn_p95_ms'], millis(o.latency_p95))}</td>
@@ -265,7 +266,7 @@ function Summary({
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollX>
       </div>
     </section>
   )

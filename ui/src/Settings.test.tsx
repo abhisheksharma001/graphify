@@ -9,7 +9,7 @@
 // `fetch` is stubbed and nothing above it, for the reason `Wizard.test.tsx` gives.
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import Settings from './Settings'
@@ -225,4 +225,155 @@ test('a file over the limit is refused before it is read or sent', async () => {
   expect(alert.textContent).toMatch(/An upload is at most 8 MiB/)
   expect(alert.textContent).toMatch(/graphify import/)
   expect(imports()).toEqual([])
+})
+
+// --- S-168: the same screen, to a reader who is not looking at it -----------------------
+//
+// A label names the field it is beside, and no other org's. What a form says about a field
+// — how big a file may be, why the last one was refused — is tied to that field. What
+// comes of a button is said aloud. And focus is somewhere when a form closes.
+
+test('two orgs on one source each have a key field of their own', async () => {
+  // The field's id used to be made from the key's name, so two orgs on one source had two
+  // fields with one id — and the second org's label focused the first org's box, which is
+  // a key pasted into the wrong org.
+  const user = userEvent.setup()
+  const key = [{ name: 'vapi', set: false, last4: null }]
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      const body = url === '/api/sources' ? SOURCES : /^\/api\/orgs\/\d+\/secrets$/.test(url) ? key : []
+      return { ok: true, status: 200, json: async () => body } as Response
+    }),
+  )
+  show([org(1, 'acme', 'vapi'), org(5, 'second', 'vapi')])
+
+  await waitFor(() => expect(screen.getAllByText('Vapi key')).toHaveLength(2))
+  const fields = screen.getAllByLabelText('Vapi key')
+  expect(fields).toHaveLength(2)
+  expect(new Set(fields.map((f) => f.id)).size).toBe(2)
+
+  for (const name of ['acme', 'second']) {
+    const card = screen.getByRole('heading', { name }).closest('section') as HTMLElement
+    await user.click(within(card).getByText('Vapi key'))
+    expect(card.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe(within(card).getByLabelText('Vapi key'))
+  }
+})
+
+/** The text of every element an `aria-describedby` points at, in the order it lists them. */
+const described = (el: HTMLElement) =>
+  (el.getAttribute('aria-describedby') ?? '')
+    .split(' ')
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent ?? `nothing has the id ${id}`)
+
+test('a key field is described by what happens to the key', async () => {
+  show([org(1, 'acme', 'vapi')])
+
+  expect(described(await screen.findByLabelText('Vapi key'))).toEqual([
+    'Stored encrypted. It is sent to Vapi by the engine and is never returned to this page.',
+  ])
+})
+
+test('the upload field carries its limit, and the refusal once there is one', async () => {
+  const user = userEvent.setup()
+  show([org(2, 'imports', 'file')])
+  importAnswer = { status: 400, body: { error: 'record 2: has a key this format does not know: "total_cost"' } }
+
+  const file = await screen.findByLabelText('Import a file')
+  expect(described(file)).toHaveLength(1)
+  expect(described(file)[0]).toMatch(/^Up to 8 MiB/)
+  expect(file.getAttribute('aria-invalid')).toBe('false')
+
+  await user.upload(file, new File([JSONL], 'calls.jsonl'))
+  await user.click(screen.getByRole('button', { name: 'Check' }))
+  const alert = await screen.findByRole('alert')
+
+  expect(described(file)).toHaveLength(2)
+  expect(described(file)[1]).toBe(alert.textContent)
+  expect(file.getAttribute('aria-invalid')).toBe('true')
+})
+
+test('a CSV with no map marks the map, not the file', async () => {
+  const user = userEvent.setup()
+  show([org(2, 'imports', 'file')])
+
+  const file = await screen.findByLabelText('Import a file')
+  await user.upload(file, new File(['Call ID\nx1\n'], 'export.csv'))
+  const map = screen.getByLabelText('Its map')
+  expect(map.getAttribute('aria-required')).toBe('true')
+  expect(map.getAttribute('aria-invalid')).toBe('false')
+
+  await user.click(screen.getByRole('button', { name: 'Check' }))
+  const alert = await screen.findByRole('alert')
+
+  expect(map.getAttribute('aria-invalid')).toBe('true')
+  expect(described(map)).toEqual([alert.textContent])
+  // The file is not what is wrong, and is not said to be.
+  expect(file.getAttribute('aria-invalid')).toBe('false')
+})
+
+test('saving the limits says that it saved', async () => {
+  const user = userEvent.setup()
+  show([org(2, 'imports', 'file')])
+
+  await screen.findByLabelText('Import a file')
+  expect(screen.queryByRole('status')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+
+  expect((await screen.findByRole('status')).textContent).toBe('Saved.')
+})
+
+test('closing the new-org form puts focus back on the button that opened it', async () => {
+  const user = userEvent.setup()
+  show([])
+
+  await user.click(screen.getByRole('button', { name: '+ Add an org' }))
+  // Opening it puts focus in the first field.
+  expect(document.activeElement).toBe(await screen.findByLabelText('Name'))
+
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '+ Add an org' }))
+})
+
+test('adding an org puts focus back there too, once the form is gone', async () => {
+  const user = userEvent.setup()
+  show([])
+
+  await user.click(screen.getByRole('button', { name: '+ Add an org' }))
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2))
+  await user.selectOptions(screen.getByLabelText('Source'), 'file')
+  await user.type(screen.getByLabelText('Name'), 'imports')
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '+ Add an org' })),
+  )
+})
+
+test('what a connection test found is said, in words, whichever way it went', async () => {
+  // The verdict is written beside the button a moment after it is pressed. A reader who
+  // is not looking at that spot is told; and "Works" or "Failed" is a word, not a colour.
+  const user = userEvent.setup()
+  let verdict: unknown = { ok: false, error: 'no key for org acme' }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      const body =
+        url === '/api/sources' ? SOURCES
+        : url === '/api/orgs/1/secrets' ? [{ name: 'vapi', set: true, last4: 'ab12' }]
+        : url === '/api/orgs/1/test' ? verdict
+        : []
+      return { ok: true, status: 200, json: async () => body } as Response
+    }),
+  )
+  show([org(1, 'acme', 'vapi')])
+
+  await user.click(await screen.findByRole('button', { name: 'Test connection' }))
+  expect((await screen.findByRole('status')).textContent).toBe('Failed no key for org acme')
+
+  verdict = { ok: true, assistants: 3 }
+  await user.click(screen.getByRole('button', { name: 'Test connection' }))
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Works Vapi returned 3 assistants.'))
 })

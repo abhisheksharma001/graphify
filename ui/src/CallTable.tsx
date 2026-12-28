@@ -16,6 +16,7 @@ import { colour, display } from './groups'
 import { callsPdf } from './pdf'
 import type { Pair } from './pdf'
 import PdfButton from './pdf/Button'
+import ScrollX from './ScrollX'
 
 export default function CallTable({
   rows,
@@ -46,11 +47,16 @@ export default function CallTable({
         <PdfButton make={() => callsPdf(selection, rows)} onError={onError} />
       </h2>
       <p className="sub">
-        {rows.length} call{rows.length === 1 ? '' : 's'} in this selection, newest first.
-        Open one for its transcript and its tool calls.
+        {/* The words a filter changes, and what a change of filter came to. A status, so
+            a reader who moved the window from the keyboard hears the answer without
+            going to look for it (S-168) — the count, and not the instruction after it. */}
+        <span role="status">
+          {rows.length} call{rows.length === 1 ? '' : 's'} in this selection
+        </span>
+        , newest first. Open one for its transcript and its tool calls.
       </p>
       <div className={stale ? 'stale' : undefined}>
-        <div className="scroll-x">
+        <ScrollX label="Calls">
           <table>
             <thead>
               <tr>
@@ -101,7 +107,7 @@ export default function CallTable({
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollX>
         {rows.length === 0 && <p className="hint">No calls in this selection.</p>}
       </div>
       {open && (

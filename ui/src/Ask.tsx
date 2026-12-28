@@ -178,7 +178,9 @@ export default function Ask({
             /* The price, and the two buttons. Cancel makes no request — the whole reason
                the quote above came from the engine rather than from a parked brain. */
             <div className="quote">
-              <p>
+              {/* The price is the answer to the button just pressed, and it arrives below
+                  it. Said aloud, so a cost is shown to a reader who cannot see it too. */}
+              <p role="status">
                 <b>{money(quote.usd)}</b> at most, on {quote.model}. It reads{' '}
                 {quote.call_ids.length === 0
                   ? 'no transcripts'
@@ -205,7 +207,9 @@ export default function Ask({
 
           {failed && (
             <div className="failed">
-              <p className="error">{failed.message}</p>
+              <p className="error" role="alert">
+                {failed.message}
+              </p>
               {failed.log && (
                 <details>
                   <summary>What the brain said</summary>
