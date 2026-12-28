@@ -20,6 +20,7 @@ pub mod server;
 pub mod source;
 pub mod sources;
 pub mod sync;
+pub mod timeline;
 pub mod ui;
 pub mod vapi;
 

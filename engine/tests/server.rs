@@ -730,8 +730,8 @@ async fn the_sources_are_listed_with_the_secrets_each_one_needs() {
 }
 
 /// S-108: the API says what each source can report, by column name, before any call from
-/// it exists. A file of calls has no payload to trim and no component latencies, and says
-/// so; it does have a transcript, and says that too.
+/// it exists. A file of calls has no component latencies, and says so; it does have a
+/// transcript, and says that too.
 #[tokio::test]
 async fn the_sources_say_which_columns_each_one_can_report() {
     let s = plain(|_, _| {}).await;
@@ -749,7 +749,9 @@ async fn the_sources_say_which_columns_each_one_can_report() {
     let file = reports("file");
     assert!(file.contains(&"transcript".to_string()));
     assert!(file.contains(&"cost_platform".to_string()));
-    for absent in ["slim", "lat_model_avg_ms", "turn_latencies"] {
+    // `slim` is the call's timeline since S-110, and a file writes one.
+    assert!(file.contains(&"slim".to_string()));
+    for absent in ["lat_model_avg_ms", "turn_latencies"] {
         assert!(!file.contains(&absent.to_string()), "file claims to report {absent}");
     }
     assert!(reports("vapi").contains(&"lat_model_avg_ms".to_string()));
@@ -1134,7 +1136,8 @@ async fn a_call_carries_its_tool_rows_and_the_recording_url_but_no_audio() {
             created_at: Some(minutes_ago(5)),
             recording_url: Some("https://storage.vapi.ai/c-1.wav".into()),
             transcript: Some("AI: hello".into()),
-            slim: Some(r#"{"id":"c-1","status":"ended"}"#.into()),
+            // What a row synced before S-110 holds: one provider's payload, trimmed.
+            slim: Some(r#"{"artifact":{"messages":[{"role":"bot","message":"old shape"}]},"analysis":{}}"#.into()),
             ..Call::default()
         })
         .unwrap();
@@ -1157,8 +1160,56 @@ async fn a_call_carries_its_tool_rows_and_the_recording_url_but_no_audio() {
     assert_eq!(status, 200);
     assert_eq!(body["recording_url"], "https://storage.vapi.ai/c-1.wav");
     assert_eq!(body["tool_call_rows"][0]["name"], "lookup");
-    // Parsed, not a string holding JSON: the drawer reads fields, not a blob to unwrap.
-    assert_eq!(body["slim"]["status"], "ended");
+    // The stored blob is never passed through. A row from before timelines were stored
+    // gets one made from its own columns: what was said, then the tools.
+    assert!(body.get("slim").is_none(), "the stored blob was served: {body}");
+    assert!(!body.to_string().contains("old shape"));
+    let roles: Vec<&str> =
+        body["timeline"].as_array().unwrap().iter().map(|e| e["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["agent", "tool_call"]);
+    assert_eq!(body["timeline"][0]["text"], "hello");
+    assert_eq!(body["timeline"][0]["at_s"], Value::Null);
+    assert_eq!(body["timeline"][1]["name"], "lookup");
+    assert_eq!(body["timeline"][1]["at_s"], 4.0);
+}
+
+/// A row that holds a timeline is served that timeline, as it was stored — with the times
+/// and the order the columns alone could not give.
+#[tokio::test]
+async fn a_stored_timeline_is_served_as_it_was_written() {
+    use graphify::timeline::{self, Event, Role};
+    let s = plain(|db, org| {
+        db.upsert_call(&Call {
+            id: "c-2".into(),
+            org_id: org,
+            created_at: Some(minutes_ago(5)),
+            transcript: Some("AI: from the transcript column".into()),
+            slim: Some(timeline::slim(vec![
+                Event::said(Role::Agent, Some(0.5), "How can I help?"),
+                Event {
+                    at_s: Some(3.0),
+                    role: Role::ToolCall,
+                    text: Some("{}".into()),
+                    name: Some("lookup".into()),
+                    failed: None,
+                },
+                Event::said(Role::User, Some(6.25), "Never mind."),
+            ])),
+            ..Call::default()
+        })
+        .unwrap();
+    })
+    .await;
+
+    let (status, body) = get(&s.url("/api/calls/c-2")).await;
+
+    assert_eq!(status, 200);
+    let t = body["timeline"].as_array().unwrap();
+    let roles: Vec<&str> = t.iter().map(|e| e["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["agent", "tool_call", "user"]);
+    assert_eq!(t[2]["at_s"], 6.25);
+    assert_eq!(t[1]["failed"], Value::Null, "an outcome nobody reported became a value");
+    assert!(!body["timeline"].to_string().contains("from the transcript column"));
 }
 
 #[tokio::test]

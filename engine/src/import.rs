@@ -287,6 +287,25 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         success_eval: r.success_eval()?,
         summary: r.text("summary")?,
         structured: r.structured()?,
+        // The timeline every source writes (S-110). A record is already the columns, so
+        // this one is made from them. A record that said nothing of what happened has
+        // no timeline, which is NULL and not an empty list.
+        slim: (transcript.is_some() || tools.is_some()).then(|| {
+            crate::timeline::slim(crate::timeline::from_columns(
+                transcript.as_deref(),
+                &tools
+                    .iter()
+                    .flatten()
+                    .map(|t| crate::timeline::ToolRow {
+                        name: t.name.as_deref(),
+                        seconds_from_start: t.seconds_from_start,
+                        failed: t.failed,
+                        arguments: t.arguments.as_deref(),
+                        result_excerpt: t.result_excerpt.as_deref(),
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        }),
         transcript,
         recording_url,
         ..Call::default()

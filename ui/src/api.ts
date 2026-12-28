@@ -7,6 +7,8 @@
 // Nothing in this file talks to a provider. The browser never holds a key: `/api` is the only
 // origin it knows, and the engine is the only thing that ever calls one.
 
+import type { TimelineEvent } from './timeline'
+
 /** Something that went wrong where nobody would have seen it. The engine keeps these in
  * memory for the life of the process, because both of the things that raise one are the
  * database refusing a write — so there is no table they could have been kept in.
@@ -272,6 +274,10 @@ export type CallDetail = Call & {
   transcript: string | null
   recording_url: string | null
   tool_call_rows: ToolCall[]
+  /** What happened on the call, in order: the one thing the drawer draws its transcript
+   * and its tool calls from. Never null — a call nothing was reported about has an empty
+   * one. */
+  timeline: TimelineEvent[]
 }
 
 export const stats = (params: URLSearchParams) => get<Stats>('/api/stats', params)

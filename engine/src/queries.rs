@@ -8,6 +8,7 @@
 //! wrong chart nobody could spot.
 
 use crate::db::Db;
+use crate::timeline;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Datelike, Duration, TimeZone, Timelike, Utc};
 use rusqlite::types::Value as Sql;
@@ -481,8 +482,10 @@ pub struct ToolCallRow {
     pub result_excerpt: Option<String>,
 }
 
-/// Everything the call drawer draws. `slim` is the trimmed provider payload, passed through
-/// as parsed JSON so the browser does not have to unwrap a string containing JSON.
+/// Everything the call drawer draws. `timeline` is what happened on the call, in order
+/// and in graphify's own shape (S-110): the one stored in `slim` when the row has one,
+/// and otherwise one made from the row's transcript and tool calls. The stored blob is
+/// never passed through as it is.
 #[derive(Debug, Serialize)]
 pub struct CallDetail {
     #[serde(flatten)]
@@ -503,7 +506,7 @@ pub struct CallDetail {
     /// The URL only. D-3: audio is never downloaded or stored.
     pub recording_url: Option<String>,
     pub structured: Option<serde_json::Value>,
-    pub slim: Option<serde_json::Value>,
+    pub timeline: Vec<timeline::Event>,
     pub tool_call_rows: Vec<ToolCallRow>,
 }
 
@@ -535,7 +538,8 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
             ),
             rusqlite::params![org_id, id],
             |r| {
-                Ok(CallDetail {
+                let slim: Option<String> = r.get(32)?;
+                Ok((slim, CallDetail {
                     row: call_row(r)?,
                     status: r.get(17)?,
                     call_type: r.get(18)?,
@@ -552,14 +556,14 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
                     transcript: r.get(29)?,
                     recording_url: r.get(30)?,
                     structured: json_column(r.get::<_, Option<String>>(31)?),
-                    slim: json_column(r.get::<_, Option<String>>(32)?),
+                    timeline: Vec::new(),
                     tool_call_rows: Vec::new(),
-                })
+                }))
             },
         )
         .optional_row()?;
 
-    let Some(mut detail) = found else {
+    let Some((slim, mut detail)) = found else {
         return Ok(None);
     };
     let mut stmt = conn.prepare(
@@ -576,6 +580,22 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
         })
     })?;
     detail.tool_call_rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    // A row written before timelines were stored — or by anything that stored something
+    // else in the column — is drawn from its own columns, not left blank.
+    detail.timeline = timeline::stored(slim.as_deref()).unwrap_or_else(|| {
+        let tools: Vec<timeline::ToolRow<'_>> = detail
+            .tool_call_rows
+            .iter()
+            .map(|t| timeline::ToolRow {
+                name: t.name.as_deref(),
+                seconds_from_start: t.seconds_from_start,
+                failed: t.failed,
+                arguments: t.arguments.as_deref(),
+                result_excerpt: t.result_excerpt.as_deref(),
+            })
+            .collect();
+        timeline::from_columns(detail.transcript.as_deref(), &tools)
+    });
     Ok(Some(detail))
 }
 

@@ -82,7 +82,7 @@ pub struct Tool {
 /// anything else a transcript labels: a real speaker, so it starts a turn, but neither of the two
 /// the DSL can ask for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Side {
+pub(crate) enum Side {
     User,
     Bot,
     Other,
@@ -246,9 +246,9 @@ fn called(call: &Subject, names: &[String]) -> bool {
         .any(|t| listed(names, t.name.as_deref()))
 }
 
-/// Who a transcript puts in front of a line. Mirrors the parser in `ui/src/CallDrawer.tsx`,
-/// deliberately word for word: the drawer a reader checks a match against and the rule
-/// that produced it must agree on who said what.
+/// Who a transcript puts in front of a line. `timeline.rs` reads turns through this same
+/// parser, so the drawer a reader checks a match against and the rule that produced it
+/// cannot disagree on who said what.
 fn side(head: &str) -> Option<Side> {
     match head.trim().to_ascii_lowercase().as_str() {
         "user" | "human" => Some(Side::User),
@@ -265,7 +265,7 @@ fn side(head: &str) -> Option<Side> {
 /// A transcript that opens with an unlabelled line has a turn nobody claimed. It is
 /// `Other`, so a rule asking about the user or the bot passes over it rather than
 /// guessing which of them it was.
-fn turns(transcript: &str) -> Vec<(Side, String)> {
+pub(crate) fn turns(transcript: &str) -> Vec<(Side, String)> {
     let mut out: Vec<(Side, String)> = Vec::new();
     for line in transcript.lines() {
         if let Some(at) = line.find(':') {

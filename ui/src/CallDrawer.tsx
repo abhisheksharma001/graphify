@@ -17,33 +17,7 @@ import * as api from './api'
 import { Unauthorized } from './api'
 import { DASH, count, full, millis, money, seconds } from './format'
 import { colour, display } from './groups'
-
-/** Who a transcript puts in front of a line. Anything else at the head of a line is not a
- * speaker, and the line is treated as the previous turn continuing — so a colon inside a
- * sentence never invents a new speaker, and nothing in the transcript is ever dropped. */
-const SPEAKERS = new Set(['ai', 'user', 'bot', 'assistant', 'system', 'human'])
-
-type Turn = { speaker: string | null; text: string }
-
-/** The transcript as turns. It arrives as one string of `Speaker: line` rows; this is
- * the only place that shape is known about. */
-function turns(transcript: string): Turn[] {
-  const out: Turn[] = []
-  for (const line of transcript.split('\n')) {
-    const at = line.indexOf(':')
-    const who = at > 0 ? line.slice(0, at).trim() : ''
-    if (SPEAKERS.has(who.toLowerCase())) {
-      out.push({ speaker: who, text: line.slice(at + 1).trim() })
-      continue
-    }
-    const rest = line.trim()
-    if (!rest) continue
-    const last = out[out.length - 1]
-    if (last) last.text += `\n${rest}`
-    else out.push({ speaker: null, text: rest })
-  }
-  return out
-}
+import { SPEAKER, invocations, lines } from './timeline'
 
 /** `t+12.3s`, so a tool call can be found in the transcript by when it happened. */
 const at = (v: number | null) => (v === null ? DASH : `t+${v.toFixed(1)}s`)
@@ -130,6 +104,10 @@ export default function CallDrawer({
 }
 
 function Body({ call }: { call: api.CallDetail }) {
+  // Both lists below are read off the one timeline the engine sends (S-110). Nothing in
+  // this file knows what any provider's transcript or tool log looks like.
+  const tools = invocations(call.timeline)
+  const said = lines(call.timeline)
   return (
     <>
       <dl className="facts">
@@ -188,25 +166,25 @@ function Body({ call }: { call: api.CallDetail }) {
 
       <section>
         <h3>Tool calls</h3>
-        {call.tool_call_rows.length === 0 ? (
+        {tools.length === 0 ? (
           <p className="hint">This call made no tool calls.</p>
         ) : (
           <ul className="tools">
-            {call.tool_call_rows.map((tool, i) => (
+            {tools.map((tool, i) => (
               // Nothing on a tool call is unique — the same tool at the same second is a
               // real thing to log twice — so the position in the list is the key.
               <li key={i} className={tool.failed ? 'failed' : undefined}>
                 <p className="head">
                   <b>{tool.name ?? DASH}</b>
-                  <span className="hint">{at(tool.seconds_from_start)}</span>
+                  <span className="hint">{at(tool.at_s)}</span>
                   {/* The word, not a colour: a reader who cannot see the one still reads
                       the other. */}
                   {tool.failed && <span className="badge">failed</span>}
                 </p>
                 {tool.arguments && <pre className="mono">{tool.arguments}</pre>}
-                {tool.result_excerpt && (
+                {tool.result && (
                   <pre className="mono">
-                    {tool.result_excerpt}
+                    {tool.result}
                     <span className="hint"> (excerpt)</span>
                   </pre>
                 )}
@@ -218,12 +196,12 @@ function Body({ call }: { call: api.CallDetail }) {
 
       <section>
         <h3>Transcript</h3>
-        {call.transcript ? (
+        {said.length > 0 ? (
           <ol className="transcript">
-            {turns(call.transcript).map((turn, i) => (
-              <li key={i} className={turn.speaker?.toLowerCase() === 'user' ? 'user' : undefined}>
-                <span className="who">{turn.speaker ?? DASH}</span>
-                <span className="said">{turn.text}</span>
+            {said.map((line, i) => (
+              <li key={i} className={line.role === 'user' ? 'user' : undefined}>
+                <span className="who">{SPEAKER[line.role]}</span>
+                <span className="said">{line.text}</span>
               </li>
             ))}
           </ol>

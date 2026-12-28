@@ -8806,11 +8806,84 @@ does.
 - **`source_base` is used by this one route.** Nothing else in the server opens a source;
   `sync` is the CLI's.
 
-### S-110 — The drawer's timeline is ours `[Rust]` ☐
+### S-110 — The drawer's timeline is ours `[Rust]` ☑
 **PR:** one. **Depends on:** S-104. **Change:** `slim` v2: a normalised
 `timeline[] = {at_s, role: user|agent|tool_call|tool_result|system, text, name, failed}`
 written by every source; the call drawer reads it and nothing provider-shaped.
 **Must not:** store a key nobody named (S-48); store caller PII with no reader.
+
+**Files (as built):** `engine/src/timeline.rs` (new: `Event`, `Role`, `slim`, `stored`,
+`from_columns`), `engine/src/extract.rs` (v1's allowlist replaced by `timeline()`),
+`engine/src/import.rs` (a record's `slim`), `engine/src/queries.rs` (`CallDetail.timeline`
+replaces `CallDetail.slim`), `engine/src/rules.rs` (`turns` and `Side` visible to the
+crate), `engine/src/sources/file.rs` (declares `slim`), `ui/src/timeline.ts` (new),
+`ui/src/CallDrawer.tsx`, `ui/src/api.ts`. Tests: `engine/tests/timeline.rs` (new, 7),
+`engine/tests/extract.rs` (the seven v1 blob tests rewritten as eight for v2),
+`engine/tests/server.rs` (one rewritten, +1), `ui/src/timeline.test.ts` (new, 9).
+
+**As built.** `slim` is `{"v":2,"timeline":[…]}` and nothing else. Every event has all
+five keys, `null` where the source had nothing; a sixth key, an unknown role or another
+version makes the blob unreadable as a timeline rather than partly trusted.
+- **Vapi** builds it from the call's messages in order: `user` and `bot` speech with
+  their times, each tool call with the outcome its `tool_calls` row already worked out,
+  each result as the 500-character excerpt. The system message is not on it.
+- **`file`** builds it from the record's turns and tool calls.
+- **`GET /api/calls/{id}`** returns `timeline` and no longer returns `slim`. A row with no
+  v2 blob — every call synced before this step — gets a timeline made from its
+  `transcript` and `tool_calls` at read time, so nothing needs a re-sync to open.
+- **The drawer** draws its tool calls and its transcript from `timeline`. Its own
+  `Speaker: line` parser is deleted; the rule engine's is the only one left, and
+  `timeline.rs` calls it.
+
+**No migration.** The column and its type are unchanged and old rows are left as they
+are; `engine/tests/server.rs` serves one holding a v1 blob and checks none of it comes
+back.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | a message role nobody named is stored as `system` | `a_field_nobody_has_heard_of_does_not_survive`, `the_system_prompt_is_not_on_the_call`, `the_timeline_is_the_call_in_order_and_in_our_words` |
+| 2 | `stored` reads any version | `anything_that_is_not_this_versions_timeline_is_not_read_as_one` |
+| 3 | an event may carry a sixth key | the same |
+| 4 | the API ignores the stored timeline | `a_stored_timeline_is_served_as_it_was_written` |
+
+**Verified:** `cargo test -q` 487 passed over 27 suites, clippy clean; `uv run pytest -q`
+296 passed; `pnpm build` clean, `pnpm test` 70 passed, oxlint clean.
+
+**Learned:**
+- **The drawer never read `slim`.** It read the `transcript` column and the
+  `tool_calls` rows, and parsed the transcript with a copy of the rule engine's parser.
+  The blob was stored, served whole by the API, and read by nothing. So "the drawer reads
+  it" was the first reader the column has had.
+- **v2 stores less than v1, on purpose, and that is the one thing here that cannot be
+  taken back for a call the provider has since aged out.** v1 kept `analysis`, `costs`,
+  `destination`, `transcript`, and under `artifact` the messages, `performanceMetrics`,
+  `assistantActivations` and three recording URLs. Every one of those is either a column
+  already or had no reader. The Must-not is "store a key nobody named", and v2 names
+  five. What is no longer kept anywhere: the per-line `costs` array, the hash of the
+  system prompt on each call, the full text of a tool result past 500 characters, and
+  per-message `endTime`/`duration`. Rows already written keep their v1 blob untouched.
+- **"No messages reported" is NULL, not `[]`.** A call with no artifact, or a record that
+  said nothing of what happened, has no `slim`; a message list that is there and empty
+  has an empty timeline. `what_the_file_did_not_say_is_null_and_never_zero` (S-102) caught
+  the first draft writing an empty timeline for a bare record.
+- **A transcript has no times, so the fallback cannot interleave.** A timeline made from
+  columns is speech in order, then tool calls in order. Only a source that reports a time
+  per message gets a true order, and that is stated in `from_columns`.
+- **The speaker label changed.** The drawer printed whatever word headed the line ("AI",
+  "User"). It prints the role's word now: "Agent", "User", "System".
+
+**Not done:**
+- **The drawer still draws two lists** (tool calls, then transcript) rather than one
+  interleaved timeline with times. The data now supports it; the layout is a design
+  change and was not asked for.
+- **`CallDetail` still carries `transcript` and `tool_call_rows`.** The drawer no longer
+  reads them; the CSV/PDF paths and outside readers may, so they were left.
+- **Not seen in a browser.** `pnpm build` and the unit tests pass; nobody opened a drawer
+  against a running engine in this run.
+- **The Slimming rule section (D-12) near the top of this file still describes v1.** It
+  is outside this step's entry.
 
 ---
 

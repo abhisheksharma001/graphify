@@ -15,9 +15,9 @@ pub const NAME: &str = "file";
 /// A file has no account to read, so an org filled from one holds no key.
 pub const KIND: super::Kind = super::Kind { provider: NAME, secrets: &[], reports: REPORTS, env: &[] };
 
-/// What a `graphify.call/v1` record can carry (S-102). Not here: the four component
-/// latencies and the per-turn latency rows, which the format has no key for, and `slim`,
-/// which is a pulled payload trimmed and a file has no payload to trim.
+/// What a `graphify.call/v1` record can carry (S-102), and `slim`, which is the call's
+/// timeline and is made from the record's turns and tool calls (S-110). Not here: the four
+/// component latencies and the per-turn latency rows, which the format has no key for.
 const REPORTS: &[Field] = &[
     Field::AssistantId,
     Field::AssistantVersion,
@@ -54,6 +54,7 @@ const REPORTS: &[Field] = &[
     Field::Structured,
     Field::Transcript,
     Field::RecordingUrl,
+    Field::Slim,
 ];
 
 pub struct File;

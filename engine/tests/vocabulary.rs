@@ -90,7 +90,6 @@ const PROVIDERS: &[Provider] = &[Provider {
         Word::Exact("llmCompletionTokens"),
         Word::Exact("llmCachedPromptTokens"),
         Word::Exact("ttsCharacters"),
-        Word::Exact("stereoRecordingUrl"),
         Word::Exact("structuredDataPlan"),
         Word::Exact("analysisCostBreakdown"),
         Word::Exact("assistantVersion"),
