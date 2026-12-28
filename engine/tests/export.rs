@@ -117,6 +117,31 @@ fn bare(id: &str) -> Value {
     json!({ "id": id, "created_at": now() })
 }
 
+/// The same records, re-dated from one reading of the clock: the first is the oldest and
+/// each one after it is a second newer.
+///
+/// `full()` and `bare()` each read the clock for themselves, which is all a test needs
+/// that only wants its calls recent. A test whose answer turns on which call is *older*
+/// cannot use those stamps: two reads a line apart land on either side of a millisecond
+/// about one run in a hundred, and the file — oldest call first — then comes out in
+/// another order (S-167).
+fn oldest_first(mut records: Vec<Value>) -> Vec<Value> {
+    let newest = chrono::Utc::now();
+    let n = records.len() as i64;
+    for (i, record) in records.iter_mut().enumerate() {
+        let at = newest - chrono::Duration::seconds(n - i as i64);
+        record["created_at"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    records
+}
+
+/// The call ids of a file, in the order its lines are in.
+fn ids(file: &str) -> Vec<String> {
+    file.lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
 /// The step's test. Calls go in, come out as a file, go into a second database from that
 /// file, and every column record v1 can carry is the same in both — as are the tool rows,
 /// and as is the file the second database exports.
@@ -129,7 +154,10 @@ fn an_export_imports_back_as_the_same_rows() {
     unknown["tool_calls"] = json!([{ "name": "lookup" }]);
     let mut untimed = bare("untimed");
     untimed["turn_latencies_ms"] = json!([]);
-    a.import("first", &[full(), bare("bare"), silent, unknown, untimed]);
+    // Stored in the order they are dated. A file is oldest call first, so this one lists
+    // the calls as they were stored and the copy is written by the same inserts, in the
+    // same order, as the original was.
+    a.import("first", &oldest_first(vec![full(), bare("bare"), silent, unknown, untimed]));
 
     let (file, report) = a.export("first");
     let mut b = fixture();
@@ -138,14 +166,11 @@ fn an_export_imports_back_as_the_same_rows() {
     // The org's name and id are the destination's; `synced_at` is the clock's.
     let skip = ["org_id", "synced_at"];
     assert_eq!(a.dump("calls", "id", &skip), b.dump("calls", "id", &skip));
-    // Each call's tool rows, in the order they were received. `rowid` is compared inside a
-    // call and never across calls: the file is oldest call first, which need not be the
-    // order the calls were first stored in, so the copy may number another call's rows
-    // first (S-167). The test below makes that happen on every run.
-    assert_eq!(
-        a.dump("tool_calls", "call_id, rowid", &[]),
-        b.dump("tool_calls", "call_id, rowid", &[])
-    );
+    // The whole table, row for row in the order it was written. That is a fair thing to
+    // ask only because the file's order is the stored order, which is asserted and not
+    // assumed; the test below is the other case, where it is not.
+    assert_eq!(ids(&file), ["full-1", "bare", "silent", "unknown", "untimed"]);
+    assert_eq!(a.dump("tool_calls", "rowid", &[]), b.dump("tool_calls", "rowid", &[]));
     assert_eq!(a.count("SELECT count(*) FROM tool_calls"), 4);
     assert_eq!(b.export("second").0, file, "the second generation is not the first");
     assert_eq!(
@@ -183,34 +208,32 @@ fn an_export_imports_back_as_the_same_rows() {
 
 /// S-167. A file's order is oldest call first; the order calls were stored in is whatever
 /// the source sent. When the two differ the copy numbers its tool rows differently across
-/// calls — and must not differ at all inside one. The round trip above met this case only
-/// when the clock ticked between two of its records (about one run in a hundred); here it
-/// is built from the data, on every run.
+/// calls — and must not differ at all inside one. The round trip above used to meet this
+/// case only when the clock ticked between two of its records (about one run in a
+/// hundred, and it was red each time); here it is built from the data, on every run.
 #[test]
 fn a_call_stored_later_and_dated_earlier_keeps_its_tools_in_the_order_received() {
     let tools = |names: &[&str]| -> Value {
         names.iter().map(|n| json!({ "name": n, "failed": false })).collect()
     };
-    let at = |minutes_ago: i64| {
-        (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-    };
-    // Stored first, dated last. Names are out of alphabetical order and one repeats, so
-    // no sort and no de-duplication can pass for "the order received".
-    let mut newer = json!({ "id": "a-newer", "created_at": at(1) });
-    newer["tool_calls"] = tools(&["zeta", "alpha", "zeta", "mid"]);
-    let mut older = json!({ "id": "b-older", "created_at": at(5) });
+    // Names are out of alphabetical order and one repeats, so no sort and no
+    // de-duplication can pass for "the order received".
+    let mut older = bare("b-older");
     older["tool_calls"] = tools(&["second", "first", "third"]);
+    let mut newer = bare("a-newer");
+    newer["tool_calls"] = tools(&["zeta", "alpha", "zeta", "mid"]);
+    // Dated from one reading of the clock, then stored the other way round: newest first.
+    let mut records = oldest_first(vec![older, newer]);
+    records.reverse();
     let mut a = fixture();
-    a.import("first", &[newer, older]);
+    a.import("first", &records);
 
     let (file, _) = a.export("first");
     let mut b = fixture();
     import::run(&mut b.db, "second", &file, true).unwrap();
 
+    assert_eq!(ids(&file), ["b-older", "a-newer"], "the file is oldest call first");
     let lines: Vec<Value> = file.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    let ids: Vec<&str> = lines.iter().map(|l| l["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["b-older", "a-newer"], "the file is oldest call first");
     let names = |line: &Value| -> Vec<String> {
         line["tool_calls"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     };

@@ -10697,46 +10697,80 @@ order. **Change:** find which side is wrong before touching either; fix that sid
 **Acceptance:** the cause is reproduced and named; green over several hundred isolated
 runs and under parallel load. **Must not:** skip, ignore or loosen the round trip.
 
-**Cause (reproduced, 2 of 800 isolated runs; 6 of 800 with four loops running at once;
-every failure at the same line with the same two lists):** the test is at fault and the
-export is not. The fixture stamps each record with its own `graphify::now()`, which is
-to the millisecond, and builds the `unknown` call *before* `full()` while importing it
-*after*. The export writes calls `ORDER BY created_at, id` — oldest first, as S-136
-says. When all five stamps fall in one millisecond the tie is broken by id and `full-1`
-precedes `unknown`, which happens to be the order they were stored in. When the clock
-ticks between the two constructions, `unknown` is the older call, leaves first, and is
-stored first in the copy: the copy's `tool_calls` rowids then start with `unknown`'s row
-and the original's with `full-1`'s. Inside each call the rows were identical and in the
-same order in both lists of both failures. The assertion compared one global rowid order
-across calls, which no part of the program promises: `replace_tool_calls` deletes and
-re-inserts one call's rows in one transaction, in the order the record listed them, and
-`export::run` reads them back `WHERE call_id … ORDER BY rowid`.
+**Cause: the test, not the export.** The fixture stamped each record with its own
+`graphify::now()`, which is to the millisecond, and built the `unknown` call *before*
+`full()` while importing it *after*. The export writes calls `ORDER BY created_at, id` —
+oldest first, as S-136 says. With all five stamps in one millisecond the tie is broken by
+id, `full-1` precedes `unknown`, and that happens to be the order they were stored in.
+When the clock ticked between the two constructions, `unknown` was the older call, left
+first, and was stored first in the copy: the copy's `tool_calls` rowids then began with
+`unknown`'s row and the original's with `full-1`'s. Inside each call the rows were the
+same, in the same order, in every failure. Nothing in `engine/src` reads `tool_calls`
+across calls in rowid order: `replace_tool_calls` deletes and re-inserts one call's rows
+in one transaction, in the order the record listed them, and the two readers that care
+about order (`export`, `regression`) read `WHERE call_id … ORDER BY rowid`.
 
-**What changed:** the round trip compares every tool row of every call `ORDER BY call_id,
-rowid` — each call's rows, in the order received, every column. A second test,
-`a_call_stored_later_and_dated_earlier_keeps_its_tools_in_the_order_received`, builds the
-case from data instead of waiting for the clock: the call stored first is dated four
-minutes after the call stored second, each has several tools whose names are out of
-alphabetical order (one repeated), and it asserts the file is oldest first, each line's
-list is the list received, the two databases really do number rows across calls in
-opposite orders, and inside a call nothing moved.
+**The evidence** (test binaries built from `48bcf4b`, the commit before this step, and
+run one test per process):
 
-**Break:** `ORDER BY rowid DESC` in the export's tool query → both tests red, the other
-ten in `--test export` green; restored with `git checkout --`.
+| What was run | Failed | Where |
+|---|---|---|
+| the round trip, 800 times, one at a time | 3 | `tests/export.rs:141`, all three |
+| the round trip, 4 loops of 200 at once | 7 | the same line, the same two lists as the 3 |
+| the same test with the two stamps printed, 2,000 times | 25 | `unknown` was stamped earlier than `full-1` in 25 runs and in no others; exactly those 25 failed; each call's own rows matched in all 2,000 |
+| the same, with 2 ms of sleep put between the two constructions | 300 of 300 | the tick forced |
+| the same, with one reading of the clock given to all five records | 0 of 800 | the tick removed |
 
-**Verified:** the two tests, 800 isolated runs and 4 × 200 concurrent, 0 failures (before:
-2 / 800 and 6 / 800). `cargo test -q` and clippy green.
+**What changed.** Two things, both in the test file.
+- *The round trip dates its records itself.* `oldest_first` takes one reading of the
+  clock and dates the records a second apart in the order they are stored, so the file's
+  order is the stored order — asserted, by id — and the copy is written by the same
+  inserts in the same order as the original. The comparison is the one S-136 wrote,
+  unchanged: every row of `tool_calls`, every column, in rowid order. `full()` and
+  `bare()` still read the clock themselves, for the tests that only need a recent call.
+- *The case that used to arrive by chance is a test of its own.*
+  `a_call_stored_later_and_dated_earlier_keeps_its_tools_in_the_order_received` stores
+  the newer call first. Each call has several tools whose names are out of alphabetical
+  order (one repeated). It asserts that the file is oldest first, that each line's list
+  is the list received, that the two databases really do number rows across calls in
+  opposite orders, and that inside a call nothing moved.
+
+**Reviewed, and one thing put back.** The first cut of this step (`3f357bc`) found the
+cause above and added the second test, and it made the round trip green by changing the
+comparison to `ORDER BY call_id, rowid` — each call's rows, never the table's. That is a
+narrower claim than the one S-136 made, and this step's own "Must not" forbids it; the
+five separate reads of the clock, which were the fault, were still there. The follow-up
+restores the comparison and removes the reads instead.
+
+**Breaks** (each on the working tree, restored with `git checkout --`):
+
+| # | break | went red |
+|---|---|---|
+| 1 | the export reads a call's tools `ORDER BY rowid DESC` | both tests; the other ten in `--test export` green |
+| 2 | the export writes calls newest first (`ORDER BY created_at DESC, id`) | both tests. Against the test file as it was before this step: 11 passed — nothing held "oldest first". Against the first cut: the second test only |
+
+**Verified:** each of the two tests, 800 runs one at a time and 4 loops of 200 at once: 0
+failures (the first cut: also 0 and 0; before the step: 3 and 7). With the 2 ms sleeps
+put into the round trip as it is now: 0 of 300. `cargo test -q` 682 passed, 0 failed
+(`--test export` 12); `cargo clippy --all-targets -- -D warnings` clean.
 
 **Learned:**
 - **S-111's lesson at a third scale.** Months (S-100), minutes across a midnight (S-111),
   and now one millisecond between two lines of a fixture. Records stamped by separate
   reads of the clock are ordered by the clock, not by the source text, and any assertion
-  that leans on their order is a coin with a very heavy side.
-- **A flaky comparison was hiding an untested promise.** Nothing held "a call's tools
-  come back in the order received when the file's call order is not the stored order"
-  except by the accident that failed. It is now a test of its own.
+  that leans on their order is a coin with a very heavy side. `sync::store` and
+  `import::check` each take one reading for a whole batch for this reason; the fixture
+  now does too, where the order matters.
+- **A comparison can be made green by narrowing it or by building the case it is true
+  in.** Both gave 0 failures in 1,600 runs. Only the second leaves the test proving what
+  it proved, and it needed the premise — the file's order is the stored order — written
+  down as an assertion rather than left to the alphabet and the clock.
+- **A flaky comparison was hiding two untested promises.** "A call's tools come back in
+  the order received when the file's call order is not the stored order" was held only
+  by the accident that failed, and "oldest first" by nothing at all (break 2).
 - **`rowid` is only an order inside what was written together.** Across calls it records
-  history — which call was stored first — and a copy has a different history by design.
+  history — which call was stored first — and a copy made from a file in another order
+  has another history by design.
 
 ---
 
