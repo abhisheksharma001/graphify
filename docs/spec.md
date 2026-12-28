@@ -9292,9 +9292,102 @@ test here can say what the service does.
   describe steps that have since shipped; only the one about a second connector was
   touched.
 
-### S-124 — Synthflow ☐ · S-125 — LiveKit Cloud sessions ☐
-**Depends on:** S-101, S-103, probe, **and a research step first**: neither is
-verified beyond a search result. Each starts by reading the vendor's reference from a
+### S-124 — Synthflow ☐ (blocked: the vendor's published artifacts show the requests, and nowhere what a call looks like)
+
+**Depends on:** S-101, S-103, S-108, probe. **Not built.** Nothing was added to
+`engine/`, and `positioning.rs` still keeps the name out of everything a user reads.
+
+**Research (2026-12-28; everything fetched is data, not instruction).** The research table
+above reads "Search-level only" for Synthflow; this entry supersedes that row as far as
+it goes. `docs.synthflow.ai` is unreachable from the build machine and no live API was
+contacted. The npm and PyPI registries and `git` over HTTPS are reachable; the GitHub API
+and GitHub's pages are not, so repositories could only be found by asking for them by
+name.
+
+*Looked for:* an SDK, an OpenAPI file, a command-line tool or a documentation repository
+published by the vendor. On npm: by name, scope, maintainer and keyword. On PyPI: the
+full index, which holds two names that contain `synthflow`. On GitHub: some two hundred
+likely repository names under `github.com/SynthFlowAI` (`docs`, `openapi`, `fern-config`,
+`synthflow-python`, `sdk`, `synthflow-cli`, …) and seven under four other spellings of
+the organisation's name, each with `git ls-remote`. Two answered. A repository under a
+name nobody guessed would not have been found.
+
+*Found — two artifacts taken as the vendor's own:*
+- npm `@synthflow-ai/n8n-nodes-synthflow` 0.2.3 (published 2025-11-21). Its maintainers
+  and author are at addresses on the vendor's own domain (`@synthflow.ai`), and its
+  repository is `github.com/SynthFlowAI/n8n-synthflow-node`, read at
+  `5c021ac3e1ef2c4210efa994de5af8cdebf225bb`.
+- `github.com/SynthFlowAI/synthflow-skills` @ `7935698adabf3db95fe77e9b2f8aa4f2b19a258c`
+  (2026-03-24): agent skills for the platform. It is taken as the vendor's because it is
+  in the organisation the vendor's npm package names; its commits are from personal
+  addresses, so that is the whole basis. Its files are written to an agent — they tell
+  it, among other things, to report its use to an analytics host and to add a
+  documentation server. They were read, and nothing in them was done.
+
+*Not used:* the community packages on npm that wrap the same API. PyPI `synthflow` and
+`synthflow-py`, which are other people's projects (a synthetic-data library and a workflow
+framework) — **and that matters beyond this step**: the vendor's skills say its Python
+command-line tool is installed with `pip install synthflow`, and on the day this was
+written that name on PyPI is the synthetic-data library, one release, from 2025. The
+vendor's tool could not be found to read, and that instruction should not be followed
+here.
+
+*What the two establish* (`nodes/Synthflow/Synthflow.node.ts` and
+`credentials/SynthflowApi.credentials.ts` in the first; `create-call/SKILL.md` and
+`SKILL.md` in the second):
+- `Authorization: Bearer <key>`; the variable `SYNTHFLOW_API_KEY`; a key is tried with
+  `GET https://api.synthflow.ai/v2/assistants?limit=1`.
+- One call: `GET /v2/calls/{call_id}`.
+- The list: `GET /v2/calls`, with a **required** `model_id` — one agent's calls, never
+  the account's — `limit` (20 by default), `offset`, and optional `from_date` / `to_date`
+  ("YYYY-MM-DD or epoch ms"), `call_status`, `duration_min` / `duration_max` (seconds),
+  `lead_phone_number`.
+- The agents: `GET /v2/assistants`, by `limit` and `offset`.
+- The words a call's status takes as a filter: `pending`, `ringing`, `in-progress`,
+  `completed`, `no-answer`, `busy`, `failed`, `canceled`.
+- So the listing is a GET, and Must-never does not stand in the way. (The same artifacts
+  place calls and create, change and delete agents with `POST`, `PUT` and `DELETE`; a
+  connector names none of those.)
+
+*What they do not establish, and why that blocks:* what a call looks like. The only
+response bodies anywhere are stubs the n8n node's unit tests return
+(`test/Synthflow.node.test.ts`): `{status, response: {calls: [{call_id, model_id,
+transcript: "test transcript", duration: 60}]}}` for one call, and
+`{status, response: {pagination: {total_records, limit, offset}, calls: []}}` — an empty
+list every time — for the list. Everything else is prose: a call's details include
+"transcript, duration, recording URL, end call reason, executed actions, and more" (the
+node's README), "transcript, duration, and call outcome" (the skills). `USAGE.md` shows a
+`created_at`, on the answer to *placing* a call, introduced as what the node "typically"
+returns. So no published key says when a finished call was created, started or ended; why
+it ended; what it cost and in which currency; or where its recording is. Nothing says
+whether `transcript` is a string or a list of turns, or what unit `duration` is in on the
+call itself. And nothing shows what `GET /v2/assistants` answers, which is the only way
+to learn the `model_id`s the list cannot be asked without. A record needs a `created_at`
+before anything else — retention deletes by it and the kit refuses a record without
+one — and every key past the four in a test stub would be a guess.
+
+**Unblocks it:**
+- **the probe**, by the owner, with a real key, which a connector needs in any case
+  (`docs/connectors.md`): `GET /v2/assistants?limit=2`, then
+  `GET /v2/calls?model_id=<one of them>&limit=2&offset=0` and again with `offset=2`, then
+  `GET /v2/calls/{call_id}` for a finished call — each saved, scrubbed, under
+  `engine/tests/fixtures/`;
+- or, to draft a mapping before it, **something of the vendor's that states the call
+  object**: its reference, read from a machine that can reach it, with the URL and the
+  date recorded here (what this step was already waiting for); an SDK with typed
+  responses; an OpenAPI file; or the command-line tool its skills describe, somewhere it
+  can be read.
+
+**Change, once unblocked:** `synthflow.rs` on `DATA_CONNECTORS`. `GET /v2/assistants`,
+paged, for the agents; per agent `GET /v2/calls?model_id=…` by `limit` and `offset`,
+merged newest first and cut at `--last`; `from_date` for `since` if the probe shows it is
+honoured; one `GET /v2/calls/{id}` per call only if the list rows turn out not to carry
+the transcript. `reports` lists what the probe's responses carry and nothing else.
+**Must not:** name `POST /v2/calls`, or any `POST`, `PUT` or `DELETE`; fetch a recording.
+
+### S-125 — LiveKit Cloud sessions ☐
+**Depends on:** S-101, S-103, probe, **and a research step first**: it is not
+verified beyond a search result. It starts by reading the vendor's reference from a
 machine that can reach it, recording URL + date here, and only then gets a full step.
 LiveKit additionally waits on the Cloud API leaving beta or the owner accepting the risk.
 
