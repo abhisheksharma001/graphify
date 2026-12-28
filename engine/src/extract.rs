@@ -9,6 +9,7 @@
 
 use crate::db::{Call, ToolCall};
 use crate::ended_reason;
+use crate::source::{self, Speaker};
 use crate::timeline::{self, Event, Role};
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -108,7 +109,7 @@ pub fn extract(
         success_eval: str_at(raw, &["analysis", "successEvaluation"]),
         summary: str_at(raw, &["analysis", "summary"]),
         structured: at(raw, &["analysis", "structuredData"]).map(Value::to_string),
-        transcript: str_at(raw, &["transcript"]),
+        transcript: str_at(raw, &["transcript"]).map(|t| source::transcript(&t, speaker)),
         recording_url: str_at(raw, &["artifact", "recordingUrl"]),
         // No messages reported is no timeline — NULL — and not an empty one, which would
         // say the call was looked at and nothing happened on it.
@@ -117,6 +118,18 @@ pub fn extract(
     };
 
     Ok((call, tools))
+}
+
+/// Who Vapi's transcript string puts before a colon (S-154). `AI` and `User` are what
+/// every call read so far carries; the other spellings are the ones the rule engine used
+/// to accept on Vapi's behalf, kept here so that no line it once read goes unread.
+fn speaker(head: &str) -> Option<Speaker> {
+    match head.to_ascii_lowercase().as_str() {
+        "user" | "human" => Some(Speaker::User),
+        "ai" | "bot" | "assistant" => Some(Speaker::Agent),
+        "system" => Some(Speaker::System),
+        _ => None,
+    }
 }
 
 /// Every `toolCalls[]` entry across every `tool_calls` message, paired with its result.

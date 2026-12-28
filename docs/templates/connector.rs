@@ -20,7 +20,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat};
 use graphify::db::{Call, ToolCall};
-use graphify::source::{Catalog, Checked, Field, Pending, Probe, Record, Scope, Source, Window};
+use graphify::source::{
+    self, Catalog, Checked, Field, Pending, Probe, Record, Scope, Source, Speaker, Window,
+};
 use serde_json::Value;
 
 /// What `orgs.provider` holds for an org on this platform, and (once S-103 lands) the name
@@ -158,18 +160,19 @@ fn record(raw: &Value, scope: &Scope<'_>) -> Result<Record> {
             (t.is_empty() || t.iter().any(|c| c.failed.is_some()))
                 .then(|| t.iter().filter(|c| c.failed == Some(true)).count() as i64)
         }),
-        // One string of `User: …` / `AI: …` rows, which is what the rule engine reads.
-        // The platform's own role names are translated here and nowhere else.
+        // One string of `User: …` / `AI: …` rows, which is what the rule engine reads —
+        // and all it reads (S-154). The platform's own role names are translated here and
+        // nowhere else, into `source::Speaker`, never into a string typed by hand.
         transcript: raw.get("messages").and_then(Value::as_array).map(|turns| {
             turns
                 .iter()
                 .filter_map(|t| {
                     let speaker = match t.get("who").and_then(Value::as_str)? {
-                        "caller" => "User",
-                        "agent" => "AI",
+                        "caller" => Speaker::User,
+                        "agent" => Speaker::Agent,
                         _ => return None,
                     };
-                    Some(format!("{speaker}: {}", t.get("said").and_then(Value::as_str)?))
+                    Some(source::line(speaker, t.get("said").and_then(Value::as_str)?))
                 })
                 .collect::<Vec<_>>()
                 .join("\n")

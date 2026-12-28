@@ -9478,9 +9478,42 @@ prefer `ended_groups`.
 cost shown, go required); agreement recorded per org.
 ### S-153 — No provider's name in a prompt ☐
 **Depends on:** S-106. The brain's BAML and Python name no provider; a test holds it.
-### S-154 — Speakers are normalised at the seam `[Rust]` ☐
+### S-154 — Speakers are normalised at the seam `[Rust]` ☑
 **Depends on:** S-110. Each source maps its roles to `User` / `AI`; `rules.rs` stops
 accepting synonyms.
+
+**Files (as built):** `engine/src/source.rs` (`Speaker`, `line`, `transcript`),
+`engine/src/rules.rs` (`side` reads `Speaker::of_label` and nothing else),
+`engine/src/extract.rs` and `engine/src/import.rs` (each source's own mapping),
+`engine/tests/speakers.rs` (new, 8 tests), `engine/tests/kit/mod.rs` +
+`engine/tests/conformance.rs` (one new check and the record made to break it),
+`docs/templates/connector.rs`, `docs/connectors.md`.
+
+**The rule as built.** `source::Speaker` is `User` / `Agent` / `System`, written `User`,
+`AI`, `System` — exact, one case. A source with turns writes `source::line(speaker, text)`;
+a source that is handed text runs it through `source::transcript(raw, who)`, where `who`
+is its own table from what it writes before a colon to a `Speaker`. A head `who` does not
+know is left exactly as it was: it is the rest of the turn above. `rules::side` no longer
+lower-cases, trims or lists anything; the pulled source keeps the spellings `rules.rs`
+used to accept for it (`ai|bot|assistant`, `user|human`, `system`, any case), and the file
+source accepts the same plus `agent`, the format's own role word, for a hand-written
+`transcript`. `turns` was already the format's three roles.
+
+**Learned:** the synonyms were not only vocabulary in the wrong file, they were a
+mis-parse: `User: two things.\nAssistant: that is who I asked for` was two turns, the
+second by the agent, so a rule about the caller missed the caller's own sentence. With
+exact labels it is one turn (`a_sentence_that_opens_with_an_old_synonym_stays_with_its_speaker`).
+The other direction is the cost: a transcript nobody normalised is now one unclaimed turn
+and every `speaker` rule says "no" on it without complaint — which is why the conformance
+kit gained a check (`has a transcript with no User:, AI: or System: line`).
+**Not migrated:** rows already stored. A pulled row has only ever carried `AI:` / `User:`
+(every fixture and the probe); an *imported* row whose file spelled a speaker `Bot:` or
+`Human:` before this step keeps that text until the file is imported again (an import is
+an upsert). No migration was added for it: rewriting stored transcripts in SQL would need
+the mapping in a second place.
+
+**Break:** `"bot"` put back into `rules::side` →
+`the_rule_engine_reads_three_spellings_and_no_synonyms`: `Bot is read as the agent`.
 
 ---
 

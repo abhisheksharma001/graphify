@@ -82,7 +82,9 @@ A connector is not merged without every line.
 - [ ] `ended_reason` is the platform's code verbatim; `ended_group` is one of the eleven
       in `source::ENDED_GROUPS`, mapped in the connector's own file. A code nobody mapped
       is `other`.
-- [ ] `transcript` is one string of `User: …` / `AI: …` rows.
+- [ ] `transcript` is one string of `User: …` / `AI: …` / `System: …` rows, written
+      through `source::Speaker` (`source::line`, or `source::transcript` for a platform
+      that hands over text). The rule engine accepts no other spelling of a speaker.
 - [ ] The source returns only calls created strictly after `window.since`, newest first,
       at most `window.last`.
 - [ ] `synced_at` and `fetched_at` are left `None`.

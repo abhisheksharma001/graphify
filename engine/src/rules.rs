@@ -10,6 +10,7 @@
 //! `apply` is the driver under the `graphify apply` subcommand, and owns the only SQL.
 
 use crate::db::Db;
+use crate::source::Speaker;
 use anyhow::{bail, Context, Result};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -246,16 +247,17 @@ fn called(call: &Subject, names: &[String]) -> bool {
         .any(|t| listed(names, t.name.as_deref()))
 }
 
-/// Who a transcript puts in front of a line. `timeline.rs` reads turns through this same
-/// parser, so the drawer a reader checks a match against and the rule that produced it
-/// cannot disagree on who said what.
+/// Who a transcript puts in front of a line. Three spellings and no synonyms (S-154): a
+/// source wrote this text through `source::Speaker`, so anything else before a colon is
+/// part of a sentence. `timeline.rs` reads turns through this same parser, so the drawer a
+/// reader checks a match against and the rule that produced it cannot disagree on who
+/// said what.
 fn side(head: &str) -> Option<Side> {
-    match head.trim().to_ascii_lowercase().as_str() {
-        "user" | "human" => Some(Side::User),
-        "ai" | "bot" | "assistant" => Some(Side::Bot),
-        "system" => Some(Side::Other),
-        _ => None,
-    }
+    Speaker::of_label(head).map(|speaker| match speaker {
+        Speaker::User => Side::User,
+        Speaker::Agent => Side::Bot,
+        Speaker::System => Side::Other,
+    })
 }
 
 /// The transcript as turns. It is one string of `Speaker: line` rows; a line whose
