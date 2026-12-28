@@ -109,6 +109,14 @@ a column the map does not name is listed and not stored, an empty cell is "—",
 and a cell that does not read as what its key holds stops the import with the
 record and the column named. Details in `docs/spec.md` under S-130.
 
+Either kind of file can also be sent from the browser: on the Settings page, add
+an org with the source "File import", and its card takes a file of call records,
+or a CSV and its map — up to 8 MiB. It is the same import: the same checks, one
+bad record and nothing is written, the same retention, and the same report on
+screen that the command prints. "Check" reads the whole file and writes nothing.
+The file is read by the engine on your machine and stored nowhere but its
+database.
+
 And the same file comes back out, for a backup, another machine, or another tool:
 
     graphify export --org my-agent > calls.jsonl

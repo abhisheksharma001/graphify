@@ -807,6 +807,39 @@ thead th {
   grid-template-columns: 110px 1fr;
 }
 
+/* The import: the same label grid as a new org — what to send, how to read it, then the
+ * two buttons and what came back. */
+.import {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 0;
+}
+
+.import > label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+/* The engine's own sentence, as it wrote it: line breaks kept, nothing reworded. */
+.report {
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-left: 8px;
+  border-left: 3px solid var(--g-customer);
+}
+
+.import .error {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
 .key > label,
 .limits > label,
 .add-org > label {

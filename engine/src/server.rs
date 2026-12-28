@@ -11,7 +11,9 @@
 
 use crate::ask;
 use crate::auth::{self, Auth};
+use crate::csv;
 use crate::db::{Db, Org};
+use crate::import;
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
 use crate::queries::{self, Filters};
@@ -21,7 +23,8 @@ use crate::sources;
 use crate::ui;
 use crate::sync;
 use anyhow::Result;
-use axum::extract::{Path, RawQuery, Request, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -210,6 +213,12 @@ pub fn router(app: App) -> Router {
         .route("/api/orgs/{id}/secrets", get(list_secrets))
         .route("/api/orgs/{id}/secrets/{name}", put(set_secret))
         .route("/api/orgs/{id}/test", post(test_key))
+        // Our own server taking a POST is not an outbound request. The body limit is this
+        // route's alone: every other route keeps the framework's smaller default.
+        .route(
+            "/api/orgs/{id}/import",
+            post(import_file).layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY)),
+        )
         .route("/api/secrets", get(list_global_secrets))
         .route("/api/secrets/{name}", put(set_global_secret))
         .route("/api/assistants", get(list_assistants))
@@ -350,6 +359,152 @@ async fn create_org(
     // The stored row, not an echo of the request: the caller gets the retention defaults
     // it did not send, and the settings screen gets the same shape `/api/orgs` returns.
     Ok((StatusCode::CREATED, Json(db.org_by_id(id)?)).into_response())
+}
+
+// --- import in the browser (S-131) ------------------------------------------------------
+
+/// The largest file an upload may carry, in bytes of its text. A bigger one goes through
+/// `graphify import`, which reads it from where it already is.
+pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+/// The largest map a CSV upload may carry. A map is a few lines of JSON.
+const MAX_MAP_BYTES: usize = 64 * 1024;
+
+/// What the route will read off the wire before it gives up: the file, twice over for
+/// what JSON escaping can add to it, and the map. Past this the body is not read at all.
+const MAX_UPLOAD_BODY: usize = 2 * MAX_UPLOAD_BYTES + 2 * MAX_MAP_BYTES + 4096;
+
+/// A file of calls, as the browser sends it: the file's text, and what it is. Nothing
+/// else — in particular no path, because nothing here reads or writes a file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Upload {
+    /// `json` (a JSON array or JSON Lines of call records) or `csv` (with `map`).
+    format: String,
+    file: String,
+    /// The CSV's map, as text. Required with `csv`, refused with `json`.
+    map: Option<String>,
+    /// Check the file and say what would happen; write nothing.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+fn too_big() -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "an upload is at most {} MiB; import a bigger file with `graphify import`",
+            MAX_UPLOAD_BYTES / (1024 * 1024)
+        ),
+    )
+}
+
+/// The file was wrong, or the org cannot take one: the import's own sentence, whole.
+fn refused(e: anyhow::Error) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+/// `graphify import`, reached from the Settings page. The same three steps the command
+/// runs — `import::target`, `import::check`, `import::land` — so the strictness, the
+/// all-or-nothing, the retention and the words that come back are the command's, not a
+/// copy of them.
+///
+/// What the route adds is where the database is held. Reading and checking a file is the
+/// slow part and touches no row, so it runs with the lock released and off the request
+/// threads; the lock is taken once before it, to ask which org this is, and once after,
+/// to write.
+///
+/// The upload is text in this request's memory and nothing else. It is never a file: not
+/// under the database's directory, not in a temporary one.
+async fn import_file(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    body: Result<Json<Upload>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(upload) = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            too_big()
+        } else {
+            ApiError::new(e.status(), e.body_text())
+        }
+    })?;
+    if upload.file.len() > MAX_UPLOAD_BYTES {
+        return Err(too_big());
+    }
+    if upload.map.as_ref().is_some_and(|m| m.len() > MAX_MAP_BYTES) {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("a map is at most {} KiB", MAX_MAP_BYTES / 1024),
+        ));
+    }
+    let csv_map = match (upload.format.as_str(), upload.map) {
+        ("json", None) => None,
+        ("csv", Some(map)) => Some(map),
+        ("json", Some(_)) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "a map goes with a CSV; a file of call records takes none",
+            ))
+        }
+        ("csv", None) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "a CSV needs a map saying which column is which record key",
+            ))
+        }
+        (other, _) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("unknown format {other}; send json or csv"),
+            ))
+        }
+    };
+
+    let name = {
+        let db = app.db();
+        let org = known_org(&db, id)?;
+        import::target(&db, &org.name, false).map_err(refused)?;
+        org.name
+    };
+
+    // No lock from here until the file has been read and every record checked.
+    let file = upload.file;
+    let checked = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (values, unmapped) = match csv_map {
+            None => (import::parse(&file)?, Vec::new()),
+            Some(map) => csv::records(&file, &csv::mapping(&map)?)?,
+        };
+        Ok((import::check(&values)?, unmapped))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("the import stopped before it finished: {e}"))?;
+    let (records, unmapped) = checked.map_err(refused)?;
+
+    if upload.dry_run {
+        let preview = import::preview(&app.db(), &name, &records).map_err(refused)?;
+        return Ok(Json(json!({
+            "dry_run": true,
+            "report": preview.to_string(),
+            "records": preview.records,
+            "new": preview.new,
+            "replacing": preview.replacing,
+            "past_retention": preview.past_retention,
+        }))
+        .into_response());
+    }
+
+    let report = import::land(&mut app.db(), &name, records, false)?;
+    let (imported, total, purged) = (report.imported, report.total, report.purged);
+    // The text is the command's own: a CSV's adds the columns its map left out.
+    let text = csv::Report { import: report, unmapped }.to_string();
+    Ok(Json(json!({
+        "dry_run": false,
+        "report": text,
+        "imported": imported,
+        "total": total,
+        "purged": purged,
+    }))
+    .into_response())
 }
 
 /// The retention settings, and only those: a name is what an org is known by elsewhere,

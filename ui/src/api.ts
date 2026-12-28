@@ -195,6 +195,19 @@ export const sources = () => get<Source[]>('/api/sources')
 export const createOrg = (name: string, provider: string) =>
   send<Org>('POST', '/api/orgs', { name, provider })
 
+/** What `POST /api/orgs/{id}/import` answers. `report` is the sentence `graphify import`
+ * prints for the same file, and is what the screen shows: the browser does not word an
+ * import's outcome itself. */
+export type ImportResult = { dry_run: boolean; report: string }
+
+/** A file of calls for an org that is filled by import. The file goes up as its text and
+ * the engine does the rest — the same checks, the same all-or-nothing and the same
+ * retention as the command. A CSV goes with its map; a file of call records has none. */
+export const importFile = (
+  org: number,
+  upload: { format: 'json' | 'csv'; file: string; map?: string; dry_run: boolean },
+) => send<ImportResult>('POST', `/api/orgs/${org}/import`, upload)
+
 /** Both limits go every time. They are both nullable, so "leave this one alone" and
  * "clear this one" would otherwise be the same request. */
 export const saveLimits = (org: number, keep_days: number | null, max_calls: number | null) =>

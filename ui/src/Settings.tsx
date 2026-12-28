@@ -15,6 +15,11 @@ import * as api from './api'
 import { Unauthorized } from './api'
 import type { Org, SecretStatus, Source } from './api'
 
+/** The engine's cap on an uploaded file, in bytes (S-131). Stated here too so a file that
+ * is too big is refused before it is read into the page, in the engine's own terms. The
+ * engine checks again: this is a courtesy, not the limit. */
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
 /** The engine's cap on retention, D-5. Stated here too so the field can refuse a number
  * before it is sent, rather than only reporting the engine's refusal afterwards. */
 const MAX_KEEP_DAYS = 14
@@ -228,7 +233,139 @@ function TestKey({
   )
 }
 
-/** One org: its key, its connectivity, its retention. */
+type Format = 'json' | 'csv'
+
+/** A file of calls, for an org that is filled by import (S-131).
+ *
+ * The page reads the chosen file as text and sends it; it does not parse it, check it or
+ * decide anything about it. Whether the file is good, what landed and what retention
+ * removed are the engine's to say, and what it says is shown as it said it — the same
+ * report `graphify import` prints. A refusal is shown the same way, whole: the record and
+ * the reason. One bad record and nothing is written, so "Check" and "Import" differ only
+ * in whether a good file is stored. */
+function ImportFile({
+  org,
+  onImported,
+  onError,
+}: {
+  org: Org
+  onImported: () => void
+  onError: (e: unknown) => void
+}) {
+  const [format, setFormat] = useState<Format>('json')
+  const [file, setFile] = useState<File | null>(null)
+  const [map, setMap] = useState<File | null>(null)
+  const [busy, setBusy] = useState<'check' | 'import' | null>(null)
+  const [report, setReport] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+
+  function choose(picked: File | null) {
+    setFile(picked)
+    setReport(null)
+    setFailed(null)
+    // A guess from the name, shown in the box beside it and changeable there.
+    if (picked) setFormat(/\.csv$/i.test(picked.name) ? 'csv' : 'json')
+  }
+
+  async function run(dryRun: boolean) {
+    if (!file) return
+    setReport(null)
+    setFailed(null)
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setFailed(
+        `${file.name} is ${(file.size / (1024 * 1024)).toFixed(1)} MiB. An upload is at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB; import a bigger file with \`graphify import\`.`,
+      )
+      return
+    }
+    if (format === 'csv' && !map) {
+      setFailed('A CSV needs a map: a JSON file saying which column is which record key.')
+      return
+    }
+    setBusy(dryRun ? 'check' : 'import')
+    try {
+      const upload =
+        format === 'csv' && map
+          ? { format, file: await file.text(), map: await map.text(), dry_run: dryRun }
+          : { format, file: await file.text(), dry_run: dryRun }
+      const answer = await api.importFile(org.id, upload)
+      setReport(answer.report)
+      if (!answer.dry_run) onImported()
+    } catch (err) {
+      if (err instanceof Unauthorized) onError(err)
+      else setFailed(message(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <form
+      className="import"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void run(false)
+      }}
+    >
+      <label htmlFor={`import-file-${org.id}`}>Import a file</label>
+      <input
+        id={`import-file-${org.id}`}
+        type="file"
+        accept=".json,.jsonl,.ndjson,.csv,application/json,text/csv"
+        onChange={(e) => choose(e.target.files?.[0] ?? null)}
+      />
+      <label htmlFor={`import-format-${org.id}`}>Read it as</label>
+      <select
+        id={`import-format-${org.id}`}
+        value={format}
+        onChange={(e) => setFormat(e.target.value as Format)}
+      >
+        <option value="json">Call records (JSON or JSON Lines)</option>
+        <option value="csv">CSV, with a map</option>
+      </select>
+      {format === 'csv' && (
+        <>
+          <label htmlFor={`import-map-${org.id}`}>Its map</label>
+          <input
+            id={`import-map-${org.id}`}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => {
+              setMap(e.target.files?.[0] ?? null)
+              setReport(null)
+              setFailed(null)
+            }}
+          />
+        </>
+      )}
+      <p className="span row">
+        <button type="button" disabled={!file || busy !== null} onClick={() => void run(true)}>
+          {busy === 'check' ? 'Checking…' : 'Check'}
+        </button>
+        <button type="submit" disabled={!file || busy !== null}>
+          {busy === 'import' ? 'Importing…' : 'Import'}
+        </button>
+      </p>
+      <p className="hint span">
+        Up to {MAX_UPLOAD_BYTES / (1024 * 1024)} MiB, read by the engine on this machine and
+        stored nowhere but its database. One bad record and nothing is written. Retention
+        applies as soon as the file lands, so calls older than this org keeps are removed
+        and counted. Check reads the whole file and writes nothing.
+      </p>
+      {report && (
+        <pre className="report span" role="status">
+          {report}
+        </pre>
+      )}
+      {failed && (
+        <p className="error span" role="alert">
+          <b>Nothing was imported.</b> {failed}
+        </p>
+      )}
+    </form>
+  )
+}
+
+/** One org: its key and its connectivity, or its import; and its retention. */
 function OrgCard({
   org,
   onSaved,
@@ -283,6 +420,10 @@ function OrgCard({
       )}
       {keys !== null && keys.length > 0 && (
         <TestKey org={org.id} provider={provider} onError={onError} />
+      )}
+      {/* A source with no key is one filled by import: this is where its calls come in. */}
+      {keys !== null && keys.length === 0 && (
+        <ImportFile org={org} onImported={onSaved} onError={onError} />
       )}
       <Limits org={org} onSaved={onSaved} onError={onError} />
     </section>

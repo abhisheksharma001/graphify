@@ -12,7 +12,7 @@
 //! - **All or nothing.** Every record is checked before any is written.
 //! - **Absent is NULL.** No key is given a default. Not 0, not false, not "".
 
-use crate::db::{Call, Db, ToolCall};
+use crate::db::{Call, Db, Org, ToolCall};
 use crate::jobs;
 use crate::rules;
 use crate::source::{Record, ENDED_GROUPS};
@@ -104,10 +104,23 @@ pub fn run(db: &mut Db, org: &str, text: &str, create: bool) -> Result<Report> {
 /// Import records that are already JSON values: what [`run`] does once the file is read,
 /// and where a file in another shape (S-130's CSV) joins the same path — the same checks,
 /// the same all-or-nothing, the same retention — rather than growing one of its own.
+///
+/// Three parts, in this order, and each is public because the API runs the same three
+/// with the database let go of in between (S-131): [`target`] decides whether the org can
+/// take a file, [`check`] finds everything that can be wrong with the file and touches no
+/// database, and [`land`] writes.
 pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Result<Report> {
     // Everything that can be wrong with the file is found before the database is written
     // to — and that includes the org `--create` would make, which is the last thing done
     // before the rows and not the first.
+    target(db, org, create)?;
+    let records = check(values)?;
+    land(db, org, records, create)
+}
+
+/// The org a file is headed for: it must be a `file` org, or — with `create` — not exist
+/// yet. Reads, and writes nothing: the org `create` allows is made by [`land`].
+pub fn target(db: &Db, org: &str, create: bool) -> Result<Option<Org>> {
     let existing = db.org_by_name(org)?;
     if let Some(row) = &existing {
         let provider = sources::provider_of(row);
@@ -121,7 +134,12 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
     } else if !create {
         bail!("no org named {org}; pass --create to make it as a {} org", file::NAME);
     }
+    Ok(existing)
+}
 
+/// Every record, checked and normalised, or the first thing wrong with the file. No
+/// database: this is the slow part of an import, and it holds nothing while it runs.
+pub fn check(values: &[Value]) -> Result<Vec<Record>> {
     let mut records = Vec::with_capacity(values.len());
     let mut seen = HashSet::new();
     // One reading of the clock for the whole file. `record` stays pure; the one check that
@@ -129,7 +147,7 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
     let limit = sync::latest_allowed();
     for (n, value) in values.iter().enumerate() {
         let n = n + 1;
-        // The org is stamped below, once it is certain there is going to be one.
+        // The org is stamped by `land`, once it is certain there is going to be one.
         let rec = record(value, 0).with_context(|| format!("record {n}"))?;
         // Retention removes what is older than the cutoff, so a call dated after now would
         // be kept for ever. A file is all or nothing, and this is one more way to be wrong.
@@ -146,8 +164,14 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
         }
         records.push(rec);
     }
+    Ok(records)
+}
 
-    let (row, created) = match existing {
+/// Write records [`check`] has passed into the org, then do what every import does after:
+/// retention, and the rules re-run. The org is looked up again here rather than handed
+/// in, so what [`target`] said is still true at the moment of writing.
+pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> Result<Report> {
+    let (row, created) = match target(db, org, create)? {
         Some(row) => (row, false),
         None => {
             let id = db.create_org_as(org, file::NAME)?;
@@ -181,6 +205,68 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
         purged,
         created,
         applied,
+    })
+}
+
+/// What an import of these records would do, worked out and not done (S-131's dry run).
+#[derive(Debug, PartialEq)]
+pub struct Preview {
+    pub org: String,
+    /// Records in the file, all of which passed [`check`].
+    pub records: usize,
+    /// How many of them the org does not hold yet.
+    pub new: usize,
+    /// How many carry an id the org already holds, and would replace that call.
+    pub replacing: usize,
+    /// How many are older than the org keeps, and would be purged by the same import.
+    /// Only the file's own records, by age: what `max_calls` would also remove depends
+    /// on the rows as they stand after the write, and is not guessed at here.
+    pub past_retention: usize,
+    pub keep_days: i64,
+}
+
+impl fmt::Display for Preview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "org {}: would import {} ({} new, {} replacing a stored call); {} older than the \
+             {} days this org keeps would be purged at once\nnothing was written",
+            self.org, self.records, self.new, self.replacing, self.past_retention, self.keep_days
+        )
+    }
+}
+
+/// [`land`] without the writing: reads the org and which ids it holds, and nothing else.
+pub fn preview(db: &Db, org: &str, records: &[Record]) -> Result<Preview> {
+    let row = target(db, org, false)?.context("the org is gone")?;
+    let keep_days = row.keep_days.unwrap_or(MAX_KEEP_DAYS);
+    if keep_days > MAX_KEEP_DAYS {
+        bail!("org {org} has keep_days = {keep_days}, above the {MAX_KEEP_DAYS}-day retention cap");
+    }
+    let cutoff = Utc::now() - chrono::Duration::days(keep_days);
+    let mut held = db.conn().prepare("SELECT 1 FROM calls WHERE org_id = ?1 AND id = ?2")?;
+    let (mut replacing, mut past_retention) = (0, 0);
+    for rec in records {
+        if held.exists(rusqlite::params![row.id, rec.call.id])? {
+            replacing += 1;
+        }
+        let old = rec
+            .call
+            .created_at
+            .as_deref()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at.with_timezone(&Utc) < cutoff);
+        if old {
+            past_retention += 1;
+        }
+    }
+    Ok(Preview {
+        org: row.name,
+        records: records.len(),
+        new: records.len() - replacing,
+        replacing,
+        past_retention,
+        keep_days,
     })
 }
 

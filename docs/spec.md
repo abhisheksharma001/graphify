@@ -9187,11 +9187,87 @@ whose *type* changes in one and not the other is not caught by anything.
 - **No dry run** (S-131 has one for the browser), **no model-proposed map** (S-135).
 - **The whole file is read into memory**, twice over (text, then rows), as S-102's is.
 
-### S-131 — Import in the browser `[Rust]` + UI ☐
+### S-131 — Import in the browser `[Rust]` + UI ☑
 **Depends on:** S-102, S-103. **Change:** `POST /api/orgs/{id}/import` (our own server
 accepting a POST is not an outbound request), size-capped, same validation, a dry-run
 that returns what would land and what would be purged; Settings gets a drop zone.
 **Must not:** hold the whole DB lock while parsing.
+
+**Files (as built):** `engine/src/server.rs` (the route, `MAX_UPLOAD_BYTES`),
+`engine/src/import.rs` (`run_values` split into `target` / `check` / `land`, plus
+`preview`), `engine/tests/upload.rs` (new, 10 tests), `ui/src/Settings.tsx`
+(`ImportFile`), `ui/src/api.ts` (`importFile`), `ui/src/index.css`,
+`ui/src/Settings.test.tsx` (+6), `README.md`. No dependency, no migration.
+
+**As built.**
+- **The route** takes JSON: `{"format": "json" | "csv", "file": "<the file's text>",
+  "map": "<the map's text, csv only>", "dry_run": false}`. An unknown key is refused; so
+  is a `map` with `json`, and a `csv` without one. It is inside the gate, like every
+  route but the login — the existing harvest test covers it and one test here signs in.
+- **One code path.** `import::run_values` is now three public steps and the route runs
+  the same three: `target` (is this a `file` org), `check` (every record, the duplicate
+  ids, S-138's date rule — **no database**), `land` (store, retention, rules re-run). A
+  CSV goes through `csv::mapping` and `csv::records` first, as the command's does. The
+  answer's `report` is the `Display` of the same `Report` the command prints, and a
+  refusal is the import's own error chain (`record 2: has a key this format does not
+  know: "total_cost"`) with status 400. Two tests compare the route's text with what
+  `import::run` / `csv::run` say for the same file in another database.
+- **The lock.** Taken once to read the org and released; the file is parsed and checked
+  on a blocking thread with no lock held; taken again to write.
+- **Size.** `MAX_UPLOAD_BYTES` = 8 MiB of file text; the map 64 KiB; the request body is
+  cut off at 2 × 8 MiB + slack (JSON escaping can double a file), on this route only.
+  Either way the answer is 413: "an upload is at most 8 MiB; import a bigger file with
+  `graphify import`". The page refuses a bigger file before reading it.
+- **Never a file.** The upload is a string in the request and nothing else. A test
+  uploads a marker, then looks for it under the database's directory and the temp
+  directory, and greps `server.rs`, `import.rs` and `csv.rs` for any way of writing one.
+- **Dry run** (`dry_run: true`, the page's **Check**): the whole file is checked exactly
+  as an import would, then `import::preview` reads which ids the org holds and answers
+  `org NAME: would import N (A new, B replacing a stored call); P older than the D days
+  this org keeps would be purged at once` / `nothing was written`.
+- **Settings.** An org whose source takes no key gets, in its card: a file field, "Read
+  it as" (call records, or CSV with a map — guessed from the name, changeable), the map
+  field for a CSV, **Check** and **Import**, and the engine's report or refusal shown as
+  written (`role=status` / `role=alert`, the refusal headed "Nothing was imported.").
+- **A new `file` org from the Settings page** was already there (S-103's picker: "+ Add
+  an org" → Source → File import); it is now exercised end to end in a browser.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the file's own size is not checked | `an_upload_over_the_limit_is_refused_and_says_the_limit` |
+| 2 | the route keeps the framework's default body limit | same (a file just under 8 MiB is refused) |
+| 3 | a dry run falls through to the write | `a_dry_run_says_what_would_land_and_writes_nothing` |
+| 4 | an unknown key in the request is ignored | `only_a_file_org_takes_an_upload_and_only_a_request_that_says_what_it_is` |
+
+**Verified:** `cargo test -q` 593 passed over 36 suites; clippy clean; `pnpm build` clean,
+`pnpm test` 76 passed, oxlint clean. **In a browser** (Playwright, Chromium, against
+`graphify serve --no-open` on a scratch database): a `file` org made from Settings; a
+file with an unknown key and a file dated 2999 each refused whole with the record and the
+reason on screen and 0 calls stored; a 9 MB file refused in the page with no request
+sent; Check, then Import of a good file (`imported 3, 2 total, purged 1`); a CSV with no
+map, a bad CSV, a good CSV (`not in the map, not stored: "Agent email"` / `imported 2, 4
+total, purged 0`); a pulled org's card has no upload; the dashboard then shows the 4
+calls. No failed request and no page error; the console's only errors were the browser's
+own log lines for the three refusals' 400s. With `GRAPHIFY_PASSWORD` set, the route
+answered 401 without a session and 200 with one.
+
+**Choices made for the owner:**
+- **8 MiB**, and JSON text in a JSON body rather than a multipart form (no new
+  dependency; the file is text either way).
+- **No drag-and-drop zone**: a file field, which a file can also be dropped on in every
+  browser. The step's "drop zone" is met by the native control.
+- **The dry run's purge figure is the file's own records by age.** What `max_calls` would
+  also remove is not simulated, and the sentence does not claim it.
+- **The upload is offered to an org whose source takes no key**, not to an org named by
+  a provider's word: the UI names no provider beyond its label table.
+
+**Not done:**
+- **`--create` from the route.** The org is made first, on the same page.
+- **Progress for a large file**; the button says "Importing…" until the answer comes.
+- **The whole file is in memory**, as text and then as records, as S-102's is.
+- **A map cannot be built in the page** (S-135 proposes one with a model; not started).
 
 ### S-132 — A webhook receiver `[Rust]` ☐ (blocked on A-4)
 **Depends on:** S-102, A-4. **Change:** `POST /api/ingest/{org}` taking the record v1,
