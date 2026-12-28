@@ -20,6 +20,7 @@ pub mod jobs;
 pub mod latency;
 pub mod mcp;
 pub mod notices;
+pub mod origin;
 pub mod queries;
 pub mod regression;
 pub mod rules;

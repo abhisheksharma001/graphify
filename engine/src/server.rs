@@ -18,6 +18,7 @@ use crate::db::{Db, Org};
 use crate::import;
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
+use crate::origin::{self, Hosts};
 use crate::queries::{self, Filters};
 use crate::rules;
 use crate::secrets::{self, Secrets};
@@ -61,6 +62,10 @@ pub struct App {
     /// spawn, so a test can point one server at a fake without touching the environment
     /// every other test in the process is also reading.
     brain: String,
+    /// The hosts a request may be addressed to (S-181). Loopback until `serve` reads the
+    /// bind address and `GRAPHIFY_ALLOWED_HOSTS`: an `App` nobody configured answers to
+    /// nothing but this machine's own names for itself.
+    hosts: Arc<Hosts>,
 }
 
 /// Close out whatever the last process left live, and hand back what the operator has to
@@ -124,7 +129,15 @@ impl App {
             jobs: Arc::new(Jobs::new()),
             notices,
             brain: jobs::binary_from_env(),
+            hosts: Arc::new(Hosts::loopback()),
         }
+    }
+
+    /// Which hosts a request may be addressed to. `serve` sets this from the address it
+    /// binds and the environment; a test sets it to stand in for either.
+    pub fn answering_to(mut self, hosts: Hosts) -> Self {
+        self.hosts = Arc::new(hosts);
+        self
     }
 
     pub fn with_brain(mut self, binary: impl Into<String>) -> Self {
@@ -181,9 +194,18 @@ pub fn bind_addr() -> String {
 
 /// Serve until the process is stopped, printing the address actually bound.
 pub async fn serve(app: App, addr: &str, open: bool) -> Result<()> {
+    // Before the port is taken: a list of hosts that cannot be read is a reason not to
+    // start, and it should not cost a bind to find out.
+    let app = app.answering_to(Hosts::from_env(addr)?);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let url = format!("http://{}", listener.local_addr()?);
+    let bound = listener.local_addr()?;
+    let url = format!("http://{bound}");
     println!("graphify listening on {url}");
+    // Said, not refused (S-181): a container binds every interface by design, and which
+    // interface of the host that reaches is decided outside this process.
+    if let Some(warning) = origin::exposed(bound.ip(), app.auth.required()) {
+        eprintln!("{warning}");
+    }
     // After the bind, so the tab that opens finds something listening.
     if open {
         open_browser(&url);
@@ -266,7 +288,24 @@ pub fn router(app: App) -> Router {
         .merge(guarded)
         // Outside the gate: the login form has to render before there is a session.
         .fallback(ui::handler)
+        // Around everything, the login and the dashboard's own files included (S-181):
+        // whether a request is this dashboard's own is asked before anything else is.
+        .layer(middleware::from_fn_with_state(app.clone(), own_requests_only))
         .with_state(app)
+}
+
+/// S-181. Every request, before the session check and before any handler: addressed to a
+/// host this server answers to, and — if it can change anything — sent from the
+/// dashboard's own origin as JSON. The rules and their reasons are `origin`'s.
+async fn own_requests_only(
+    State(app): State<App>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let target = req.uri().authority().map(|a| a.as_str());
+    origin::check(&app.hosts, req.method(), target, req.headers())
+        .map_err(|refused| ApiError::new(refused.status, refused.message))?;
+    Ok(next.run(req).await)
 }
 
 async fn gate(State(app): State<App>, req: Request, next: Next) -> Result<Response, ApiError> {

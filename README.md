@@ -55,6 +55,26 @@ Creating a pattern from plain English also needs the Python brain
 `PATH` or named by `GRAPHIFY_BRAIN`) and a model key, and always shows a cost and
 waits for a go before it calls a model.
 
+The dashboard answers only requests that are addressed to it and, when they change
+anything, that come from it:
+
+- **Addressed to it.** The `Host` must be `localhost`, `127.0.0.1` (or anything else in
+  127.0.0.0/8), `[::1]`, or the address in `GRAPHIFY_BIND`. Anything else is answered
+  403, naming the host — that is what a web page that has re-pointed its own name at
+  your machine sends. To reach the dashboard under another name (a reverse proxy's, a
+  machine's on your network), list the names in `GRAPHIFY_ALLOWED_HOSTS`, separated by
+  commas: `GRAPHIFY_ALLOWED_HOSTS=calls.example.com,192.168.1.20`. No scheme, no port,
+  no wildcard; the list is empty unless you set it, and one that cannot be read stops
+  `serve` from starting. A proxy in front must pass on the `Host` it was asked for.
+- **From it.** A POST or PUT must be sent as `Content-Type: application/json`, and if a
+  browser sent it, from the dashboard's own pages (`Origin` and `Sec-Fetch-Site` are
+  checked when present). A form on another site therefore cannot approve a job or
+  change a setting. A script of your own needs `-H 'Content-Type: application/json'`
+  on every request that is not a GET, body or no body.
+
+Started on an address other machines can reach with no `GRAPHIFY_PASSWORD`,
+`graphify serve` says so on standard error, and serves.
+
 ## See it with no key
 
     graphify demo
@@ -269,4 +289,6 @@ The sync runs at 06:00 in the container's timezone, which is UTC unless you pass
 
 The port is published on `127.0.0.1` only. There is no TLS in the image, so the password
 crosses the connection in clear: reaching this from another machine means a reverse proxy
-with a certificate in front of it, not a wider `ports:` line.
+with a certificate in front of it, not a wider `ports:` line. The proxy's public name
+then has to be in `GRAPHIFY_ALLOWED_HOSTS` (above), which Compose passes through when
+your shell has it set; `http://localhost:3737` needs nothing.

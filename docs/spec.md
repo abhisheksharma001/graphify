@@ -11172,3 +11172,153 @@ binary pointed at the databases the unfixed one left exports them (`exported 1 c
   boundary around each screen is a separate change in files another step is working in.
 - **`docs/connectors.md` is unchanged**: its checklist already asks for the stricter
   fixed-width UTC form.
+
+### S-181 — The API answers only its own dashboard `[Rust]` ☑
+**Depends on:** nothing. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 2, High;
+**confirmed** twice: by the review's own `curl` lines, and by a real browser in which a page
+on another origin submitted a form). **Change:** every request must be addressed to a
+host this server answers to; every request that can change anything must also come from
+the dashboard's own origin and be sent as `application/json`. A session excuses none of
+it. Started where other machines can reach it with no password, `serve` says so.
+**Must not:** refuse to start on `0.0.0.0` (the image binds it by design; the owner's
+call); break the dashboard, the CLI, the MCP server, the dev proxy, or a container reached
+through `localhost`; read a forwarded-host header; send any CORS header.
+
+**Files (as built):** `engine/src/origin.rs` (new: `Hosts`, `check`, `exposed`, `shown`,
+`ALLOWED_HOSTS_VAR`), `engine/src/lib.rs` (the module), `engine/src/server.rs`
+(`App.hosts`, `App::answering_to`, `own_requests_only` laid over the whole router, and
+`serve` reading the list and printing the warning), `engine/tests/origin.rs` (new, 18
+tests), `engine/tests/server.rs` (two helpers now say `application/json`, as the
+dashboard does), `README.md`, `docker-compose.yml` (one pass-through line),
+`docs/backlog/bugs.md`. **No migration. No UI change:** `ui/src/api.ts` already sent
+`content-type: application/json` on every write.
+
+**What was wrong.** D-9 says "unset → localhost only", and the only thing making that so
+was the bind address. A loopback port is reachable by every page open in a browser on the
+same machine, and the API asked nothing about where a request came from. Two ways in:
+- **A form on another site.** `POST /api/jobs/{id}/go` takes no body, so nothing about a
+  cross-site form POST failed to parse. A job parked on its price was approved by a page
+  the operator merely had open — a model call without the operator's go, which is a
+  Must-never. `stop`, `apply`, `copy`, `check` and the key test were reachable the same
+  way.
+- **DNS rebinding.** A page whose author re-points its own name at 127.0.0.1 is, to the
+  browser, the dashboard's origin: the whole API, read and write, every stored call.
+
+**As built.** One function, `origin::check`, in one layer (`own_requests_only`) around
+the whole router — the API, the login, and the dashboard's own files — ahead of the
+session check and every handler:
+1. **Addressed to this server (every request).** Exactly one `Host` (and the request
+   line's own host when it carries one; the two must agree) that is `localhost`, an
+   address in 127.0.0.0/8, `[::1]`, the host of `GRAPHIFY_BIND`, or a name listed in the
+   new **`GRAPHIFY_ALLOWED_HOSTS`** (comma-separated; no scheme, port or wildcard; empty
+   by default). Compared whole and lower-cased, an IPv6 address in one spelling:
+   `localhost.attacker.example`, `127.0.0.1.attacker.example`, `[::ffff:127.0.0.1]`,
+   `localhost.` and `user@localhost` are not loopback. Otherwise **403**, naming the host
+   and the variable.
+2. **From this origin (every method but GET, HEAD, OPTIONS).** An `Origin`, when there is
+   one, must be `http(s)://` + exactly the request's own host and port; a
+   `Sec-Fetch-Site`, when there is one, must be `same-origin` or `none`. Otherwise
+   **403**. A client that is not a browser sends neither and is held to rules 1 and 3.
+3. **JSON (the same methods).** `Content-Type: application/json` (any case, parameters
+   allowed), body or no body. Otherwise **415**. A form cannot send it, and a script on
+   another origin cannot without a preflight this server never grants.
+- **A list that cannot be read stops `serve`** before it binds, naming the variable and
+  the entry: somebody who wrote `https://calls.example.com` meant to allow a host.
+- **The warning.** Bound to anything but loopback with no password, `serve` prints three
+  lines on standard error (`warning: graphify is listening on 0.0.0.0, which other
+  machines may be able to reach, and no password is set. …`) and serves.
+- **A refusal quotes at most 80 characters** of the header it refused (`origin::SHOWN`).
+
+**Breaks:** the 18 tests against the router with the layer taken out: **11 red, 7 green**
+(the seven are the allowed cases and the pure ones). Then each guard on its own:
+
+| # | break | went red |
+|---|---|---|
+| 1 | no layer at all | 11, among them `a_parked_job_is_not_approved_from_another_site`: `the form was answered: {"id":1,"status":"running"}`, 200 for 403 |
+| 2 | rule 1 off: any host is answered | 6: `a_request_for_another_host_reaches_nothing`, `a_host_that_only_resembles_loopback_is_refused`, `a_listed_host_is_answered_and_its_neighbours_are_not`, `a_session_does_not_excuse_a_request`, `the_bind_host_is_answered…`, `the_binary_warns_and_serves…` |
+| 3 | loopback matched by prefix | `a_host_that_only_resembles_loopback_is_refused` |
+| 4 | the request line's host is not looked at | `a_request_that_names_no_host_or_two_is_refused` |
+| 5 | a second `Host` header is ignored | the same |
+| 6 | the host is checked on writes only | 7, among them `a_request_for_another_host_reaches_nothing` |
+| 7 | `Origin` is not looked at | 4: `a_parked_job_…`, `a_write_from_another_origin_is_refused_and_changes_nothing`, `a_session_does_not_excuse_a_request`, `a_refusal_quotes_a_short_piece_of_what_it_refused` |
+| 8 | `Origin` compared by host, not host and port | `a_write_from_another_origin_is_refused_and_changes_nothing` |
+| 9 | `Sec-Fetch-Site` is not looked at | 3: `a_parked_job_…`, `a_write_from_another_origin_…`, `a_session_does_not_excuse_a_request` |
+| 10 | `same-site` is allowed | `a_write_from_another_origin_is_refused_and_changes_nothing` |
+| 11 | any content type | `a_parked_job_…`, `a_write_that_is_not_json_is_refused` |
+| 12 | a missing `Content-Type` is let through | the same two |
+| 13 | no warning at start | `an_open_port_with_no_password_is_said`, `the_binary_warns_and_serves_and_refuses_a_list_it_cannot_read` |
+| 14 | the whole refused value is said back | `a_refusal_quotes_a_short_piece_of_what_it_refused` |
+
+**Verified:** `cargo test -q` 710 passed, 0 failed, over 47 suites (692 before); clippy
+clean. Each thing that had to keep working has a test that sends it over a real socket:
+the dashboard's own page, read and writes (`the_dashboards_own_requests_are_answered`); a
+script with no browser headers (`a_client_that_is_not_a_browser_is_answered`); every
+loopback name on any port; **the container** — the binary started with
+`GRAPHIFY_BIND=0.0.0.0`, reached through `localhost`, warning on standard error
+(`the_binary_warns_and_serves…`); a listed name; the dev proxy
+(`the_dev_proxy_is_one_origin`). The CLI and the MCP server speak no HTTP and are
+untouched (`tests/mcp.rs` and the CLI suites pass unchanged). **By hand, before and
+after,** on scratch databases with a brain that is a shell script:
+- the review's `curl` lines: the form POST to `/api/jobs/1/go` under a foreign `Origin`
+  answered `200 {"id":1,"status":"running"}` and the brain logged `GO received`; now
+  `403`, the job is still `waiting`, the brain was never told. A foreign `Host` read the
+  call list and made an org; now `403` both, nothing made.
+- **a real browser** (Chromium under Playwright): a page served from another origin
+  submitted a form to the parked job's `go`. Before: answered 200, job `done`, `GO
+  received`. After: answered 403 (`origin: http://localhost:34457`, `sec-fetch-site:
+  cross-site`), job `waiting`. In the same run the dashboard itself was clicked through
+  all six tabs and made three writes with its own forms (add an org 201, save limits 200,
+  upload a file 200): no console error, no failed request, no refusal.
+
+**Learned:**
+- **The hole was the routes with no body.** Every route that takes JSON already turned a
+  form away, because the extractor wants the content type. The ones that take nothing —
+  `go`, `stop`, `apply`, the key test — had nothing to fail on, and `go` is the one that
+  spends money. Rule 3 is on the method, not the route, so a body-less route added later
+  is covered without anybody remembering to.
+- **`localhost` and `127.0.0.1` are different origins to a browser** and both are this
+  server. The test page was served from `localhost:<port>` against a dashboard on
+  `127.0.0.1:<port>` and Chromium marked it `cross-site`.
+- **`Sec-Fetch-Site: same-site` is not "close enough" on loopback**: every other program
+  on the machine with a web page is the same site as `localhost`. That is also the one
+  case the session cookie never covered — `SameSite=Strict` is about sites, a page on
+  another port is the same site and is sent the session — so a password did not close
+  this for a neighbour on the same machine. Rule 2 does, with or without one.
+- **Two existing helpers posted with no content type** (`tests/server.rs`); the dashboard
+  never did. They now send what the dashboard sends.
+
+**Choices made for the owner:**
+- **Rule 1 is on every path**, the dashboard's files and the login included, not only
+  `/api`: a rebound page that can load the dashboard's script is already too far in.
+- **`same-site` and any `Sec-Fetch-Site` value this does not know are refused**, not only
+  `cross-site` — stricter than asked, for the reason above.
+- **`application/json` is required on a write with no body too.** One rule with no
+  exceptions; a script of the owner's that calls `POST …/apply` with `curl` now needs
+  `-H 'Content-Type: application/json'` (README says so).
+- **A port is not part of the host rule** (`-p 8080:3737` is legitimate), but an `Origin`
+  must match the request's host *and* port.
+- **An address that is not loopback and not the bind host must be listed**, even when
+  bound to `0.0.0.0`: reaching the dashboard as `http://192.168.1.20:3737` needs
+  `GRAPHIFY_ALLOWED_HOSTS=192.168.1.20`. Closed by default.
+- **403 for rules 1 and 2, 415 for rule 3**, each with a sentence saying what to change.
+- **A malformed list is fatal at start**, not ignored and not partly applied.
+- **A read is held to rule 1 only.** No GET handler writes (all 14 were read for it), and
+  another site cannot read the answer because no response carries a CORS header — held
+  by `a_read_from_another_site_is_answered_and_is_never_made_readable_there`.
+
+**Open, for the owner:**
+- **The image binds `0.0.0.0` and starts with no password.** Compose requires a password
+  and publishes on 127.0.0.1, so that path is closed; `docker run -p 3737:3737` with no
+  `GRAPHIFY_PASSWORD` puts every stored call on the network. This step warns and serves,
+  as instructed. Whether `serve` should refuse a non-loopback bind without a password (or
+  the image should) is the owner's decision.
+- **Should any address literal be answered when bound to `0.0.0.0`?** A rebound request
+  always arrives under a *name*, so answering to every IP literal would not reopen
+  rebinding and would spare LAN users the variable. Left closed because the instruction
+  was loopback, the bind host, or the list.
+
+**Not done:**
+- **No CSRF token.** The three rules do not need one, and a token would be a second thing
+  for the dashboard to carry.
+- **No TLS, no forwarded-host support.** A proxy must pass the `Host` it was asked for.
+- **The session cookie is unchanged** (`SameSite=Strict; HttpOnly`; S-12, S-46).

@@ -180,3 +180,28 @@ Fixed by S-180: such a date is refused where every source's calls arrive (`sync:
 asks SQLite itself; an import refuses the whole file), the purge removes stored rows whose
 date SQLite cannot read and says how many, the two exports count them instead of failing,
 and the dashboard draws a date it cannot read as "—".
+
+2026-12-28 · `engine/src/server.rs` (`gate`, `router`) · With no `GRAPHIFY_PASSWORD` —
+the default, and what D-9 calls "localhost only" — the API checks nothing about where a
+request came from: not the `Host` it was addressed to, not its `Origin`, not its content
+type. "Only reachable from this machine" includes every web page open in a browser on
+this machine. Two ways in. (a) A page on any other site submits a form to
+`http://127.0.0.1:3737/api/jobs/7/go`; the browser sends it, and a labelling job parked
+on its price is approved — a model call without the operator's go, which is a Must-never.
+The page cannot read the answer and does not need to. The same form reaches every other
+POST and PUT that takes no body or an optional one. (b) DNS rebinding: a page on
+`attacker.example` re-points that name at 127.0.0.1, after which the browser treats the
+dashboard as the attacker's own origin and the whole API can be read and written from
+that page — every call, every transcript. · Reproduce, on a scratch database with a
+stand-in brain that prints `ESTIMATE 0.0100` and waits: start a labelling job, then
+`curl -X POST -H 'Origin: https://evil.example' -H 'Sec-Fetch-Site: cross-site' -H
+'Content-Type: application/x-www-form-urlencoded' --data '' …/api/jobs/1/go` answers
+`{"id":1,"status":"running"}` and the brain is told `GO`; `curl -H 'Host:
+attacker.example:PORT' …/api/calls?org=1` answers 200 with the calls. Seen with the
+binary built from 48bcf4b. With a password set, (a) is stopped for a page on another
+*site* by the session cookie being `SameSite=Strict` — but not for a page on another port
+of the same machine, which is the same site and is sent the cookie — and (b) by the
+cookie belonging to another host; the checks below apply there too. · Found by the security review of 2026-12-28 (finding 2,
+High). · Fixed by S-181: every request must be addressed to a host this server answers
+to (loopback, the bind host, or `GRAPHIFY_ALLOWED_HOSTS`); one that can change anything
+must come from the dashboard's own origin and be sent as `application/json`.
