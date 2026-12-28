@@ -11605,3 +11605,203 @@ database with a brain that is a shell script:
 
 **Not done.** No clean-up of wrong-org labels (see the last choice). No README change:
 the sync line says what happened where it happens.
+
+### S-184 — A file and a rule have a size, and a refusal has a length `[Rust]` ☑
+**Depends on:** S-131 (the upload route), S-130 (CSV), S-24 (the rule DSL). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28, three entries (review findings 4, 7 and 9, all Low;
+all three **confirmed**, by the review's own requests against the binary built from
+48bcf4b). **Change:** a rule's lists are limited in length and its patterns in total
+bytes, before anything is compiled; a CSV row is limited in columns and an upload in
+records, counted as they are read; one upload is read at a time; a value said back in a
+refusal is cut to a short, stated length. **Must not:** change what a file or a rule
+inside the limits does, or what the command line accepts beyond the column limit; call a
+model in any test.
+
+**Files (as built):** `engine/src/rules.rs` (`MAX_REGEXES`, `MAX_LISTED`,
+`MAX_PATTERN_BYTES`, `validate`), `engine/src/csv.rs` (`MAX_COLUMNS`, `LISTED`,
+`records_at_most`, `Rows`, `quoted`, every message that quotes a cell or a header),
+`engine/src/import.rs` (`MAX_RECORDS`, `parse_at_most`, `AtMost`, `too_many`, every
+message that quotes a value), `engine/src/server.rs` (`App.uploads`, `App::importing`,
+`import_file`, `MAX_ERROR`, `ApiError::new`), `engine/src/lib.rs` (`SHOWN` and `shown`,
+moved here from `origin.rs`; `clipped`, `shortened`), `engine/src/origin.rs` (re-exports
+the two it used to define), `engine/tests/bounds.rs` (new, 23 tests), `README.md`,
+`docs/backlog/bugs.md`. **No migration. No UI change. No brain change.**
+
+**What was wrong.** Three things had a limit in bytes, or none, and were built in full
+before anybody looked at them.
+- *A rule.* Each regular expression is limited in what it compiles to (1 MiB, since
+  S-24). How many a rule holds was not, nor any other list. A rule of 20,000 small
+  expressions was accepted and stored after 7.4 s of compiling; run over one call with a
+  2 MB transcript, it was still running ten minutes later, and it runs with the database
+  held — every other request waited the whole time.
+- *An upload.* S-131 limits a file to 8 MiB. A CSV was split into every field of every
+  row (`Vec<Vec<String>>`) before the header was looked at, and a JSON file into every
+  element, so the limit on bytes was no limit on what they became: 8 MiB of commas took
+  the server from 17 MB to 697 MB, and any number of uploads were read at once.
+- *A refusal.* It quoted what it refused, whole. Seven megabytes sent as a date came
+  back as a seven-megabyte error, and a CSV whose map named a missing column was
+  answered with every header the file had — 50 MB of them for the commas.
+
+**As built.** Each limit is a constant with its reason beside it, and each refusal
+names the limit.
+
+| what | limit | holds for | said as |
+|---|---|---|---|
+| regular expressions in a rule | 50 (`rules::MAX_REGEXES`) | every rule, wherever it is checked: the editor, `rule-check`, every apply | `pattern p: regex holds 51 expressions, and a rule holds at most 50` |
+| entries in any other list of a rule | 200 (`rules::MAX_LISTED`) | the same | `pattern p: any_phrases holds 201 entries, and a list in a rule holds at most 200` |
+| phrases and expressions together | 16 KiB, in bytes (`rules::MAX_PATTERN_BYTES`) | the same | `pattern p: the phrases and regular expressions add up to 16385 bytes, and a rule holds at most 16384` |
+| columns in a CSV row | 1,000 (`csv::MAX_COLUMNS`) | the command and the upload | `CSV row 1 has more than 1000 columns, the most a CSV here may have` |
+| records in a file | 100,000 (`import::MAX_RECORDS`) | the upload only | `the file holds more than 100000 call records, the most an upload may hold; import a bigger file with `graphify import`` |
+| uploads being read | one (`App.uploads`) | the upload | 429 `another file is being imported; one is read at a time, so send this one again when that has finished` |
+| a value said back | 80 characters (`SHOWN`, as S-181 chose for a header) | every refusal in `import.rs` and `csv.rs`, command and upload | `created_at is "9999…9"… (7000000 characters), which is not an RFC 3339 instant` |
+| headers named in one sentence | 50 (`csv::LISTED`) | the missing-column refusal and the "not in the map" line of a report | `… "c49" and 10 more` |
+| any API error | 2,000 characters (`server::MAX_ERROR`) | every `ApiError`, not only the import's | its first 1,500, ` … (N characters in all) … `, its last 500 |
+
+- **The rule is counted and weighed before any of it is compiled.** Twenty thousand
+  expressions are refused in the time it takes to count them (0.01 s; they took 7.4 s to
+  compile). A rule already stored over a limit is refused the same way when it is run,
+  naming the pattern, exactly as a stored rule that no longer compiles is.
+- **A CSV is read one row at a time.** `Rows` hands out a row; `records_at_most` turns
+  it into its record and lets it go before asking for the next. What is held is the
+  records and one row, and a row stops at its thousand-and-first field. The format rules
+  are S-130's, unchanged, moved line for line into the new reader.
+- **A JSON array is read one element at a time** (`AtMost`, a serde visitor), and given
+  up at the first element past the limit, which is stepped over and not built. JSON
+  Lines were already read a line at a time; the count is made before each line is parsed.
+- **One upload at a time, and the turn belongs to the reading.** The route takes the one
+  permit of a semaphore before it reads the file and gives it back when the request
+  ends; a second upload gets 429 at once and is not queued. The permit travels into the
+  blocking task and back out with its result, so a caller who hangs up mid-read does not
+  free the turn while the server is still reading their file.
+- **What is said back is cut, and says how long it was.** `shown` (quoted and escaped)
+  and `clipped` (for a value already written as JSON, or a number as its digits) cut at
+  80 characters — characters, never bytes — and append `… (N characters)`. A value of 80
+  or fewer is said exactly as it always was.
+- **Every API error has a longest length.** The framework's own sentence for a body it
+  cannot read quotes the offending value too, and nothing here writes that sentence. So
+  `ApiError::new` keeps the beginning and the end of anything over 2,000 characters: the
+  beginning names the key, the end says what was expected.
+
+**Breaks.** Each guard was broken on purpose and the tests run: 63 breaks, every one red.
+Three were *not* caught when first tried (rows 8, 12 and 14), and the tests were
+sharpened until they were (see Learned).
+
+| # | break | went red |
+|---|---|---|
+| 1 | regex count not checked / off by one (50 refused) | `a_rule_holds_at_most_fifty_regular_expressions` (+3 with no check at all) |
+| 2 | `any_phrases`, or `tool_not_called`, left out of the counted lists; off by one | `every_other_list_in_a_rule_has_a_longest_length` |
+| 3 | regexes not weighed; phrases not weighed; off by one; weighed in characters | `the_phrases_and_expressions_of_a_rule_have_a_total_size` |
+| 4 | the expressions compiled before they are counted | `an_oversized_rule_is_refused_before_any_of_it_is_compiled` |
+| 5 | columns not limited; off by one (1,000 refused) | `a_csv_row_holds_at_most_a_thousand_columns`, `a_line_of_nothing_but_commas_…`, `no_answer_to_an_upload_…` |
+| 6 | CSV rows, JSON lines, or array elements not counted; each off by one | `a_file_is_counted_while_it_is_read_and_not_after`, `an_upload_holds_at_most_a_hundred_thousand_records` |
+| 7 | the array's limit reported as a fault in the JSON | the same two |
+| 8 | the element past the limit built instead of stepped over | `a_file_is_counted_while_it_is_read_and_not_after` (once it held an element that cannot be built) |
+| 9 | the limit applied to the command too (`parse`, `records`) | `the_command_reads_a_file_of_any_length` |
+| 10 | the route calling the unlimited reader (JSON; CSV) | `an_upload_holds_at_most_a_hundred_thousand_records` |
+| 11 | no turn taken | `one_upload_is_read_at_a_time`, `a_caller_who_hangs_up_does_not_give_the_turn_away` |
+| 12 | the turn given back before the reading | the same two (once the first waited to see the turn taken) |
+| 13 | the request holds the turn and the reading does not | `a_caller_who_hangs_up_does_not_give_the_turn_away` |
+| 14 | the turn given back after the reading, before the writing | `the_turn_is_held_until_the_file_is_written` (written for it) |
+| 15 | the turn never given back | `the_turn_comes_back_whatever_became_of_the_upload` (+3) |
+| 16 | each of 10 messages in `import.rs` saying its value whole | `a_record_is_refused_with_eighty_characters_of_the_value_and_how_long_it_was` |
+| 17 | each of 7 cell messages in `csv.rs` saying the cell whole | `a_cell_is_refused_with_eighty_characters_of_it` |
+| 18 | each of 9 header and map messages saying the name whole | `a_header_is_said_back_cut_and_a_list_of_them_stops_at_fifty` |
+| 19 | every header listed; a listed header said whole | the same, and `the_columns_a_map_left_out_are_reported_fifty_at_a_time` |
+| 20 | the cut at 81 characters; at 79; made by bytes | `a_short_value_is_said_back_whole` (+5) |
+| 21 | API errors not limited; the end dropped; the beginning dropped | `an_api_error_keeps_its_beginning_and_its_end`, `no_answer_to_an_upload_is_as_long_as_the_upload` |
+
+**Verified.** Red first: on the code as it stood, `cargo test --test bounds` was 18
+failed, 3 passed — the three being the ones that say nothing inside the limits changed.
+Green: 23 passed. Engine suite 758 passed, 0 failed, 50 suites; clippy clean. Three of
+the 23 (`one_upload_is_read_at_a_time` as it now is,
+`a_caller_who_hangs_up_does_not_give_the_turn_away`,
+`the_turn_is_held_until_the_file_is_written`) were written after the fix and were seen
+red by breaking the guard, not against the old tree. Against real binaries, on scratch
+databases, with the review's own files (the binary built from 48bcf4b, then this tree;
+both debug builds):
+
+| | before | after |
+|---|---|---|
+| CSV, 8 MiB of commas | 400 after 3.3 s; **697 MB** resident (from 17); a **50,331,732**-byte answer | 400 in 0.04 s; 42 MB; 78 bytes |
+| CSV, 4,000,000 one-character rows | 400; 666 MB | 400; 44 MB |
+| JSON array of 4,000,000 zeros | 400; 150 MB | 400 `…more than 100000 call records…`; 33 MB |
+| four of those at once | all four read; 547 MB (502 on an earlier run) | one read, three answered 429; 72 MB |
+| `created_at` of 7,000,000 characters | a 7,000,074-byte answer | 178 bytes |
+| a number sent as a 7 MB object | 7,000,070 bytes | 165 bytes |
+| `"dry_run"` sent as a 7 MB string | 422; 7,000,149 bytes | 422; 2,051 bytes |
+| `rule-check`, 20,000 regexes over one 2 MB call | no answer in 60 s | refused in 0.01 s |
+| `PUT /api/patterns/1` with them | 200 after 7.4 s, stored | 400 in 0.02 s, nothing stored |
+| that rule already in the database, re-applied | no answer in 30 s (first run: 10 minutes, then stopped by hand); `GET /api/orgs` beside it, none either | 400 in 0.01 s naming the pattern and the limit; `GET /api/orgs` in 0.001 s |
+| one record whose `structured` holds 4,000,000 numbers | 200; 158 MB | 200; 159 MB — **not changed**, see Open |
+| 50 regexes (the limit) over one 2 MB call | apply 1.6 s; `GET /api/orgs` beside it waits 1.4 s | the same — **not changed**, see Open |
+
+**Learned.**
+- A limit on the bytes that come in is not a limit on what is built from them. Two bytes
+  of JSON (`0,`) become a 32-byte value; one comma becomes a 24-byte string and a place
+  in a vector. Anything that splits before it checks multiplies its input.
+- "Quote what you refused" needs a length. So does every sentence somebody else's code
+  writes into an answer: the 7 MB `dry_run` came back in the framework's words, not ours.
+- Six uploads sent together and "at least one 429" proves that a turn exists, not when
+  it is held: giving the turn back *before* the reading passed that test. It now waits
+  until it sees the turn taken (`App::importing`), then sends, and two more tests hold
+  the two ends — a caller who hangs up, and the writing after the reading.
+- "Stepped over, not built" is invisible until the thing cannot be built: the test is an
+  element (`1e999999`) that a number cannot hold.
+
+**Choices made for the owner.**
+- **The numbers.** 50 expressions, 200 entries, 16 KiB: the wizard is told to write the
+  smallest rule and writes a handful of each. 1,000 columns: a call record has 35 keys.
+  100,000 records: the same number S-182 chose for the most calls one question may ask
+  for. 80 characters: S-181's. 50 headers, 2,000 characters: enough to read, short
+  enough to be a sentence. Each is one constant.
+- **The record limit is the upload's and not the command's.** `graphify import` reads a
+  file from the disk of the person who ran it, and `graphify export` of a busy org is
+  such a file; it stays unlimited. The column limit is both's: a row is split before
+  anything is known about it wherever it came from, and no sheet of calls is that wide.
+- **A second upload is refused, not queued.** A queue of 8 MiB files is the memory the
+  limit is there to bound. The Settings card shows the sentence it is sent.
+- **A rule stored before the limits and over them stops being run.** Re-apply answers
+  400 naming the pattern and the limit; a sync or an import of that org stores its calls
+  and then fails at the rules step with the same sentence — what already happens for a
+  stored rule that no longer compiles. The cure is to shorten the rule in the editor. The
+  owner's database was not opened to look for one.
+- **One refusal changed its words for a short value:** a turn whose role is not one of
+  the three used to be told `turns[0].role is Some("robot")` or `… is None`; it is now
+  `turns[0].role is "robot"; it must be user, agent or system`, and for a missing role
+  `turns[0].role must be user, agent or system`.
+- **A CSV's first fault is now the first in the file.** Rows are read one at a time, so
+  a bad cell in record 3 is reported before an unclosed quote in row 500, where the
+  whole file used to be split (and the quote found) first. Either way nothing is stored.
+- **Every API error is limited, not only the import's** — one place, `ApiError::new`.
+- **`App::importing()` is public and only the tests call it.**
+
+**Open, for the owner.**
+- **Rule matching still runs with the database held.** Inside the limits the hold is
+  what it always was: proportional to the org's transcripts times the expressions — 1.6 s
+  for 50 expressions over one 2 MB call in a debug build, during which every request to
+  this server waits. Taking it outside the lock is not the small, safe change it would
+  need to be to ride along here. It is three steps — read the pattern and the org's calls
+  under the lock; match with the lock released, off the request threads; take the lock
+  again and store — and the third has to prove nothing moved in between: the rule text
+  and mode are the ones that were matched, and no call of the org was written or purged
+  meanwhile (a count and the latest `synced_at` would say), or else start again. The
+  import, the copy and the agreement routes run rules under the same lock and want the
+  same treatment, and `server.rs` is being edited on another branch today. A step of its
+  own.
+- **One record can still be large.** The limits count records and columns, not what is
+  inside one: a single record whose `structured` holds four million numbers is 8 MiB on
+  the wire, 159 MB while it is read (now one at a time), and an 8 MB `structured` in the
+  database until retention takes the call. A size for one record, or for `structured`,
+  is a product decision (the review's finding 11 asks the same of `structured`).
+- **Bodies arrive before the turn is taken.** N uploads sent together are each held as
+  their ≤ 16 MiB body until the route turns N−1 of them away. Bounding that is a limit
+  on concurrent requests for the whole server, which is not this route's to set.
+- **The DSL section of this spec and the `dsl` text the model is given do not state the
+  three rule limits.** Only this entry is mine to edit. A model that exceeds one is told
+  so in the engine's words, which `rule-check` passes on verbatim.
+- **Other routes answer a wrong-typed JSON body in the framework's own words,** which
+  quote the value: at most the 2 MiB a body may be there. Only the import route's
+  rejection goes through `ApiError`.
+
+**Not done.** No per-record or per-field size (above). No UI change. The reproduction
+script and its two outputs are scratch files and are not in the repository.

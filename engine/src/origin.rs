@@ -32,6 +32,7 @@
 //! Nothing here reads a forwarded-host header. A proxy in front has to pass the `Host` it
 //! was asked for, and that name has to be in the list.
 
+pub use crate::{shown, SHOWN};
 use anyhow::{bail, Result};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -39,10 +40,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// Host names this server answers to besides loopback and the host it was bound to:
 /// comma-separated, no scheme, no port, no wildcard. Empty by default.
 pub const ALLOWED_HOSTS_VAR: &str = "GRAPHIFY_ALLOWED_HOSTS";
-
-/// The longest piece of a refused header that is said back. A refusal quotes what it
-/// refused so the person can see it; it does not repeat a megabyte of it.
-pub const SHOWN: usize = 80;
 
 /// The hosts this server answers to. Loopback always; the rest by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -311,18 +308,6 @@ fn as_json(headers: &HeaderMap) -> Result<(), Refusal> {
 /// turned into something that cannot be mistaken for one.
 fn said(value: &HeaderValue) -> String {
     value.to_str().map_or_else(|_| "\u{fffd}".to_string(), str::to_string)
-}
-
-/// A piece of a request quoted back in a refusal: at most [`SHOWN`] characters, with
-/// anything that is not printable escaped. What was sent is the sender's; how much of it
-/// this server repeats is not.
-pub fn shown(text: &str) -> String {
-    let cut: String = text.chars().take(SHOWN).collect();
-    if cut.len() < text.len() {
-        format!("{cut:?}… ({} characters)", text.chars().count())
-    } else {
-        format!("{cut:?}")
-    }
 }
 
 /// What to say at start-up when anyone who can reach the port can use it: bound to

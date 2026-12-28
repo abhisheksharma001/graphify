@@ -66,6 +66,9 @@ pub struct App {
     /// bind address and `GRAPHIFY_ALLOWED_HOSTS`: an `App` nobody configured answers to
     /// nothing but this machine's own names for itself.
     hosts: Arc<Hosts>,
+    /// The turn to have a file read (S-184): one upload is read, checked and written at a
+    /// time, and the route answers 429 to one that arrives meanwhile.
+    uploads: Arc<tokio::sync::Semaphore>,
 }
 
 /// Close out whatever the last process left live, and hand back what the operator has to
@@ -130,6 +133,7 @@ impl App {
             notices,
             brain: jobs::binary_from_env(),
             hosts: Arc::new(Hosts::loopback()),
+            uploads: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
@@ -138,6 +142,12 @@ impl App {
     pub fn answering_to(mut self, hosts: Hosts) -> Self {
         self.hosts = Arc::new(hosts);
         self
+    }
+
+    /// Whether the import route is reading or writing a file right now (S-184). Nothing
+    /// in the product asks; the tests do, to know when a second file will be turned away.
+    pub fn importing(&self) -> bool {
+        self.uploads.available_permits() == 0
     }
 
     pub fn with_brain(mut self, binary: impl Into<String>) -> Self {
@@ -421,6 +431,13 @@ async fn create_org(
 /// `graphify import`, which reads it from where it already is.
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
+/// The longest message an API error carries, in characters (S-184). The refusals that
+/// quote a value shorten it themselves ([`crate::shown`]); this is for the ones nobody
+/// listed — a parser that repeats what it could not read — so that no answer is as long
+/// as the request that caused it. A longer message keeps its beginning and its end,
+/// which is where a parser says what it was reading and what it wanted instead.
+pub const MAX_ERROR: usize = 2_000;
+
 /// The largest map a CSV upload may carry. A map is a few lines of JSON.
 const MAX_MAP_BYTES: usize = 64 * 1024;
 
@@ -521,17 +538,39 @@ async fn import_file(
         org.name
     };
 
+    // One file at a time (S-184). Reading a file is what an upload costs — its records
+    // are in memory from here until they are written or refused — so a second one is
+    // turned away rather than read beside the first, and is not queued: a queue of files
+    // is the memory this is here to bound. The limits in bytes above are on one file;
+    // this is what makes them limits on the server.
+    let Ok(turn) = app.uploads.clone().try_acquire_owned() else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "another file is being imported; one is read at a time, so send this one again \
+             when that has finished",
+        ));
+    };
+
     // No lock from here until the file has been read and every record checked.
     let file = upload.file;
-    let checked = tokio::task::spawn_blocking(move || -> Result<_> {
-        let (values, unmapped) = match csv_map {
-            None => (import::parse(&file)?, Vec::new()),
-            Some(map) => csv::records(&file, &csv::mapping(&map)?)?,
-        };
-        Ok((import::check(&values)?, unmapped))
+    let read = tokio::task::spawn_blocking(move || {
+        let checked = (|| -> Result<_> {
+            let (values, unmapped) = match csv_map {
+                None => (import::parse_at_most(&file, import::MAX_RECORDS)?, Vec::new()),
+                Some(map) => {
+                    csv::records_at_most(&file, &csv::mapping(&map)?, import::MAX_RECORDS)?
+                }
+            };
+            Ok((import::check(&values)?, unmapped))
+        })();
+        // The turn goes in and comes back out with the answer. A caller that hangs up
+        // while this runs drops the request and not this: the turn is held until the
+        // reading has really stopped, and then until the request that has it ends.
+        (turn, checked)
     })
     .await
     .map_err(|e| anyhow::anyhow!("the import stopped before it finished: {e}"))?;
+    let (_turn, checked) = read;
     let (records, unmapped) = checked.map_err(refused)?;
 
     if upload.dry_run {
@@ -1578,11 +1617,14 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// At most [`MAX_ERROR`] characters of the message are kept, whoever wrote it (S-184).
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiError {
-            status,
-            message: message.into(),
+        let mut message: String = message.into();
+        // Nearly every message is far inside the limit, and is kept as it came.
+        if message.len() > MAX_ERROR {
+            message = crate::shortened(&message, MAX_ERROR);
         }
+        ApiError { status, message }
     }
 }
 

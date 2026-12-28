@@ -18,6 +18,7 @@ use crate::rules;
 use crate::source::{self, Record, Speaker, ENDED_GROUPS};
 use crate::sources::{self, file};
 use crate::sync::{self, MAX_KEEP_DAYS};
+use crate::{clipped, shown};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
 use serde_json::{Map, Value};
@@ -167,7 +168,7 @@ pub fn check(values: &[Value]) -> Result<Vec<Record>> {
             );
         }
         if !seen.insert(rec.call.id.clone()) {
-            bail!("record {n}: id {:?} appears twice in this file", rec.call.id);
+            bail!("record {n}: id {} appears twice in this file", shown(&rec.call.id));
         }
         records.push(rec);
     }
@@ -301,16 +302,52 @@ pub fn preview(db: &Db, org: &str, records: &[Record]) -> Result<Preview> {
     })
 }
 
+/// The most call records one import may hold (S-184): a JSON array's elements, a JSON
+/// Lines file's lines, a CSV's rows. The same number as the most calls a reader will take
+/// at once (`queries::MAX_LAST`). A file is read into memory record by record and every
+/// record is checked before one is written, so without a limit a few megabytes of the
+/// smallest possible records became hundreds of megabytes of them. A bigger file is
+/// split.
+pub const MAX_RECORDS: usize = 100_000;
+
+/// What a file with more than `most` records is told. One sentence for the three shapes
+/// a file comes in, said by whichever reader was counting.
+pub fn too_many(most: usize) -> anyhow::Error {
+    anyhow!(
+        "the file holds more than {most} call records, the most an upload may hold; import \
+         a bigger file with `graphify import`"
+    )
+}
+
 /// The file as a list of JSON values: a JSON array, or one object per line.
 pub fn parse(text: &str) -> Result<Vec<Value>> {
+    parse_at_most(text, usize::MAX)
+}
+
+/// [`parse`], for a file that may hold at most `most` records (S-184). The count is made
+/// as the records are read: the reading stops at the first one past the limit, and what
+/// follows it is never looked at.
+pub fn parse_at_most(text: &str, most: usize) -> Result<Vec<Value>> {
     let trimmed = text.trim_start();
     let values: Vec<Value> = if trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).context("the file starts with `[` but is not a JSON array")?
+        let reader = AtMost { most, over: std::cell::Cell::new(false) };
+        let mut json = serde_json::Deserializer::from_str(trimmed);
+        // `end` is what `serde_json::from_str` does after the value: nothing but white
+        // space may follow the array.
+        let read = serde::de::DeserializeSeed::deserialize(&reader, &mut json)
+            .and_then(|values| json.end().map(|()| values));
+        if reader.over.get() {
+            return Err(too_many(most));
+        }
+        read.context("the file starts with `[` but is not a JSON array")?
     } else {
         let mut out = Vec::new();
         for (n, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
+            }
+            if out.len() == most {
+                return Err(too_many(most));
             }
             out.push(
                 serde_json::from_str(line)
@@ -325,6 +362,49 @@ pub fn parse(text: &str) -> Result<Vec<Value>> {
     Ok(values)
 }
 
+/// A JSON array read one element at a time, and given up at the first element past
+/// `most`. That element is stepped over and not built, so the largest thing this holds is
+/// `most` records and never the file.
+struct AtMost {
+    most: usize,
+    /// Set when the array turned out to be longer: the reader's own error is a sentence
+    /// about JSON, and this is not a fault in the JSON.
+    over: std::cell::Cell<bool>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for &AtMost {
+    type Value = Vec<Value>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, from: D) -> Result<Vec<Value>, D::Error> {
+        from.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for &AtMost {
+    type Value = Vec<Value>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON array of call records")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut array: A) -> Result<Vec<Value>, A::Error> {
+        let mut out = Vec::new();
+        loop {
+            if out.len() == self.most {
+                if array.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    self.over.set(true);
+                    return Err(serde::de::Error::custom("more records than the limit"));
+                }
+                return Ok(out);
+            }
+            match array.next_element::<Value>()? {
+                Some(value) => out.push(value),
+                None => return Ok(out),
+            }
+        }
+    }
+}
+
 /// One record, checked and normalised. Pure: no database, no clock.
 pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     let Some(map) = value.as_object() else {
@@ -332,14 +412,14 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     };
     for key in map.keys() {
         if !KEYS.contains(&key.as_str()) {
-            bail!("has a key this format does not know: {key:?}");
+            bail!("has a key this format does not know: {}", shown(key));
         }
     }
     let r = Reader(map);
 
     if let Some(schema) = r.text("schema")? {
         if schema != "graphify.call/v1" {
-            bail!("schema is {schema:?}; this build reads graphify.call/v1");
+            bail!("schema is {}; this build reads graphify.call/v1", shown(&schema));
         }
     }
     let id = r.text("id")?.filter(|s| !s.trim().is_empty()).context("has no id")?;
@@ -352,7 +432,9 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     let ended_reason = r.text("ended_reason")?;
     let ended_group = match r.text("ended_group")? {
         Some(g) if ENDED_GROUPS.contains(&g.as_str()) => Some(g),
-        Some(g) => bail!("ended_group is {g:?}; it must be one of {}", ENDED_GROUPS.join(", ")),
+        Some(g) => {
+            bail!("ended_group is {}; it must be one of {}", shown(&g), ENDED_GROUPS.join(", "))
+        }
         // A reason nobody mapped is `other`, as it is for a pulled call. No reason at all
         // is no group at all.
         None => ended_reason.as_ref().map(|_| "other".to_string()),
@@ -385,8 +467,9 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     let cost_currency = match r.text("cost_currency")? {
         Some(unit) if crate::source::is_unit(&unit) => Some(unit),
         Some(unit) => bail!(
-            "cost_currency is {unit:?}; it must be an ISO 4217 code in capitals, like USD \
-             or EUR, or the word credits"
+            "cost_currency is {}; it must be an ISO 4217 code in capitals, like USD \
+             or EUR, or the word credits",
+            shown(&unit)
         ),
         None => None,
     };
@@ -541,12 +624,13 @@ impl Reader<'_> {
             return Ok(None);
         };
         let at = DateTime::parse_from_rfc3339(&text)
-            .map_err(|_| anyhow!("{key} is {text:?}, which is not an RFC 3339 instant"))?
+            .map_err(|_| anyhow!("{key} is {}, which is not an RFC 3339 instant", shown(&text)))?
             .with_timezone(&Utc);
         if !(0..=9999).contains(&at.year()) {
             bail!(
-                "{key} is {text:?}, which is year {} in UTC; a stored instant has a year \
+                "{key} is {}, which is year {} in UTC; a stored instant has a year \
                  from 0000 to 9999",
+                shown(&text),
                 at.year()
             );
         }
@@ -554,8 +638,9 @@ impl Reader<'_> {
         // nanoseconds on top.
         if key == "created_at" && at.nanosecond() >= 1_000_000_000 {
             bail!(
-                "created_at is {text:?}, a leap second (:60), which the database cannot \
-                 read as a date; a call it cannot date would never age out"
+                "created_at is {}, a leap second (:60), which the database cannot \
+                 read as a date; a call it cannot date would never age out",
+                shown(&text)
             );
         }
         Ok(Some(at.to_rfc3339_opts(SecondsFormat::Millis, true)))
@@ -603,14 +688,17 @@ impl Reader<'_> {
             let map = turn.as_object().ok_or_else(|| wrong(&at, "an object", turn))?;
             for key in map.keys() {
                 if key != "role" && key != "text" {
-                    bail!("{at} has a key this format does not know: {key:?}");
+                    bail!("{at} has a key this format does not know: {}", shown(key));
                 }
             }
             let speaker = match map.get("role").and_then(Value::as_str) {
                 Some("user") => Speaker::User,
                 Some("agent") => Speaker::Agent,
                 Some("system") => Speaker::System,
-                other => bail!("{at}.role is {other:?}; it must be user, agent or system"),
+                Some(other) => {
+                    bail!("{at}.role is {}; it must be user, agent or system", shown(other))
+                }
+                None => bail!("{at}.role must be user, agent or system"),
             };
             let Some(text) = map.get("text").and_then(Value::as_str) else {
                 bail!("{at}.text must be a string");
@@ -633,7 +721,7 @@ impl Reader<'_> {
                 ["name", "seconds_from_start", "failed", "arguments", "result"];
             for key in map.keys() {
                 if !TOOL_KEYS.contains(&key.as_str()) {
-                    bail!("{at} has a key this format does not know: {key:?}");
+                    bail!("{at} has a key this format does not know: {}", shown(key));
                 }
             }
             let r = Reader(map);
@@ -669,8 +757,10 @@ fn written_speaker(head: &str) -> Option<Speaker> {
     }
 }
 
+/// The value is said back as the JSON it was, and no more of it than any other value a
+/// refusal quotes (S-184).
 fn wrong(key: &str, wanted: &str, got: &Value) -> anyhow::Error {
-    anyhow!("{key} must be {wanted}, and is {got}")
+    anyhow!("{key} must be {wanted}, and is {}", clipped(&got.to_string()))
 }
 
 fn excerpt(s: &str) -> String {

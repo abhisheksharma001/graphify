@@ -139,11 +139,14 @@ record and the column named. Details in `docs/spec.md` under S-130.
 
 Either kind of file can also be sent from the browser: on the Settings page, add
 an org with the source "File import", and its card takes a file of call records,
-or a CSV and its map — up to 8 MiB. It is the same import: the same checks, one
+or a CSV and its map — up to 8 MiB and 100,000 call records, one file at a time
+(a second file sent while the first is being read is told to come back). It is
+the same import: the same checks, one
 bad record and nothing is written, the same retention, and the same report on
 screen that the command prints. "Check" reads the whole file and writes nothing.
 The file is read by the engine on your machine and stored nowhere but its
-database.
+database. A bigger file goes through `graphify import`, which has no such limits;
+a CSV has at most 1,000 columns either way.
 
 And the same file comes back out, for a backup, another machine, or another tool:
 

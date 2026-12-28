@@ -276,3 +276,49 @@ review of 2026-12-28 (finding 6, Low). · Fixed by S-183 as far as it goes witho
 migration: the three joins and the "is it current" read name the org, and a sync no longer
 writes over a row another org holds — it leaves it and says so. Two orgs that really do
 hold the same id (one account connected twice) need the key changed, which is open there.
+
+2026-12-28 · `engine/src/server.rs` (`import_file`), `engine/src/csv.rs` (`rows`,
+`records`), `engine/src/import.rs` (`parse`) · An upload is limited in bytes (8 MiB) and
+in nothing else, and any number are read at once. A CSV is split into every field of
+every row before anything is known about it, and a JSON file into every element. So
+8 MiB of commas became 8.4 million empty fields and took the server from 17 MB to 697 MB
+resident; four million one-character rows, 665 MB; a JSON array of four million zeros,
+150 MB; four of those at once, over 500 MB. None of them is a call record, and every one is
+refused — after it has been built. · Reproduce against a scratch server with a `file`
+org 1: `POST /api/orgs/1/import` with `{"format":"csv","map":"{\"id\":\"id\",\"at\":
+\"created_at\"}","file":"<8388607 commas>\n"}` and watch `VmHWM` in `/proc/<pid>/status`.
+Seen with the binary built from 48bcf4b. · Found by the security review of 2026-12-28
+(finding 4, Low). · Fixed by S-184: a CSV row holds at most 1,000 columns and is read one
+row at a time, an upload holds at most 100,000 records (counted as they are read, not
+after), and one upload is read at a time — a second is answered 429.
+
+2026-12-28 · `engine/src/import.rs` (`wrong`, `Reader::instant`, the unknown-key and
+duplicate-id messages), `engine/src/csv.rs` (every message that quotes a cell or a
+header), `engine/src/server.rs` (`import_file`'s answer to a body it cannot read) · A
+refusal quotes the value it refused, whole. A `created_at` of seven million characters is
+answered with a 7,000,074-byte error; a number sent as a seven-megabyte object, 7,000,070
+bytes; `"dry_run"` sent as a seven-megabyte string, 7,000,149 bytes, in the framework's
+own words. A CSV whose map names a column the file lacks is answered with every header
+the file has: for the 8 MiB of commas above, a 50,331,732-byte answer to an 8 MiB
+request. · Reproduce: `POST /api/orgs/1/import` with `{"format":"json","file":
+"[{\"id\":\"a\",\"created_at\":\"<7,000,000 nines>\"}]"}` and `curl -w '%{size_download}'`.
+· Found by the security review of 2026-12-28 (finding 9, Low). · Fixed by S-184: a value
+said back is cut to 80 characters and then how long it was, a list of headers to its
+first 50, and any API error to 2,000 characters.
+
+2026-12-28 · `engine/src/rules.rs` (`validate`), `engine/src/server.rs`
+(`update_pattern`, `apply_pattern`) · A rule's lists have no length. Each regular
+expression is limited in what it compiles to (1 MiB) and nothing limits how many there
+are, so a rule of 20,000 small ones is accepted: `PUT /api/patterns/1` answered 200 after
+7.7 s and stored it. Applying it over one call with a 2 MB transcript was still running
+ten minutes later at a full core, with the database held the whole time: a
+`GET /api/orgs` asked one second in had waited 600 s when both were stopped by hand. The
+rule runs under the one lock every request takes, so one such rule — and a model writes
+these — is the whole dashboard, for as long as it runs, and again at every sync and
+import of that org. · Reproduce: store `{"regex": ["zq0x+y", …, "zq19999x+y"]}` on a
+pattern of an org holding one call with a long transcript, then `POST
+/api/patterns/1/apply` and, beside it, any other request. · Found by the security review
+of 2026-12-28 (finding 7, Low). · Fixed by S-184 as far as a limit goes: a rule holds at
+most 50 regular expressions, 200 entries in any other list, and 16 KiB of phrases and
+expressions in all, checked before anything is compiled. Matching still runs with the
+database held; taking it outside the lock is written up there as open.
