@@ -322,3 +322,17 @@ of 2026-12-28 (finding 7, Low). · Fixed by S-184 as far as a limit goes: a rule
 most 50 regular expressions, 200 entries in any other list, and 16 KiB of phrases and
 expressions in all, checked before anything is compiled. Matching still runs with the
 database held; taking it outside the lock is written up there as open.
+
+2026-12-28 · `.github/workflows/release.yml` (`publish-image`, `publish-release`),
+`engine/tests/release.rs` (`faults`) · The workflow's own header says the "Run workflow"
+button is always a dry run, tag or no tag. The two jobs that publish are gated on
+`startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true'`, and a run
+started by hand with a tag chosen as its ref has exactly that `github.ref`. So with the
+owner's switch on, "Run workflow" on a `v*` tag pushes the image (its version and
+`latest`) and creates the draft release, from whatever that tag points at, with nothing
+having been pushed. The test that holds the gate asks for the same two halves, and so
+agreed with the workflow. · Reproduce: not run — it would publish. Read the two `if:`
+lines beside what GitHub documents `github.ref` to be for a `workflow_dispatch` run (the
+branch or tag the run was started from). · Found by the security review of 2026-12-28
+(finding 8, Low). · Fixed by S-185: both gates also require
+`github.event_name == 'push'`, and the test requires it of every job that can publish.

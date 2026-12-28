@@ -2,18 +2,21 @@ name: release
 
 # Builds what a release is made of: the engine binary per platform, each with the
 # dashboard compiled in, and the container image. Whether any of it is *published* is a
-# separate question with two answers that both have to be yes:
+# separate question with three answers that all have to be yes:
 #
-#   1. the run was started by a `v*` tag, and
-#   2. the repository variable RELEASE_PUBLISH is exactly `true`.
+#   1. the run was started by a push, not by hand,
+#   2. what was pushed is a `v*` tag, and
+#   3. the repository variable RELEASE_PUBLISH is exactly `true`.
 #
 # Until an owner sets that variable (Settings → Secrets and variables → Actions →
 # Variables), pushing a tag is a dry run: everything is built and attached to the workflow
 # run as artifacts, nothing is pushed to a registry and no GitHub release is created. The
-# "Run workflow" button is always a dry run, tag or no tag.
+# "Run workflow" button is always a dry run, tag or no tag: a run started by hand *on a
+# tag* has that tag as its `github.ref`, which is why the first condition is asked
+# separately and not left to the second.
 #
 # `engine/tests/release.rs` reads this file and fails if a job that can publish is not
-# behind both conditions.
+# behind all three conditions.
 
 on:
   push:
@@ -123,7 +126,7 @@ jobs:
   publish-image:
     name: publish the container image
     needs: [check, binaries, image]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true' }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -152,7 +155,7 @@ jobs:
   publish-release:
     name: publish the GitHub release
     needs: [check, binaries, image]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true' }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

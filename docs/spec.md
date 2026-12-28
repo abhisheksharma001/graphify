@@ -11805,3 +11805,97 @@ both debug builds):
 
 **Not done.** No per-record or per-field size (above). No UI change. The reproduction
 script and its two outputs are scratch files and are not in the repository.
+
+### S-185 — A release run started by hand never publishes ☑
+**Depends on:** S-162 (the release workflow and the test that holds its gate). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28 (review finding 8, Low; **confirmed** by reading —
+running it would publish). **Change:** the two jobs that publish also require that the
+run was started by a push, and the test requires it of every job that can publish.
+**Must not:** repin the actions to commit ids, or change how an archive is checksummed or
+signed — both are the owner's release decisions, and are listed below as open.
+
+**Files (as built):** `.github/workflows/release.yml` (the two `if:` lines and the
+header), `engine/tests/release.rs` (`BY_A_PUSH`, `terms`, `faults`, two tests),
+`docs/backlog/bugs.md`. Nothing else: no script, no other workflow.
+
+**What was wrong.** The workflow starts two ways: a pushed `v*` tag, or "Run workflow".
+Its header promised that the button is always a dry run, tag or no tag. The two jobs
+that publish asked two things — is the ref a `v*` tag, and is `RELEASE_PUBLISH` exactly
+`true` — and a run started by hand *with a tag chosen as its ref* has that tag as its
+`github.ref`. With the switch on, the button on a tag would have pushed the image (its
+version and `latest`) and created the draft release. The test that holds the gate asked
+for the same two things, so it agreed.
+
+**As built.**
+- Both `if:` lines are now
+  `github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true'`.
+  The only push that starts this workflow is a `v*` tag, so the first part says what the
+  header always said.
+- The header says three conditions and why the first is asked separately.
+- The test's rule asks for all three of every job that can publish, and each has to be
+  a **whole term** of the condition — what stands between two `&&`. Looking for the words
+  was satisfied by `!(github.event_name == 'push')`, which has every word and means the
+  opposite; so was `!= 'workflow_dispatch'` in spirit, which says what the run must not be
+  and lets any trigger added later through. A fourth condition, or another order, passes.
+- It also asserts that the workflow can still be started by hand: that is what the
+  condition is for, and what a dry run of a release is.
+
+**Breaks.** Eleven, every one red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the image job's gate as it was (tag and switch) | `the_release_workflow_cannot_publish_without_a_pushed_tag_and_the_owners_switch` |
+| 2 | the release job's gate as it was | the same |
+| 3 | `github.event_name != 'workflow_dispatch'` in place of `== 'push'` | the same |
+| 4 | a push **or** a tag | the same |
+| 5 | the job's gate moved to its last step | the same |
+| 6 | `!(github.event_name == 'push')` | the same |
+| 7 | the whole condition inside `!( … )` | the same |
+| 8 | `github.event_name != ''` | the same |
+| 9 | the rule looking for the words and not the term | `the_rule_catches_what_it_is_for` |
+| 10 | the rule not asking for a push | `the_rule_catches_what_it_is_for` |
+| 11 | the rule asking only that `github.event_name` is mentioned | the first |
+
+**Verified.** Red first: with the rule extended and the workflow as it was,
+`cargo test --test release` failed 1 of 8 with *job publish-image can publish (push:
+true) and is not gated on a push, so a run started by hand on a tag would publish* and
+the same for `publish-release`. Green after the two lines: 8 passed. The whole-term
+matching was added after that and was seen red by breaks 6, 7 and 9. The workflow still
+parses as YAML with the two jobs' conditions as written above. **Not verified, and
+cannot be from here: an actual run.** S-162 says the workflow has never run in CI; that
+is still so. What a hand-started run on a tag does is known from GitHub's description of
+`github.event_name` and `github.ref`, and from this file, not from having pressed the
+button.
+
+**Learned.** A condition named for what it is meant to exclude ("on a tag") can be met
+by the thing it was meant to exclude (a hand-started run *on a tag*). The gate has to
+name the event. And a test that looks for words in a condition holds the words, not the
+condition.
+
+**Choices made for the owner.**
+- **The condition is the review's, `github.event_name == 'push'`, on both jobs** — said
+  as what the run must be, not as what it must not be.
+- **The test is stricter than it was about how a part is written**: it must be a term on
+  its own between `&&`s. A gate rewritten some other equally correct way (wrapped in
+  brackets, say) will fail the test until the test is taught that form. Failing closed.
+
+**Open, for the owner** (the review's other release items — each confirmed by reading,
+none changed; these are release decisions):
+- **Actions are on names that can be moved.** `actions/checkout@v5`,
+  `actions/setup-node@v5`, `actions/upload-artifact@v4`, `actions/download-artifact@v4`,
+  `pnpm/action-setup@v4.2.0`, `Swatinem/rust-cache@v2`, `docker/setup-buildx-action@v3`,
+  `docker/login-action@v3`, `docker/build-push-action@v6`, and
+  `dtolnay/rust-toolchain@stable`, which is a branch. They run in the jobs that build what
+  is published and in the job that holds `packages: write`. Pinning each to a commit id
+  (and choosing who keeps them current) closes that.
+- **A checksum is not a signature.** `scripts/package.sh` writes each `.sha256` in the
+  same job as its archive: it shows a download arrived whole, not who made it. No
+  signature, no provenance attestation (S-162's R-6 says the same).
+- **Release builds restore caches** — the pnpm store, `Swatinem/rust-cache`, and the
+  image layers (`cache-from: type=gha`), the last one in the publishing job too.
+- **`latest` moves on every tag**, and `scripts/release-check.sh` accepts a pre-release
+  tag (`v1.2.3-rc.1`), so a release candidate would become `latest`.
+- **The workflow has still never run.**
+
+**Not done.** S-162's own entry above still says "two more jobs and two conditions"; it
+is not this step's entry to edit. It is three.
