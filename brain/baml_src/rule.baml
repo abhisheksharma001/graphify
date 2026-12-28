@@ -22,7 +22,7 @@ class Rule {
   regex string[] @description("Regular expressions over the same lines, compiled case-insensitively.")
   speaker string? @description("user, bot, or any. Null is any. Whose lines the phrases and regexes may look at.")
   ended_reasons string[] @description("The calls' own raw codes for how a call ended, verbatim, any one of which counts.")
-  ended_groups string[] @description("Ended groups, any one of which counts.")
+  ended_groups string[] @description("Ended groups, any one of which counts. Preferred to ended_reasons: the groups mean the same on every source of calls.")
   tool_called string[] @description("Tool names, any one of which having run counts.")
   tool_not_called string[] @description("Tool names, none of which may have run.")
   tool_failed bool? @description("True: some tool call failed. False: none did. Null: do not ask.")
@@ -87,6 +87,10 @@ function SynthesizeRule(criterion: string, plan: Plan, labels: LabelForRule[], d
       because they are available.
     - `any_phrases` before `regex`. A regex is for a shape a list of phrases cannot state,
       and every one of them is a thing the next person has to read.
+    - `ended_groups` before `ended_reasons`. This rule may be run on calls from a different
+      source, where the groups mean the same and the raw reasons do not exist. Name a raw
+      reason only when its group is too wide to separate these calls, and say so in
+      `reason`.
     - A list you do not want is `[]`, and a condition you do not want to ask about is null.
       An empty rule matches every call.
 
@@ -130,6 +134,9 @@ function RefineRule(criterion: string, plan: Plan, rule: Rule, disagreements: Di
     catch calls you have not seen, and this rule will run unattended on every call from now
     on. A rule that agrees on fewer of these and is right about the ones it is sure of beats
     one that agrees on all of them by naming each of them.
+
+    Keep `ended_groups` in preference to `ended_reasons`: the groups mean the same on
+    calls from any source, and a raw reason matches nothing on calls from another one.
 
     Some of these will be the labeller's mistakes, not yours. A disagreement whose evidence
     does not support the label it was given is one to leave alone.

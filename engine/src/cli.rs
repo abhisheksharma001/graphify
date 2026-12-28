@@ -101,6 +101,14 @@ pub enum Command {
         /// transferred, duration_s, tool_calls: [{name, failed}]}`. Only `id` is required.
         #[arg(long)]
         calls: PathBuf,
+        /// The provider whose calls the rule was written from. With `--applied-to`,
+        /// warns on stderr when the rule uses that provider's own codes and the calls
+        /// are another's (S-151). The ids on stdout are the same either way.
+        #[arg(long, requires = "applied_to")]
+        written_on: Option<String>,
+        /// The provider the calls in `--calls` came from.
+        #[arg(long, requires = "written_on")]
+        applied_to: Option<String>,
     },
     /// Print the crontab line and the launchd job that run the morning sync.
     Schedule {
@@ -227,8 +235,24 @@ impl Cli {
                 }
                 Ok(())
             }
-            Command::RuleCheck { rule, calls } => {
+            Command::RuleCheck { rule, calls, written_on, applied_to } => {
                 let checked = rules::validate(&read(&rule)?, &rule.display().to_string())?;
+                if let (Some(from), Some(to)) = (&written_on, &applied_to) {
+                    // A misspelt provider would compare unequal to everything and warn
+                    // about a difference that is only a typo.
+                    for word in [from, to] {
+                        if sources::kind(word).is_none() {
+                            bail!(
+                                "{word:?} is not a provider this build knows; it knows {}",
+                                sources::PROVIDERS.join(", ")
+                            );
+                        }
+                    }
+                    // stderr: stdout is the ids and nothing else, and the brain reads it.
+                    if let Some(warning) = rules::portability(&checked, from, to) {
+                        eprintln!("warning: {}: {warning}", rule.display());
+                    }
+                }
                 let calls: Vec<rules::Subject> = serde_json::from_str(&read(&calls)?)
                     .with_context(|| format!("{} is not a JSON array of calls", calls.display()))?;
                 for call in calls.iter().filter(|c| rules::matches(&checked, c)) {

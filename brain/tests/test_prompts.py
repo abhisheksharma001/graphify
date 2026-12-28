@@ -112,3 +112,25 @@ def test_the_brain_has_no_vocabulary_exception_left():
 )
 def test_the_reader_finds_a_name_and_not_a_word_that_contains_one(text: str, hit: list[str]):
     assert named(text) == hit
+
+
+# --- S-151: the rule-writer is told which words travel ---------------------------------
+
+
+@pytest.mark.parametrize("function", ["SynthesizeRule", "RefineRule"])
+def test_the_rule_writer_is_told_to_prefer_groups_to_raw_reasons(function: str):
+    """A rule is written once and re-counted on calls from any source. A raw reason is one
+    source's code; a group is the same eleven everywhere. The model that writes the rule
+    is the only one that can choose between them, so it has to be told — in the
+    instruction, and in the description of the DSL every function is shown."""
+    body = " ".join(rendered(function).split())
+    assert "ended_groups` in preference to `ended_reasons" in body or (
+        "`ended_groups` before `ended_reasons`" in body
+    )
+    assert "means nothing on calls from another" in body
+
+
+def test_the_dsl_says_what_a_raw_reason_is_to_every_function_that_reads_it():
+    assert "They mean the same on every call, wherever it came from." in " ".join(planning.DSL.split())
+    for function in ["PlanPattern", "ClarifyPattern", "SynthesizeRule", "RefineRule"]:
+        assert "matches nothing there" in " ".join(rendered(function).split()), function

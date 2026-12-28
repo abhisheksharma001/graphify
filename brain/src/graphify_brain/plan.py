@@ -62,7 +62,9 @@ A rule is one JSON object. Every key is optional, and a key that is absent asks 
   max_duration_s   number             the call lasted at most this long
 
 The ended groups are: customer, assistant, llm-error, tts-error, stt-error,
-transfer-error, transport, timeout, start-error, other, unknown.
+transfer-error, transport, timeout, start-error, other, unknown. They mean the same on
+every call, wherever it came from. A raw reason is the code one source of calls uses, and
+means nothing on calls from another: a rule that names one matches nothing there.
 
 A call matches when (any phrase OR any regex hits a line spoken by `speaker` — both lists
 empty counts as a hit) AND every other condition that is set holds. A value nobody

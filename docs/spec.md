@@ -9469,10 +9469,51 @@ currency (no rate source, no outbound request).
 ### S-150 — The wizard asks for a source, not for Vapi ☐
 **Depends on:** S-103. Config step reads the org's provider; "read the agent's prompt" is
 offered only when the source has a catalog, else a paste box.
-### S-151 — A rule knows which words are portable `[Rust]` ☐
+### S-151 — A rule knows which words are portable `[Rust]` ☑
 **Depends on:** S-101. `ended_reasons` are a provider's codes; `rule-check` warns when a
 rule using them is applied to another provider's org, and `SynthesizeRule` is told to
 prefer `ended_groups`.
+
+**Files (as built):** `engine/src/rules.rs` (`Checked::provider_codes`,
+`Checked::tool_names`, `portability`), `engine/src/cli.rs` (`rule-check --written-on
+--applied-to`), `engine/tests/portable.rs` (new, 7 tests), `engine/tests/cli.rs` (the
+written-down flag surface), `brain/baml_src/rule.baml`, `brain/src/graphify_brain/plan.py`
+(`DSL`), `brain/src/graphify_brain/synth.py` (two ceilings), `brain/tests/test_prompts.py`
+(+3).
+
+**The rule as built.** A checked rule can say which of its words are a provider's:
+`provider_codes()` is `ended_reasons`, blanks out. Everything else in the DSL is ours on
+every source. `rules::portability(rule, written_on, applied_to)` is `None` when the two
+providers are the same or the rule holds no codes, and otherwise one sentence naming the
+codes, whose they are, and `ended_groups` as the way out. `rules.rs` is handed the two
+provider words and holds none (a test reads the file). `tool_names()` is beside it for
+S-152: tool names are an *org's* words, not a provider's, and get their own check there.
+
+**`rule-check`.** `--written-on P --applied-to Q`, both or neither (clap `requires`), each
+a provider this build knows or an error naming the ones it does. The warning goes to
+**stderr**; stdout is still the matching ids and nothing else, because the brain reads it.
+Exit 0: two sources may share a code and a file may use any codes its author likes, so
+this is a warning and never a refusal. `rule-check` still opens no database — which is why
+the providers are flags and not looked up from an org.
+
+**What a model is now told** (not evaluated against one — no key here, and a model call
+needs a shown cost and a go). `plan.DSL`, which all four pattern functions are shown,
+gained two sentences after the list of groups: the groups mean the same on every call
+wherever it came from; a raw reason is one source's code and a rule naming one matches
+nothing on another's calls. `SynthesizeRule` gained a bullet — `ended_groups` before
+`ended_reasons`, a raw reason only when its group is too wide, and say so in `reason` —
+and `RefineRule` a two-line paragraph to the same effect, since it returns a whole rule.
+
+**Learned:** the prompt guard did its job in the direction that matters. The added bullet
+took `SynthesizeRule`'s fixed prompt to 3,739 characters against a measured ceiling of
+3,600, and `test_both_prompts_are_no_bigger_than_the_estimate_allows` went red: the quote
+shown before a synthesis would have been an under-count. `SYNTHESIZE_PROMPT_CHARS` is now
+4,000 and `REFINE_PROMPT_CHARS` 3,600 (measured 3,739 and 3,299), so the shown cost rises
+by about 130 input tokens per call and stays a ceiling.
+
+**Break:** the provider comparison removed from `portability` →
+`the_warning_is_for_a_providers_codes_on_another_providers_calls_and_nothing_else` and
+`rule_check_is_quiet_when_there_is_nothing_to_say`.
 ### S-152 — Copy a pattern to another org ☐
 **Depends on:** S-151. Re-validated against that org's own sample (labels cost money:
 cost shown, go required); agreement recorded per org.
