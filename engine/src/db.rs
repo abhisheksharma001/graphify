@@ -127,6 +127,28 @@ pub struct CheckedLabel<'a> {
     pub evidence: Option<&'a str>,
 }
 
+/// What one purge removed (`purge_calls`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Purged {
+    /// Every `calls` row that went, whatever the reason.
+    pub calls: usize,
+    /// How many of them went because their `created_at` is not a date SQLite can read
+    /// (S-180), rather than because of how old or how many they were.
+    pub unreadable: usize,
+}
+
+/// As a report line says it: the count, and — only when there were any — how many of
+/// them were the kind nothing else explains. A purge that found none reads as it always did.
+impl std::fmt::Display for Purged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.calls)?;
+        if self.unreadable > 0 {
+            write!(f, " ({} of them had a date the database cannot read)", self.unreadable)?;
+        }
+        Ok(())
+    }
+}
+
 /// The tables keyed to a call, which a purge takes with it. Named here rather than written
 /// into one statement so there is a list to check: `engine/tests/db.rs` reads every
 /// `call_id` column out of the schema and fails, naming the table, if one is missing from
@@ -736,6 +758,18 @@ impl Db {
         Ok(())
     }
 
+    /// Whether SQLite reads `text` as a date — asked of SQLite, not worked out beside it.
+    /// Retention is `julianday(created_at) < julianday('now', …)`, and for a date SQLite
+    /// cannot read that comparison is NULL, which is never true: a call stored with one
+    /// would be kept for ever. So this is the question to ask of a `created_at` before it
+    /// is stored (S-180), and the answer is the engine's own, whatever version it is.
+    pub fn reads_as_date(&self, text: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT julianday(?1) IS NOT NULL")?
+            .query_row(params![text], |r| r.get(0))?)
+    }
+
     /// Enforce retention: drop calls older than `keep_days`, then drop everything past the
     /// newest `max_calls`. Returns how many `calls` rows went — the child rows that follow
     /// them are not a second number the caller has to explain.
@@ -743,6 +777,12 @@ impl Db {
     /// A call with no `created_at` has an unknown age, so the age sweep leaves it alone
     /// rather than guess it is old. The `max_calls` sweep sorts it last, since unknown
     /// recency is not recency.
+    ///
+    /// A call whose `created_at` is there and is not a date SQLite can read is a different
+    /// thing (S-180), and it goes, whatever date it claims: the age sweep below can never
+    /// reach it, so leaving it is keeping it for ever, which D-5 does not allow anybody.
+    /// Nothing stores such a date any more (`sync::store`); this is for the rows a build
+    /// from before that left behind, and they are counted apart so the report can say so.
     ///
     /// A purge takes the call and everything keyed to it. Three tables hold a `call_id`
     /// and only `tool_calls` used to be swept, so a purged call left its `pattern_labels`
@@ -758,9 +798,16 @@ impl Db {
         org_id: i64,
         keep_days: i64,
         max_calls: Option<i64>,
-    ) -> Result<usize> {
+    ) -> Result<Purged> {
         let tx = self.conn.transaction()?;
-        let mut gone = tx.execute(
+        let unreadable = tx.execute(
+            "DELETE FROM calls
+              WHERE org_id = ?1 AND created_at IS NOT NULL
+                AND julianday(created_at) IS NULL",
+            params![org_id],
+        )?;
+        let mut gone = unreadable;
+        gone += tx.execute(
             "DELETE FROM calls
               WHERE org_id = ?1 AND created_at IS NOT NULL
                 AND julianday(created_at) < julianday('now', ?2)",
@@ -791,7 +838,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
-        Ok(gone)
+        Ok(Purged { calls: gone, unreadable })
     }
 
     /// The other half of an org's retention. `purge_calls` takes the call and every row

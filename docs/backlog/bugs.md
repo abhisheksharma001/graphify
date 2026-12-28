@@ -158,3 +158,25 @@ suspected flaky · Seen failing 2 of 200 isolated runs while S-144 was built, on
 comparison of `tool_calls` in rowid order; 6 further isolated runs on the merged tree and
 every full-suite run since were green. · Not reproduced on the base branch, so whether the
 test or the export's ordering is at fault is not known. · Not fixed. No step yet.
+
+2026-12-28 · `engine/src/import.rs` (`Reader::instant`), `engine/src/sync.rs` (`store`),
+`engine/src/db.rs` (`purge_calls`) · A `created_at` that SQLite cannot read is stored and
+then never purged. Two ways in, both through the shared instant parser: a leap second
+(`2020-01-01T00:00:60Z`), which chrono reads and writes back as `…:60.000Z`, and an instant
+whose year leaves 0000–9999 once it is written in UTC (`9999-12-31T23:59:59-23:59` is
+stored as `+10000-01-01T23:58:59.000Z`, which chrono itself cannot read back). For both,
+`julianday(created_at)` is NULL, so retention's `julianday(created_at) < julianday('now',
+…)` is never true: the row outlives D-5's fourteen days for as long as the file exists.
+The same NULL breaks `graphify export` and `graphify export --pattern` for the whole org
+(`Invalid column type Null at index: 35`), and in the browser `Intl.DateTimeFormat.format`
+throws on the date, which blanks the calls table, the drawer and the overview. · Reproduce:
+`graphify import --org leak --create --file f.jsonl` with one record dated
+`2020-01-01T00:00:00Z` and two dated `2020-01-01T00:00:60Z` and
+`2019-06-30T23:59:60+00:00`: `imported 3, 2 total, purged 1`, and no later import or sync
+removes the two; `graphify export --org leak` then fails. The upload route
+(`POST /api/orgs/{id}/import`) takes the same file. Seen on a scratch database with the
+binary built from 48bcf4b. · Found by the security review of 2026-12-28 (finding 1, High). ·
+Fixed by S-180: such a date is refused where every source's calls arrive (`sync::store`
+asks SQLite itself; an import refuses the whole file), the purge removes stored rows whose
+date SQLite cannot read and says how many, the two exports count them instead of failing,
+and the dashboard draws a date it cannot read as "—".

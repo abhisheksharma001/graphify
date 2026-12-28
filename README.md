@@ -89,7 +89,11 @@ one bad record and nothing is written. The import makes no network request and
 calls no model, re-runs your rules for free, and applies the same 14-day
 retention a sync does — it tells you how many calls that removed. A call dated
 more than five minutes in the future is refused, and the file with it: retention
-could never reach it. The full key
+could never reach it. So is a `created_at` that cannot be read back as a date — a
+leap second (`23:59:60`), or a year outside 0000–9999 once it is written in UTC.
+A call stored with such a date by an earlier build is removed by the next sync or
+import, which says how many: `purged 3 (2 of them had a date the database cannot
+read)`. The full key
 list is in `docs/spec.md` under S-102.
 
 `cost` is in US dollars unless the record says otherwise with `cost_currency` — an

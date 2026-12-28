@@ -510,6 +510,7 @@ async fn import_file(
 
     let report = import::land(&mut app.db(), &name, records, false)?;
     let (imported, total, purged) = (report.imported, report.total, report.purged);
+    let purged_unreadable = report.purged_unreadable;
     // The text is the command's own: a CSV's adds the columns its map left out.
     let text = csv::Report { import: report, unmapped }.to_string();
     Ok(Json(json!({
@@ -518,6 +519,8 @@ async fn import_file(
         "imported": imported,
         "total": total,
         "purged": purged,
+        // How many of `purged` had a date the database cannot read (S-180).
+        "purged_unreadable": purged_unreadable,
     }))
     .into_response())
 }

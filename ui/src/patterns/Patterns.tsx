@@ -18,7 +18,7 @@ import type { Assistant, Call, Org, Pattern, Source, Stats } from '../api'
 import CallTable from '../CallTable'
 import PatternChart from '../charts/pattern'
 import { SETTLE_MS } from '../filters'
-import { count, DASH, full, named } from '../format'
+import { count, DASH, named, when } from '../format'
 import { patternPdf } from '../pdf'
 import type { Pair } from '../pdf'
 import PdfButton from '../pdf/Button'
@@ -200,7 +200,7 @@ export default function Patterns({
                 <div>
                   <dt>Learned on</dt>
                   <dd>
-                    {showing.created_at ? full.format(new Date(showing.created_at)) : DASH}
+                    {when(showing.created_at)}
                   </dd>
                 </div>
               </dl>

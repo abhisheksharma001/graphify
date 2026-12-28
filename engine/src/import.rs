@@ -12,14 +12,14 @@
 //! - **All or nothing.** Every record is checked before any is written.
 //! - **Absent is NULL.** No key is given a default. Not 0, not false, not "".
 
-use crate::db::{Call, Db, Org, ToolCall};
+use crate::db::{Call, Db, Org, Purged, ToolCall};
 use crate::jobs;
 use crate::rules;
 use crate::source::{self, Record, Speaker, ENDED_GROUPS};
 use crate::sources::{self, file};
 use crate::sync::{self, MAX_KEEP_DAYS};
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fmt;
@@ -73,6 +73,9 @@ pub struct Report {
     pub imported: usize,
     pub total: i64,
     pub purged: usize,
+    /// How many of `purged` went because their stored `created_at` is not a date the
+    /// database can read (S-180): rows a build from before that rule left behind.
+    pub purged_unreadable: usize,
     pub created: bool,
     /// Every pattern whose rule was re-run over the org afterwards. Free in every mode:
     /// this is the rule half only, and an import never starts a model.
@@ -87,7 +90,10 @@ impl fmt::Display for Report {
         write!(
             f,
             "org {}: imported {}, {} total, purged {}",
-            self.org, self.imported, self.total, self.purged
+            self.org,
+            self.imported,
+            self.total,
+            Purged { calls: self.purged, unreadable: self.purged_unreadable }
         )?;
         for row in &self.applied {
             write!(f, "\n{}: {} of {} calls", row.name, row.matched, row.of)?;
@@ -172,6 +178,22 @@ pub fn check(values: &[Value]) -> Result<Vec<Record>> {
 /// retention, and the rules re-run. The org is looked up again here rather than handed
 /// in, so what [`target`] said is still true at the moment of writing.
 pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> Result<Report> {
+    // Asked of the database itself, before anything is written and before the org `create`
+    // allows is made (S-180). `record` refuses every date known to be unreadable; this puts
+    // the same question to the reader retention actually uses, so that a file stays all or
+    // nothing even if the two ever disagree — `store` below would skip such a record after
+    // writing the ones before it.
+    for (n, rec) in records.iter().enumerate() {
+        if let Some(at) = rec.call.created_at.as_deref() {
+            if !sync::readable(db, at)? {
+                bail!(
+                    "record {}: created_at would be stored as {at}, which the database cannot \
+                     read as a date; a call it cannot date would never age out",
+                    n + 1
+                );
+            }
+        }
+    }
     let (row, created) = match target(db, org, create)? {
         Some(row) => (row, false),
         None => {
@@ -189,11 +211,18 @@ pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> R
     }
 
     let imported = records.len();
-    // `store` applies the same rule again, to every source. Nothing here can trip it: the
-    // clock only moved forward since the check above.
-    let refused = sync::store(db, records)?;
-    if refused > 0 {
-        bail!("{refused} of the {imported} records were dated in the future and not stored");
+    // `store` applies the same two rules again, to every source. Nothing here can trip
+    // them: the clock only moved forward since `check`, and every date was put to the
+    // database above.
+    let left = sync::store(db, records)?;
+    if left.any() {
+        bail!(
+            "{} of the {imported} records were not stored: {} dated in the future, {} with \
+             a created_at that cannot be read as a date",
+            left.ahead + left.unreadable,
+            left.ahead,
+            left.unreadable
+        );
     }
     let purged = db.purge_calls(row.id, keep_days, row.max_calls)?;
     db.purge_jobs(row.id, keep_days, jobs::RUNNING, jobs::WAITING)?;
@@ -203,7 +232,8 @@ pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> R
         org: row.name,
         imported,
         total: db.count_calls(row.id)?,
-        purged,
+        purged: purged.calls,
+        purged_unreadable: purged.unreadable,
         created,
         applied,
     })
@@ -491,15 +521,44 @@ impl Reader<'_> {
 
     /// An RFC 3339 instant, rewritten as UTC to the millisecond. Every stored instant has
     /// that one width, which is what lets retention and `since` compare them as text.
+    ///
+    /// Two instants RFC 3339 can spell are refused (S-180), because what would be written
+    /// for them cannot be read again:
+    /// - **One whose year leaves 0000–9999 once it is written in UTC.**
+    ///   `9999-12-31T23:59:59-23:59` is year 10000 in UTC and is written `+10000-…`, which
+    ///   this build's own parser refuses and SQLite reads as no date at all. On any key:
+    ///   an export checks every line it writes with this parser, so one such `started_at`
+    ///   stopped the whole org's export.
+    /// - **For `created_at`, a leap second.** `…T23:59:60Z` is a second SQLite's dates do
+    ///   not have. Retention is `julianday(created_at)`, so a call created on one could
+    ///   never age out. `started_at` and `ended_at` are not what retention reads, and a
+    ///   sixtieth second there is kept as it was sent.
+    ///
+    /// `sync::store` asks SQLite itself about every `created_at`, whatever the source;
+    /// this is where a file is told which record and why.
     fn instant(&self, key: &str) -> Result<Option<String>> {
         let Some(text) = self.text(key)? else {
             return Ok(None);
         };
         let at = DateTime::parse_from_rfc3339(&text)
-            .map_err(|_| anyhow!("{key} is {text:?}, which is not an RFC 3339 instant"))?;
-        Ok(Some(
-            at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true),
-        ))
+            .map_err(|_| anyhow!("{key} is {text:?}, which is not an RFC 3339 instant"))?
+            .with_timezone(&Utc);
+        if !(0..=9999).contains(&at.year()) {
+            bail!(
+                "{key} is {text:?}, which is year {} in UTC; a stored instant has a year \
+                 from 0000 to 9999",
+                at.year()
+            );
+        }
+        // How chrono holds a sixtieth second: the fifty-ninth, with a second's worth of
+        // nanoseconds on top.
+        if key == "created_at" && at.nanosecond() >= 1_000_000_000 {
+            bail!(
+                "created_at is {text:?}, a leap second (:60), which the database cannot \
+                 read as a date; a call it cannot date would never age out"
+            );
+        }
+        Ok(Some(at.to_rfc3339_opts(SecondsFormat::Millis, true)))
     }
 
     fn numbers(&self, key: &str) -> Result<Option<Vec<f64>>> {

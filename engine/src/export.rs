@@ -15,7 +15,9 @@
 //!   latency key is the per-turn list. A call stored with that list gets it back exactly;
 //!   a call stored with only a summary gets no list made up from the summary.
 //! - **Retention.** A call older than the org keeps is not exported, whether or not the
-//!   purge has run yet: D-5 says it is gone.
+//!   purge has run yet: D-5 says it is gone. Nor is a call whose `created_at` is not a
+//!   date the database can read (S-180): nobody can say it is inside the window, the next
+//!   purge removes it, and one such row is not a reason to refuse every other call.
 //!
 //! No request, no model, no key: this file reads `calls` and `tool_calls` and nothing
 //! else, and writes to the writer it is handed.
@@ -103,8 +105,21 @@ pub struct Report {
     pub expired: usize,
     /// Calls with no `created_at`, which a record cannot be without. Not exported.
     pub undated: usize,
+    /// Calls whose `created_at` is not a date the database can read (S-180): stored
+    /// before that was refused, and removed by the next purge. Not exported.
+    pub unreadable: usize,
     pub keep_days: i64,
 }
+
+/// What the calls query says about a row's age, in its last column. SQLite decides, in
+/// one expression, so that the export and the purge cannot disagree about a date.
+pub(crate) const AGE_SQL: &str = "CASE WHEN created_at IS NULL THEN 0 \
+     WHEN julianday(created_at) IS NULL THEN 2 \
+     WHEN julianday(created_at) < julianday('now', ?2) THEN 1 ELSE 0 END";
+
+/// [`AGE_SQL`]'s three answers.
+pub(crate) const PAST_RETENTION: i64 = 1;
+pub(crate) const UNREADABLE: i64 = 2;
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -121,6 +136,10 @@ impl fmt::Display for Report {
             (self.recording_url, "recording_url on", "it is not an http(s) URL".to_string()),
             (self.expired, "", format!("older than the {} days this org keeps", self.keep_days)),
             (self.undated, "", "no created_at, which a record needs".to_string()),
+            (self.unreadable, "", format!(
+                "created_at is not a date the database can read; the next sync or import removes {}",
+                if self.unreadable == 1 { "it" } else { "them" }
+            )),
         ];
         for (n, what, why) in lines {
             if n > 0 {
@@ -147,8 +166,7 @@ pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
 
     let columns: Vec<&str> = COLUMNS.iter().map(|(_, column, _)| *column).collect();
     let sql = format!(
-        "SELECT {}, {EXTRA},
-                created_at IS NOT NULL AND julianday(created_at) < julianday('now', ?2)
+        "SELECT {}, {EXTRA}, {AGE_SQL}
            FROM calls WHERE org_id = ?1 ORDER BY created_at, id",
         columns.join(", ")
     );
@@ -163,9 +181,16 @@ pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
     let mut rows = calls.query(params![row.id, format!("-{keep_days} days")])?;
     while let Some(r) = rows.next()? {
         let n = COLUMNS.len();
-        if r.get::<_, bool>(n + 7)? {
-            report.expired += 1;
-            continue;
+        match r.get::<_, i64>(n + 7)? {
+            PAST_RETENTION => {
+                report.expired += 1;
+                continue;
+            }
+            UNREADABLE => {
+                report.unreadable += 1;
+                continue;
+            }
+            _ => {}
         }
         let mut rec = Map::new();
         for (i, (key, _, col)) in COLUMNS.iter().enumerate() {

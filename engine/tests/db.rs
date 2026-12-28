@@ -205,7 +205,7 @@ fn purging_a_call_by_age_takes_every_row_keyed_to_it() {
     let c = Connection::open(&path).unwrap();
     let org = org_with_children(&mut db, &c);
 
-    assert_eq!(db.purge_calls(org, 30, None).unwrap(), 1);
+    assert_eq!(db.purge_calls(org, 30, None).unwrap().calls, 1);
 
     // The call is gone and so is everything that pointed at it. The other call is untouched.
     for table in ["calls", "tool_calls", "pattern_labels", "pattern_matches"] {
@@ -253,7 +253,7 @@ fn purging_a_call_by_max_calls_takes_its_children_too() {
     let org = org_with_children(&mut db, &c);
 
     // Nothing is old enough for the age sweep; the cap is what removes the row.
-    assert_eq!(db.purge_calls(org, 36_500, Some(1)).unwrap(), 1);
+    assert_eq!(db.purge_calls(org, 36_500, Some(1)).unwrap().calls, 1);
 
     assert_eq!(count(&c, "SELECT count(*) FROM calls"), 1);
     assert_eq!(count(&c, "SELECT count(*) FROM pattern_labels"), 1);
@@ -312,7 +312,7 @@ fn the_count_a_purge_returns_is_calls_not_rows() {
 
     // One call goes, and three child rows go with it. The answer is one: the caller reports
     // how many calls retention removed, and `sync` logs that number.
-    assert_eq!(db.purge_calls(org, 30, None).unwrap(), 1);
+    assert_eq!(db.purge_calls(org, 30, None).unwrap().calls, 1);
 }
 
 // S-54: retention, one layer out. `purge_calls` reaches every table that names a call.
@@ -627,7 +627,7 @@ fn a_purge_in_one_org_neither_takes_nor_is_stopped_by_anothers_call_of_the_same_
         .unwrap();
     }
 
-    assert_eq!(db.purge_calls(acme, 30, None).unwrap(), 1);
+    assert_eq!(db.purge_calls(acme, 30, None).unwrap().calls, 1);
 
     for table in ["calls", "tool_calls", "pattern_labels", "pattern_matches"] {
         let orgs: Vec<i64> = c

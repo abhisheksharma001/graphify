@@ -8269,6 +8269,7 @@ read against a real account, by the owner, saved (scrubbed) as that connector's 
 | WS-E | Patterns across providers | S-150 … S-154 | after S-101 |
 | WS-F | Packaging and docs | S-160 … S-164 | now |
 | WS-G | What the research justifies | S-170 … S-173 | after S-102 |
+| WS-H | Security: what the review of 2026-12-28 found | S-180 … S-186 | now |
 
 ---
 
@@ -11026,3 +11027,148 @@ tabled; no console error, no failed request, no 4xx.
   say which line a turn is.
 - **The drawer's two lists (tool calls, transcript) are still two lists** (S-110, Not done).
 - **No PDF of the waterfall.**
+
+---
+
+## WS-H — Security
+
+What an independent security review of the branch found on 2026-12-28, one step per
+finding or tightly related group, most severe first. Each finding was reproduced or read
+back to its code path before anything was changed; one that did not hold would have been
+written down here as refuted and left alone. None was. Every fix refuses rather than
+guesses, and every Must-never stands as it stood.
+
+### S-180 — A date nobody can read is not stored, and does not outlive retention `[Rust]` ☑
+**Depends on:** S-138. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 1, High;
+**confirmed** by running the review's own files). **Change:** a `created_at` that this
+build and SQLite cannot both read is never stored, by any source; a call already stored
+with one is removed by the next purge, which says how many; neither export fails on one;
+the dashboard draws one as "—". **Must not:** clamp or rewrite a date (S-138's rule);
+leave a path to `upsert_call` without the check; delete anything retention was not
+already meant to reach.
+
+**Files (as built):** `engine/src/db.rs` (`reads_as_date`, `Purged`, the sweep in
+`purge_calls`), `engine/src/sync.rs` (`readable`, `NotStored`, `store`, two `Report`
+fields), `engine/src/import.rs` (`Reader::instant`, the check in `land`, one `Report`
+field), `engine/src/export.rs` and `engine/src/regression.rs` (a three-way age column, a
+counter each), `engine/src/server.rs` (`purged_unreadable` in the upload's answer),
+`engine/tests/dates.rs` (new, 10 tests), `engine/tests/upload.rs` (+1),
+`engine/tests/db.rs` and `engine/tests/dashboard.rs` (`.calls` on the purge's count);
+`ui/src/format.ts` (`when`), its seven callers (`CallTable`, `CallDrawer`, `Overview`,
+`patterns/Patterns`, `pdf/calls`, `pdf/pattern` twice), `ui/src/dates.test.tsx` (new, 3
+tests); `README.md`, `docs/backlog/bugs.md`. **No migration.**
+
+**What was wrong.** Retention is `julianday(created_at) < julianday('now', '-14 days')`,
+and for a date SQLite cannot read `julianday()` is NULL: the comparison is never true and
+the row is never purged. The shared instant parser produced two such dates from input
+RFC 3339 allows — a leap second (`…T23:59:60Z`, written back as `…:60.000Z`) and an
+instant whose year leaves 0000–9999 in UTC (`9999-12-31T23:59:59-23:59` is written
+`+10000-01-01T23:58:59.000Z`, which chrono itself cannot read back). A pulled call's
+`created_at` was stored verbatim and never asked about at all. The same NULL was read as
+a `bool` by both exports, so one such row failed `graphify export` and `export --pattern`
+for its whole org, and `Intl.DateTimeFormat.format` threw on it in the browser.
+
+**As built.**
+- **`sync::store` asks.** `sync::readable` is two questions, both put to the reader
+  concerned rather than re-derived: does this build parse it as an RFC 3339 instant, and
+  does SQLite read it as a date (`Db::reads_as_date`, one cached `SELECT julianday(?1) IS
+  NOT NULL`). A call that fails either is not written, nor are its tool rows. A pull
+  reports it on its own line — `not stored: N call(s) whose created_at cannot be read as a
+  date` — and stores the rest, as S-138 does for a future date. A call with **no**
+  `created_at` is not this rule's and is stored as before.
+- **An import refuses the file**, with the record and the reason, before the org
+  `--create` would make exists: `record 2: created_at is "2020-01-01T00:00:60Z", a leap
+  second (:60), which the database cannot read as a date; a call it cannot date would
+  never age out`, or `… which is year 10000 in UTC; a stored instant has a year from 0000
+  to 9999`. The year rule is on all three instants (`created_at`, `started_at`,
+  `ended_at`): `+10000-…` in `started_at` stopped the export too, seen before the fix.
+  `import::land` puts every `created_at` to the database before it writes anything, so a
+  file stays all or nothing even if the parser and SQLite ever disagree.
+- **The purge removes what is already there.** `purge_calls` first deletes the org's
+  calls whose `created_at` is set and reads as no date, then does what it always did;
+  the children go in the same orphan sweep. It returns `Purged { calls, unreadable }`,
+  and the first report line of a sync or an import says so only when there were any:
+  `org leak: imported 1, 2 total, purged 2 (2 of them had a date the database cannot
+  read)`. The upload's answer carries the same number as `purged_unreadable`.
+- **The exports count instead of failing.** Their age column is now three-way, decided by
+  SQLite in one expression (`export::AGE_SQL`): inside the window, past it, or unreadable.
+  An unreadable call is not exported — nobody can say it is inside the window — and is
+  counted: `not exported: 2 calls (created_at is not a date the database can read; the
+  next sync or import removes them)`.
+- **The dashboard** formats a stored instant through `format.when`, which is the dash for
+  one a `Date` cannot hold. One bad row costs one cell its date.
+
+**How many rows this deletes.** On the scratch databases the review's reproductions left
+behind: **5** — 2 in the CLI org `leak`, 1 in `year`, 2 in the org the upload filled —
+each reported by the line above. **The owner's own database was not opened by this
+step.** Its count is the number in brackets on the first line of the next `graphify sync`
+or `graphify import` for each org; no brackets means none. Every such row is one D-5
+already said should be gone: a date SQLite cannot read is not a recent date, it is a row
+the 14-day sweep could never see.
+
+**Breaks:** seen red before the fix (the tree at 48bcf4b with only the tests added), and
+the last one with its guard switched off afterwards:
+
+| # | break | went red |
+|---|---|---|
+| 1 | the import takes a leap second / a year-10000 `created_at` | `a_created_at_the_database_cannot_read_refuses_the_whole_file`: `a file with created_at 2020-01-01T00:00:60Z was imported` |
+| 2 | `+10000-…` is written for `started_at` / `ended_at` | `an_instant_that_cannot_be_read_back_is_refused_on_every_key` |
+| 3 | an accepted date is one SQLite cannot read | `whatever_an_import_accepts_is_a_date_sqlite_reads`: `stored as 2020-01-01T00:00:60.000Z, which SQLite cannot read` |
+| 4 | `store` does not ask | `a_pulled_call_whose_date_cannot_be_read_is_reported_and_not_stored`: 7 ids stored, 2 expected; `one_unreadable_date_is_said_in_the_singular` |
+| 5 | the purge leaves them | `the_purge_removes_stored_rows_whose_date_cannot_be_read_and_says_how_many`: `purged 1` for `purged 3 (2 of them …)`; `a_sync_purges_them_too_and_an_ordinary_purge_reads_as_before` |
+| 6 | the export reads NULL as a flag | `an_export_leaves_out_a_call_it_cannot_date_and_does_not_fail`: `Invalid column type Null at index: 35` |
+| 7 | the regression set does | `a_regression_set_leaves_out_a_call_it_cannot_date_and_does_not_fail`: `… at index: 11` |
+| 8 | the upload route takes the file | `an_upload_with_a_date_the_database_cannot_read_is_refused_whole`: `200` for `400` |
+| 9 | (UI) the date is handed to `Intl` | `the calls table draws a row whose date cannot be read…`: `RangeError: Invalid time value` at `CallTable.tsx:74` |
+| 10 | `land` does not ask before writing (`false &&`) | `land_asks_the_database_before_it_writes_anything` |
+
+**Verified:** `cargo test -q` 692 passed, 0 failed, over 46 suites (681 before); clippy
+clean; `pnpm build` clean, `pnpm test` 152 passed over 15 files (149 before). **By hand,**
+on scratch databases with the binary before and after: the review's two files by the
+command and its upload by the route were stored before and are refused after; the fixed
+binary pointed at the databases the unfixed one left exports them (`exported 1 call`,
+`not exported: 2 calls (…)`) and its next import removes them with the count above.
+
+**Learned:**
+- **Two parsers, one column.** chrono reads `:60` and offsets to ±23:59 and writes years
+  past 9999 with a sign it will not read back; SQLite reads none of those, and reads a
+  bare date and a negative year that chrono does not. Neither is wrong. A rule that
+  re-implements either grammar is a third thing that can drift, so the rule asks both.
+- **"All or nothing" has to be re-proved when a second check appears.** `store` skipping
+  a record is right for a pull and would have been a half-written file for an import; the
+  check in `land` exists for that and has a test that hands `land` a record `check` never
+  saw.
+- **Every existing report line still reads as it did** when there is nothing to say. The
+  tests that hold those lines to the character (`import`, `csv`, `upload`, `source`,
+  `sync`, `demo`) were not touched.
+
+**Choices made for the owner:**
+- **Refuse, not repair.** `23:59:60` is not rewritten to `23:59:59` or to the next
+  second: that is a date nobody sent (S-138's reasoning).
+- **A pull also requires an RFC 3339 instant**, not only a date SQLite reads. A bare
+  `2026-12-27` passes SQLite and nothing else here can place it on a chart or compare it
+  with the clock. Every source is already held to the fixed-width UTC form by the
+  conformance kit, so no connector in the tree is affected.
+- **The purge deletes an unreadable row whatever it claims to be dated**, recent included.
+  It cannot be told apart from an old one, and only a build from before this step could
+  have stored it.
+- **A leap second in `started_at` / `ended_at` is still accepted.** Retention does not
+  read those, nothing in the engine or the dashboard formats them, and refusing them
+  would make an export fail on rows already stored that way.
+- **An unreadable call is left out of an export, counted, rather than failing it.** The
+  export is otherwise all or nothing; this row is one the next purge deletes.
+- **The dashboard draws the dash**, not the raw text and not an error.
+
+**Not done:**
+- **A call with no `created_at` at all still never ages by date** (only by `max_calls`).
+  An import cannot produce one; a pull source could. Whether the purge should take those
+  too is a deletion the owner has not asked for — an open question.
+- **`started_at` / `ended_at` from a pull are stored unchecked**, as before. One that is
+  not RFC 3339 makes that org's export refuse with the call named (S-136's all-or-nothing),
+  until retention removes the call.
+- **Rows already stored with `+10000-…` in `started_at`** are not rewritten; their
+  `created_at` is readable, so retention removes them within the window.
+- **No error boundary in the UI.** The formatter is guarded at its seven call sites; a
+  boundary around each screen is a separate change in files another step is working in.
+- **`docs/connectors.md` is unchanged**: its checklist already asks for the stricter
+  fixed-width UTC form.

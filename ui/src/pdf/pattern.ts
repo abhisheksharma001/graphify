@@ -11,7 +11,7 @@
 // all, and that is a dash rather than an empty cell.
 
 import type { Call, Pattern } from '../api'
-import { DASH, count, full, named } from '../format'
+import { DASH, count, named, when } from '../format'
 import { Doc, filename } from './doc'
 import type { Pair } from './doc'
 
@@ -38,7 +38,7 @@ export function patternPdf(selection: Pair[], pattern: Pattern, calls: Call[]): 
     ['Agreement', percent(pattern.agreement)],
     ['Sample', pattern.sample_size === null ? DASH : `${pattern.sample_size} calls`],
     ['Learned by', pattern.model ?? DASH],
-    ['Learned on', pattern.created_at ? full.format(new Date(pattern.created_at)) : DASH],
+    ['Learned on', when(pattern.created_at)],
   ])
 
   doc.heading('Criterion')
@@ -78,7 +78,7 @@ export function patternPdf(selection: Pair[], pattern: Pattern, calls: Call[]): 
     doc.table(
       CALL_COLUMNS,
       shown.map((c) => [
-        c.created_at ? full.format(new Date(c.created_at)) : DASH,
+        when(c.created_at),
         c.assistant_name ?? c.assistant_id ?? DASH,
         c.ended_reason ?? c.ended_group ?? DASH,
         c.evidence?.trim() || DASH,

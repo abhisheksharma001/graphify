@@ -10,7 +10,7 @@
 import { useState } from 'react'
 import type { Call, Source } from './api'
 import CallDrawer from './CallDrawer'
-import { DASH, full, seconds, tools, yesNo } from './format'
+import { DASH, seconds, tools, when, yesNo } from './format'
 import { amount } from './money'
 import { colour, display } from './groups'
 import { callsPdf } from './pdf'
@@ -71,7 +71,7 @@ export default function CallTable({
                       hit anywhere along the row, and the two open the same drawer. */}
                   <td>
                     <button className="row-open" onClick={() => pick(row)}>
-                      {row.created_at ? full.format(new Date(row.created_at)) : DASH}
+                      {when(row.created_at)}
                     </button>
                   </td>
                   <td className="name">{row.provider ?? DASH}</td>

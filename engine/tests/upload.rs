@@ -206,6 +206,45 @@ async fn retention_applies_to_an_upload_and_the_report_says_so() {
     assert_eq!(s.count("SELECT count(*) FROM calls"), 1);
 }
 
+/// S-180: the review's own upload. A leap second and a year that reaches 10000 in UTC are
+/// dates retention could never age; the route refuses the file as the command does, and a
+/// purge that finds such rows already stored says how many in every field that reports it.
+#[tokio::test]
+async fn an_upload_with_a_date_the_database_cannot_read_is_refused_whole() {
+    let s = serve(None).await;
+    let file = json!([
+        { "id": "http-old", "created_at": "2019-06-30T23:59:59Z" },
+        { "id": "http-leap", "created_at": "2019-06-30T23:59:60Z", "transcript": "User: my SSN is 000-00-0000" },
+        { "id": "http-10000", "created_at": "9999-12-31T23:59:59-23:59" },
+    ])
+    .to_string();
+
+    let (status, body) =
+        post(&s, "/api/orgs/1/import", &json!({ "format": "json", "file": file })).await;
+
+    let said = body["error"].as_str().unwrap_or_default();
+    assert_eq!(status, 400, "{body}");
+    assert!(said.contains("record 2") && said.contains("leap second"), "{said}");
+    assert_eq!(s.count("SELECT count(*) FROM calls"), 0, "the file left rows behind");
+
+    // Rows from before the rule, found by the next upload's purge.
+    let conn = Connection::open(s.db()).unwrap();
+    for (id, at) in [("leap", "2019-06-30T23:59:60.000Z"), ("y10k", "+10000-01-01T23:58:59.000Z")] {
+        conn.execute("INSERT INTO calls (org_id, id, created_at) VALUES (1, ?1, ?2)", [id, at]).unwrap();
+    }
+    let fine = lines(&[json!({ "id": "fine", "created_at": now() })]);
+    let (status, body) =
+        post(&s, "/api/orgs/1/import", &json!({ "format": "json", "file": fine })).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["report"],
+        "org sheet: imported 1, 1 total, purged 2 (2 of them had a date the database cannot read)"
+    );
+    assert_eq!((body["purged"].as_i64(), body["purged_unreadable"].as_i64()), (Some(2), Some(2)));
+    assert_eq!(s.count("SELECT count(*) FROM calls"), 1);
+}
+
 /// An org filled by a pull does not take a file, an org that is not there is not made,
 /// and a request that does not say what it is sending is not guessed at.
 #[tokio::test]
