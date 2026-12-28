@@ -15,7 +15,7 @@ import type { Comparison, Org, OrgSummary, Source } from './api'
 import OrgCalls from './charts/OrgCalls'
 import { SPANS } from './Compare'
 import { providersOf } from './filters'
-import { DASH, full, money } from './format'
+import { DASH, money, when } from './format'
 import { amount, USD } from './money'
 import { absent, absentNote, sourceOf, unreported } from './reports'
 import ScrollX from './ScrollX'
@@ -208,7 +208,7 @@ export default function Overview({
                           costs(o).join(' · ') || DASH
                         )}
                       </td>
-                      <td>{o.newest_call ? full.format(new Date(o.newest_call)) : DASH}</td>
+                      <td>{when(o.newest_call)}</td>
                     </tr>
                   ))}
                 </tbody>

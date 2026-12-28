@@ -193,6 +193,8 @@ def prepare(payload: Any, conn: Any) -> Job:
         # A label is stored against its org as well as its pattern, and a row that did
         # not say whose call it was about would be swept as an orphan by the next purge.
         raise ValueError("label: a pattern_id needs an org_id, so the labels it stores say whose calls they are")
+    if pattern_id is not None:
+        _own_pattern(conn, pattern_id, org_id)
     ids = _call_ids(payload["call_ids"])
 
     rows = _read_calls(conn, ids, org_id)
@@ -594,6 +596,25 @@ def _pattern_id(value: Any) -> int | None:
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError(f"label: pattern_id must be a whole number, not {value!r}")
     return value
+
+
+def _own_pattern(conn: Any, pattern_id: int, org_id: int | None) -> None:
+    """Refuse a pattern that is not the org's, or is nobody's (S-183).
+
+    A label is stored against a pattern and under an org, and everything that reads one
+    takes the two to agree: "this pattern said no about call X" is read as the pattern's
+    own org's call X. The engine asks this before it starts the process. It is asked again
+    here because this is the process that writes the row, and it can be started by hand.
+
+    Before anything is read or priced, like every other refusal in `prepare`. A pattern
+    that does not exist is the same answer: labels kept against an id no pattern has would
+    be waiting for whichever pattern is given that number next.
+    """
+    row = conn.execute("SELECT org_id FROM patterns WHERE id = ?", [pattern_id]).fetchone()
+    if row is None or row[0] != org_id:
+        raise ValueError(
+            f"label: org {org_id} has no pattern {pattern_id}, so there is nowhere to store its labels"
+        )
 
 
 def _call_ids(value: Any) -> list[str]:

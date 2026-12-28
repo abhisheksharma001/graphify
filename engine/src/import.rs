@@ -12,14 +12,15 @@
 //! - **All or nothing.** Every record is checked before any is written.
 //! - **Absent is NULL.** No key is given a default. Not 0, not false, not "".
 
-use crate::db::{Call, Db, Org, ToolCall};
+use crate::db::{Call, Db, Org, Purged, ToolCall};
 use crate::jobs;
 use crate::rules;
 use crate::source::{self, Record, Speaker, ENDED_GROUPS};
 use crate::sources::{self, file};
 use crate::sync::{self, MAX_KEEP_DAYS};
+use crate::{clipped, shown};
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fmt;
@@ -73,6 +74,9 @@ pub struct Report {
     pub imported: usize,
     pub total: i64,
     pub purged: usize,
+    /// How many of `purged` went because their stored `created_at` is not a date the
+    /// database can read (S-180): rows a build from before that rule left behind.
+    pub purged_unreadable: usize,
     pub created: bool,
     /// Every pattern whose rule was re-run over the org afterwards. Free in every mode:
     /// this is the rule half only, and an import never starts a model.
@@ -87,7 +91,10 @@ impl fmt::Display for Report {
         write!(
             f,
             "org {}: imported {}, {} total, purged {}",
-            self.org, self.imported, self.total, self.purged
+            self.org,
+            self.imported,
+            self.total,
+            Purged { calls: self.purged, unreadable: self.purged_unreadable }
         )?;
         for row in &self.applied {
             write!(f, "\n{}: {} of {} calls", row.name, row.matched, row.of)?;
@@ -161,7 +168,7 @@ pub fn check(values: &[Value]) -> Result<Vec<Record>> {
             );
         }
         if !seen.insert(rec.call.id.clone()) {
-            bail!("record {n}: id {:?} appears twice in this file", rec.call.id);
+            bail!("record {n}: id {} appears twice in this file", shown(&rec.call.id));
         }
         records.push(rec);
     }
@@ -172,6 +179,22 @@ pub fn check(values: &[Value]) -> Result<Vec<Record>> {
 /// retention, and the rules re-run. The org is looked up again here rather than handed
 /// in, so what [`target`] said is still true at the moment of writing.
 pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> Result<Report> {
+    // Asked of the database itself, before anything is written and before the org `create`
+    // allows is made (S-180). `record` refuses every date known to be unreadable; this puts
+    // the same question to the reader retention actually uses, so that a file stays all or
+    // nothing even if the two ever disagree — `store` below would skip such a record after
+    // writing the ones before it.
+    for (n, rec) in records.iter().enumerate() {
+        if let Some(at) = rec.call.created_at.as_deref() {
+            if !sync::readable(db, at)? {
+                bail!(
+                    "record {}: created_at would be stored as {at}, which the database cannot \
+                     read as a date; a call it cannot date would never age out",
+                    n + 1
+                );
+            }
+        }
+    }
     let (row, created) = match target(db, org, create)? {
         Some(row) => (row, false),
         None => {
@@ -189,11 +212,18 @@ pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> R
     }
 
     let imported = records.len();
-    // `store` applies the same rule again, to every source. Nothing here can trip it: the
-    // clock only moved forward since the check above.
-    let refused = sync::store(db, records)?;
-    if refused > 0 {
-        bail!("{refused} of the {imported} records were dated in the future and not stored");
+    // `store` applies the same two rules again, to every source. Nothing here can trip
+    // them: the clock only moved forward since `check`, and every date was put to the
+    // database above.
+    let left = sync::store(db, records)?;
+    if left.any() {
+        bail!(
+            "{} of the {imported} records were not stored: {} dated in the future, {} with \
+             a created_at that cannot be read as a date",
+            left.ahead + left.unreadable,
+            left.ahead,
+            left.unreadable
+        );
     }
     let purged = db.purge_calls(row.id, keep_days, row.max_calls)?;
     db.purge_jobs(row.id, keep_days, jobs::RUNNING, jobs::WAITING)?;
@@ -203,7 +233,8 @@ pub fn land(db: &mut Db, org: &str, mut records: Vec<Record>, create: bool) -> R
         org: row.name,
         imported,
         total: db.count_calls(row.id)?,
-        purged,
+        purged: purged.calls,
+        purged_unreadable: purged.unreadable,
         created,
         applied,
     })
@@ -271,16 +302,54 @@ pub fn preview(db: &Db, org: &str, records: &[Record]) -> Result<Preview> {
     })
 }
 
+/// The most call records one upload may hold (S-184): a JSON array's elements, a JSON
+/// Lines file's lines, a CSV's rows. The same number as the most calls a reader will take
+/// at once (`queries::MAX_LAST`). A file is read into memory record by record and every
+/// record is checked before one is written, so without a limit a few megabytes of the
+/// smallest possible records became hundreds of megabytes of them, inside a server.
+///
+/// The upload route's limit and not the command's: `graphify import` reads a file from
+/// the disk of whoever ran it, through [`parse`] and `csv::records`, which count nothing.
+pub const MAX_RECORDS: usize = 100_000;
+
+/// What a file with more than `most` records is told. One sentence for the three shapes
+/// a file comes in, said by whichever reader was counting.
+pub fn too_many(most: usize) -> anyhow::Error {
+    anyhow!(
+        "the file holds more than {most} call records, the most an upload may hold; import \
+         a bigger file with `graphify import`"
+    )
+}
+
 /// The file as a list of JSON values: a JSON array, or one object per line.
 pub fn parse(text: &str) -> Result<Vec<Value>> {
+    parse_at_most(text, usize::MAX)
+}
+
+/// [`parse`], for a file that may hold at most `most` records (S-184). The count is made
+/// as the records are read: the reading stops at the first one past the limit, and what
+/// follows it is never looked at.
+pub fn parse_at_most(text: &str, most: usize) -> Result<Vec<Value>> {
     let trimmed = text.trim_start();
     let values: Vec<Value> = if trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).context("the file starts with `[` but is not a JSON array")?
+        let reader = AtMost { most, over: std::cell::Cell::new(false) };
+        let mut json = serde_json::Deserializer::from_str(trimmed);
+        // `end` is what `serde_json::from_str` does after the value: nothing but white
+        // space may follow the array.
+        let read = serde::de::DeserializeSeed::deserialize(&reader, &mut json)
+            .and_then(|values| json.end().map(|()| values));
+        if reader.over.get() {
+            return Err(too_many(most));
+        }
+        read.context("the file starts with `[` but is not a JSON array")?
     } else {
         let mut out = Vec::new();
         for (n, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
+            }
+            if out.len() == most {
+                return Err(too_many(most));
             }
             out.push(
                 serde_json::from_str(line)
@@ -295,6 +364,49 @@ pub fn parse(text: &str) -> Result<Vec<Value>> {
     Ok(values)
 }
 
+/// A JSON array read one element at a time, and given up at the first element past
+/// `most`. That element is stepped over and not built, so the largest thing this holds is
+/// `most` records and never the file.
+struct AtMost {
+    most: usize,
+    /// Set when the array turned out to be longer: the reader's own error is a sentence
+    /// about JSON, and this is not a fault in the JSON.
+    over: std::cell::Cell<bool>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for &AtMost {
+    type Value = Vec<Value>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, from: D) -> Result<Vec<Value>, D::Error> {
+        from.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for &AtMost {
+    type Value = Vec<Value>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON array of call records")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut array: A) -> Result<Vec<Value>, A::Error> {
+        let mut out = Vec::new();
+        loop {
+            if out.len() == self.most {
+                if array.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    self.over.set(true);
+                    return Err(serde::de::Error::custom("more records than the limit"));
+                }
+                return Ok(out);
+            }
+            match array.next_element::<Value>()? {
+                Some(value) => out.push(value),
+                None => return Ok(out),
+            }
+        }
+    }
+}
+
 /// One record, checked and normalised. Pure: no database, no clock.
 pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     let Some(map) = value.as_object() else {
@@ -302,14 +414,14 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     };
     for key in map.keys() {
         if !KEYS.contains(&key.as_str()) {
-            bail!("has a key this format does not know: {key:?}");
+            bail!("has a key this format does not know: {}", shown(key));
         }
     }
     let r = Reader(map);
 
     if let Some(schema) = r.text("schema")? {
         if schema != "graphify.call/v1" {
-            bail!("schema is {schema:?}; this build reads graphify.call/v1");
+            bail!("schema is {}; this build reads graphify.call/v1", shown(&schema));
         }
     }
     let id = r.text("id")?.filter(|s| !s.trim().is_empty()).context("has no id")?;
@@ -322,7 +434,9 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     let ended_reason = r.text("ended_reason")?;
     let ended_group = match r.text("ended_group")? {
         Some(g) if ENDED_GROUPS.contains(&g.as_str()) => Some(g),
-        Some(g) => bail!("ended_group is {g:?}; it must be one of {}", ENDED_GROUPS.join(", ")),
+        Some(g) => {
+            bail!("ended_group is {}; it must be one of {}", shown(&g), ENDED_GROUPS.join(", "))
+        }
         // A reason nobody mapped is `other`, as it is for a pulled call. No reason at all
         // is no group at all.
         None => ended_reason.as_ref().map(|_| "other".to_string()),
@@ -355,8 +469,9 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
     let cost_currency = match r.text("cost_currency")? {
         Some(unit) if crate::source::is_unit(&unit) => Some(unit),
         Some(unit) => bail!(
-            "cost_currency is {unit:?}; it must be an ISO 4217 code in capitals, like USD \
-             or EUR, or the word credits"
+            "cost_currency is {}; it must be an ISO 4217 code in capitals, like USD \
+             or EUR, or the word credits",
+            shown(&unit)
         ),
         None => None,
     };
@@ -491,15 +606,46 @@ impl Reader<'_> {
 
     /// An RFC 3339 instant, rewritten as UTC to the millisecond. Every stored instant has
     /// that one width, which is what lets retention and `since` compare them as text.
+    ///
+    /// Two instants RFC 3339 can spell are refused (S-180), because what would be written
+    /// for them cannot be read again:
+    /// - **One whose year leaves 0000–9999 once it is written in UTC.**
+    ///   `9999-12-31T23:59:59-23:59` is year 10000 in UTC and is written `+10000-…`, which
+    ///   this build's own parser refuses and SQLite reads as no date at all. On any key:
+    ///   an export checks every line it writes with this parser, so one such `started_at`
+    ///   stopped the whole org's export.
+    /// - **For `created_at`, a leap second.** `…T23:59:60Z` is a second SQLite's dates do
+    ///   not have. Retention is `julianday(created_at)`, so a call created on one could
+    ///   never age out. `started_at` and `ended_at` are not what retention reads, and a
+    ///   sixtieth second there is kept as it was sent.
+    ///
+    /// `sync::store` asks SQLite itself about every `created_at`, whatever the source;
+    /// this is where a file is told which record and why.
     fn instant(&self, key: &str) -> Result<Option<String>> {
         let Some(text) = self.text(key)? else {
             return Ok(None);
         };
         let at = DateTime::parse_from_rfc3339(&text)
-            .map_err(|_| anyhow!("{key} is {text:?}, which is not an RFC 3339 instant"))?;
-        Ok(Some(
-            at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true),
-        ))
+            .map_err(|_| anyhow!("{key} is {}, which is not an RFC 3339 instant", shown(&text)))?
+            .with_timezone(&Utc);
+        if !(0..=9999).contains(&at.year()) {
+            bail!(
+                "{key} is {}, which is year {} in UTC; a stored instant has a year \
+                 from 0000 to 9999",
+                shown(&text),
+                at.year()
+            );
+        }
+        // How chrono holds a sixtieth second: the fifty-ninth, with a second's worth of
+        // nanoseconds on top.
+        if key == "created_at" && at.nanosecond() >= 1_000_000_000 {
+            bail!(
+                "created_at is {}, a leap second (:60), which the database cannot \
+                 read as a date; a call it cannot date would never age out",
+                shown(&text)
+            );
+        }
+        Ok(Some(at.to_rfc3339_opts(SecondsFormat::Millis, true)))
     }
 
     fn numbers(&self, key: &str) -> Result<Option<Vec<f64>>> {
@@ -544,14 +690,17 @@ impl Reader<'_> {
             let map = turn.as_object().ok_or_else(|| wrong(&at, "an object", turn))?;
             for key in map.keys() {
                 if key != "role" && key != "text" {
-                    bail!("{at} has a key this format does not know: {key:?}");
+                    bail!("{at} has a key this format does not know: {}", shown(key));
                 }
             }
             let speaker = match map.get("role").and_then(Value::as_str) {
                 Some("user") => Speaker::User,
                 Some("agent") => Speaker::Agent,
                 Some("system") => Speaker::System,
-                other => bail!("{at}.role is {other:?}; it must be user, agent or system"),
+                Some(other) => {
+                    bail!("{at}.role is {}; it must be user, agent or system", shown(other))
+                }
+                None => bail!("{at}.role must be user, agent or system"),
             };
             let Some(text) = map.get("text").and_then(Value::as_str) else {
                 bail!("{at}.text must be a string");
@@ -574,7 +723,7 @@ impl Reader<'_> {
                 ["name", "seconds_from_start", "failed", "arguments", "result"];
             for key in map.keys() {
                 if !TOOL_KEYS.contains(&key.as_str()) {
-                    bail!("{at} has a key this format does not know: {key:?}");
+                    bail!("{at} has a key this format does not know: {}", shown(key));
                 }
             }
             let r = Reader(map);
@@ -610,8 +759,10 @@ fn written_speaker(head: &str) -> Option<Speaker> {
     }
 }
 
+/// The value is said back as the JSON it was, and no more of it than any other value a
+/// refusal quotes (S-184).
 fn wrong(key: &str, wanted: &str, got: &Value) -> anyhow::Error {
-    anyhow!("{key} must be {wanted}, and is {got}")
+    anyhow!("{key} must be {wanted}, and is {}", clipped(&got.to_string()))
 }
 
 fn excerpt(s: &str) -> String {

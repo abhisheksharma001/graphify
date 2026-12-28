@@ -102,6 +102,32 @@ Creating a pattern from plain English also needs the Python brain
 `PATH` or named by `GRAPHIFY_BRAIN`) and a model key, and always shows a cost and
 waits for a go before it calls a model.
 
+The dashboard answers only requests that are addressed to it and, when they change
+anything, that come from it:
+
+- **Addressed to it.** The `Host` must be `localhost`, `127.0.0.1` (or anything else in
+  127.0.0.0/8), `[::1]`, or the address in `GRAPHIFY_BIND`. Anything else is answered
+  403, naming the host — that is what a web page that has re-pointed its own name at
+  your machine sends. To reach the dashboard under another name (a reverse proxy's, a
+  machine's on your network), list the names in `GRAPHIFY_ALLOWED_HOSTS`, separated by
+  commas: `GRAPHIFY_ALLOWED_HOSTS=calls.example.com,192.168.1.20`. No scheme, no port,
+  no wildcard; the list is empty unless you set it, and one that cannot be read stops
+  `serve` from starting. A proxy in front must pass on the `Host` it was asked for.
+- **From it.** A POST or PUT must be sent as `Content-Type: application/json`, and if a
+  browser sent it, from the dashboard's own pages (`Origin` and `Sec-Fetch-Site` are
+  checked when present). A form on another site therefore cannot approve a job or
+  change a setting. A script of your own needs `-H 'Content-Type: application/json'`
+  on every request that is not a GET, body or no body.
+
+Started on an address other machines can reach with no `GRAPHIFY_PASSWORD`,
+`graphify serve` says so on standard error, and serves.
+
+Everything graphify knows is in one file, `data/graphify.db` (or wherever
+`GRAPHIFY_DB` says). graphify makes that file readable and writable by your account
+alone (mode 0600), like the key file beside it. A database made by an earlier version
+is 0644 — readable by the machine's other accounts — and is left as it is:
+`chmod 600 data/graphify.db` closes it.
+
 ## See it with no key
 
     graphify demo
@@ -136,7 +162,11 @@ one bad record and nothing is written. The import makes no network request and
 calls no model, re-runs your rules for free, and applies the same 14-day
 retention a sync does — it tells you how many calls that removed. A call dated
 more than five minutes in the future is refused, and the file with it: retention
-could never reach it. The full key
+could never reach it. So is a `created_at` that cannot be read back as a date — a
+leap second (`23:59:60`), or a year outside 0000–9999 once it is written in UTC.
+A call stored with such a date by an earlier build is removed by the next sync or
+import, which says how many: `purged 3 (2 of them had a date the database cannot
+read)`. The full key
 list is in `docs/spec.md` under S-102.
 
 `cost` is in US dollars unless the record says otherwise with `cost_currency` — an
@@ -162,11 +192,14 @@ record and the column named. Details in `docs/spec.md` under S-130.
 
 Either kind of file can also be sent from the browser: on the Settings page, add
 an org with the source "File import", and its card takes a file of call records,
-or a CSV and its map — up to 8 MiB. It is the same import: the same checks, one
+or a CSV and its map — up to 8 MiB and 100,000 call records, one file at a time
+(a second file sent while the first is being read is told to come back). It is
+the same import: the same checks, one
 bad record and nothing is written, the same retention, and the same report on
 screen that the command prints. "Check" reads the whole file and writes nothing.
 The file is read by the engine on your machine and stored nowhere but its
-database.
+database. A bigger file goes through `graphify import`, which has no such limits;
+a CSV has at most 1,000 columns either way.
 
 And the same file comes back out, for a backup, another machine, or another tool:
 
@@ -224,7 +257,10 @@ every one only reads:
 The last three take the dashboard's filters (`org`, `provider`, `assistant_id`,
 `since`, `until`, `window`, `last`, `ended_group`, `call_id`, `tool_failed`,
 `transferred`, `pattern`), and a filter it does not know is refused rather than
-ignored.
+ignored. So is one it cannot mean: `last` is at most 100,000, a `window` at most a
+century (`36525d`), and `since` and `until` are instants with a year from 0000 to
+9999. A message is one line of at most 1 MiB. Whatever a line holds, the server
+answers it — a refusal, if that is what it is — and reads the next.
 
 A client starts the server itself; it is not something you leave running. Most
 take a command, its arguments and an environment, written in their settings
@@ -312,4 +348,6 @@ The sync runs at 06:00 in the container's timezone, which is UTC unless you pass
 
 The port is published on `127.0.0.1` only. There is no TLS in the image, so the password
 crosses the connection in clear: reaching this from another machine means a reverse proxy
-with a certificate in front of it, not a wider `ports:` line.
+with a certificate in front of it, not a wider `ports:` line. The proxy's public name
+then has to be in `GRAPHIFY_ALLOWED_HOSTS` (above), which Compose passes through when
+your shell has it set; `http://localhost:3737` needs nothing.

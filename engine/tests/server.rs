@@ -759,8 +759,15 @@ async fn the_sources_say_which_columns_each_one_can_report() {
     assert!(reports("vapi").iter().all(|c| c.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')));
 }
 
+/// A POST with nothing to say, the way the dashboard sends one: it still says it is JSON,
+/// which is what a request that changes anything has to be (S-181).
 async fn post_empty(http: &reqwest::Client, url: &str) -> (u16, Value) {
-    let res = http.post(url).send().await.unwrap();
+    let res = http
+        .post(url)
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap();
     let status = res.status().as_u16();
     (status, res.json().await.unwrap_or(Value::Null))
 }
@@ -1435,7 +1442,12 @@ async fn ask(
     path: &str,
     session: Option<&str>,
 ) -> u16 {
-    let mut req = http.request(Method::from_bytes(verb.as_bytes()).unwrap(), s.url(path));
+    // Said to be JSON, as everything the dashboard sends is: a write that does not say so
+    // is refused before the session is looked at (S-181), and this test is about the
+    // session.
+    let mut req = http
+        .request(Method::from_bytes(verb.as_bytes()).unwrap(), s.url(path))
+        .header("content-type", "application/json");
     if let Some(cookie) = session {
         req = req.header("cookie", cookie);
     }

@@ -141,6 +141,28 @@ pub struct Agreement<'a> {
     pub agreement: f64,
 }
 
+/// What one purge removed (`purge_calls`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Purged {
+    /// Every `calls` row that went, whatever the reason.
+    pub calls: usize,
+    /// How many of them went because their `created_at` is not a date SQLite can read
+    /// (S-180), rather than because of how old or how many they were.
+    pub unreadable: usize,
+}
+
+/// As a report line says it: the count, and — only when there were any — how many of
+/// them were the kind nothing else explains. A purge that found none reads as it always did.
+impl std::fmt::Display for Purged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.calls)?;
+        if self.unreadable > 0 {
+            write!(f, " ({} of them had a date the database cannot read)", self.unreadable)?;
+        }
+        Ok(())
+    }
+}
+
 /// The tables keyed to a call, which a purge takes with it. Named here rather than written
 /// into one statement so there is a list to check: `engine/tests/db.rs` reads every
 /// `call_id` column out of the schema and fails, naming the table, if one is missing from
@@ -316,6 +338,72 @@ fn migrations() -> Migrations<'static> {
     ])
 }
 
+/// How many links a database path may lead through before it reaches a file. The
+/// operating system gives up at forty; nobody's `data/graphify.db` is behind more than
+/// one or two, and a path that is still a link after this many is going round in a circle.
+const MAX_LINKS: usize = 16;
+
+/// Make the database file, if there is none, readable and writable by its owner and by
+/// nobody else (S-186), before SQLite opens it. SQLite would make it 0644 less the umask
+/// — readable by every account on an ordinary machine — and it holds every transcript of
+/// every org. The journal SQLite keeps beside it takes the database's mode, so this is
+/// the one place the mode of either is decided.
+///
+/// At creation and not by `chmod` afterwards, for the reason `.secret` is: whoever opens
+/// a file in the instant it is readable keeps what they opened.
+///
+/// And only ever by *creating*. `create_new` makes a file that was not there or touches
+/// nothing; it never opens one that is. That matters more than it looks: closing any
+/// descriptor on a file gives up every lock this process holds on that file, SQLite's
+/// included, so opening a live database "just to look" and letting the handle go is how
+/// a database is corrupted. A file that is already there is left exactly as it is — its
+/// mode too, which was somebody's choice or an earlier graphify's, and is not this
+/// function's to change in passing.
+fn create_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    // Two names SQLite does not take for a file at that path — a database in memory and
+    // a temporary one. Nothing to make, and making one would leave a file called
+    // `:memory:` behind. (The third such name, an address, never gets here: `Db::open`.)
+    let name = path.as_os_str().to_string_lossy();
+    if name.is_empty() || name == ":memory:" {
+        return Ok(());
+    }
+
+    let mut at = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&at) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("creating {}", at.display())),
+        }
+        // Something has this name already. A file, or a link that reaches one: nothing
+        // to make.
+        if at.exists() {
+            return Ok(());
+        }
+        // A link that reaches nothing yet. SQLite follows it and makes the file at the
+        // far end, so that is the file to make first: one step along, and round again.
+        let next = std::fs::read_link(&at)
+            .with_context(|| format!("reading where {} leads", at.display()))?;
+        at = match at.parent() {
+            Some(dir) => dir.join(next),
+            None => next,
+        };
+    }
+    bail!(
+        "{} leads through more than {MAX_LINKS} links without reaching a file",
+        path.display()
+    )
+}
+
+/// Whether a database is named by an address (`file:…`) and not by a path. SQLite reads
+/// an address for itself — which file, and with what parameters — so the file behind one
+/// is not a file `create_private` can find and make first.
+fn is_address(path: &Path) -> bool {
+    path.as_os_str().to_string_lossy().starts_with("file:")
+}
+
 pub struct Db {
     conn: Connection,
     /// The file this connection was opened on. Kept because the engine spawns the brain
@@ -326,17 +414,37 @@ pub struct Db {
 
 impl Db {
     /// Open (creating parent dirs and the file if needed) and migrate to the latest schema.
-    /// Safe to call on an existing file: migrations are tracked in `user_version`.
+    /// Safe to call on an existing file: migrations are tracked in `user_version`. A file
+    /// made here is mode 0600 (S-186); one that is already there keeps its mode; and a
+    /// database named by a `file:` address is opened and never made.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir)
-                    .with_context(|| format!("creating {}", dir.display()))?;
+        let mut conn = if is_address(path) {
+            // An address is opened if its database is there, and never made (S-186): what
+            // SQLite makes it makes 0644, and this cannot make the file first because
+            // only SQLite knows which file it is. So no CREATE flag — which a `mode=rwc`
+            // in the address cannot add back — and no folder made from the address's text.
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI;
+            Connection::open_with_flags(path, flags).with_context(|| {
+                format!(
+                    "opening {}: a database named by a `file:` address is opened if it is \
+                     there and never made, because it could not be made private; name a \
+                     new database by its path",
+                    path.display()
+                )
+            })?
+        } else {
+            if let Some(dir) = path.parent() {
+                if !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir)
+                        .with_context(|| format!("creating {}", dir.display()))?;
+                }
             }
-        }
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+            create_private(path)?;
+            Connection::open(path).with_context(|| format!("opening {}", path.display()))?
+        };
         // Two processes share this file the moment anything schedules a sync: the server
         // holds it open all day, and at six the sync opens it again. SQLite's default for
         // a caller that finds the file locked is to fail it immediately with "database is
@@ -594,18 +702,33 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
     }
 
-    pub fn upsert_tool(&self, t: &Tool) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO tools (id, org_id, name, type, is_transfer, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    /// Write one tool of an org's catalog. `false` means it was not written, because the
+    /// row with this id is another org's (S-183).
+    ///
+    /// `tools.id` is a key by itself (`0001_init.sql`), so there is room for one row per
+    /// id in the whole database. This used to be `INSERT OR REPLACE`, which made an org's
+    /// sync the owner of any id it listed: a tool another org had stored went to the
+    /// syncing org, and with it whether that org's calls count as transferred. An org now
+    /// writes a new row or rewrites its own, and leaves anybody else's exactly as it is.
+    pub fn upsert_tool(&self, t: &Tool) -> Result<bool> {
+        let written = self.conn.execute(
+            "INSERT INTO tools (id, org_id, name, type, is_transfer, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, type = excluded.type,
+                is_transfer = excluded.is_transfer, fetched_at = excluded.fetched_at
+              WHERE tools.org_id = excluded.org_id",
             params![t.id, t.org_id, t.name, t.kind, t.is_transfer, t.fetched_at],
         )?;
-        Ok(())
+        Ok(written > 0)
     }
 
-    pub fn upsert_assistant(&self, a: &Assistant) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO assistants (
+    /// Write one assistant of an org's catalog. `false` means it was not written, because
+    /// the row with this id is another org's (S-183) — for the reason on [`Db::upsert_tool`],
+    /// and here the row carries a system prompt.
+    pub fn upsert_assistant(&self, a: &Assistant) -> Result<bool> {
+        let written = self.conn.execute(
+            "INSERT INTO assistants (
                 id, org_id, name, version, model_provider, model, voice_provider,
                 transcriber_provider, transcriber_model, system_prompt, prompt_sha256,
                 first_message, tool_ids, structured_schema, fetched_at
@@ -613,7 +736,19 @@ impl Db {
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, ?15
-             )",
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, version = excluded.version,
+                model_provider = excluded.model_provider, model = excluded.model,
+                voice_provider = excluded.voice_provider,
+                transcriber_provider = excluded.transcriber_provider,
+                transcriber_model = excluded.transcriber_model,
+                system_prompt = excluded.system_prompt,
+                prompt_sha256 = excluded.prompt_sha256,
+                first_message = excluded.first_message, tool_ids = excluded.tool_ids,
+                structured_schema = excluded.structured_schema,
+                fetched_at = excluded.fetched_at
+              WHERE assistants.org_id = excluded.org_id",
             params![
                 a.id,
                 a.org_id,
@@ -632,20 +767,22 @@ impl Db {
                 a.fetched_at,
             ],
         )?;
-        Ok(())
+        Ok(written > 0)
     }
 
-    /// The pair that decides whether a stored assistant is still current: its version and
-    /// the hash of its system prompt. `None` means the assistant is not stored at all.
+    /// The pair that decides whether an org's stored assistant is still current: its
+    /// version and the hash of its system prompt. `None` means that org has not stored it
+    /// — whether or not another org holds a row with the same id (S-183).
     pub fn assistant_fingerprint(
         &self,
+        org_id: i64,
         id: &str,
     ) -> Result<Option<(Option<String>, Option<String>)>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT version, prompt_sha256 FROM assistants WHERE id = ?1",
-                params![id],
+                "SELECT version, prompt_sha256 FROM assistants WHERE org_id = ?1 AND id = ?2",
+                params![org_id, id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
@@ -750,6 +887,18 @@ impl Db {
         Ok(())
     }
 
+    /// Whether SQLite reads `text` as a date — asked of SQLite, not worked out beside it.
+    /// Retention is `julianday(created_at) < julianday('now', …)`, and for a date SQLite
+    /// cannot read that comparison is NULL, which is never true: a call stored with one
+    /// would be kept for ever. So this is the question to ask of a `created_at` before it
+    /// is stored (S-180), and the answer is the engine's own, whatever version it is.
+    pub fn reads_as_date(&self, text: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT julianday(?1) IS NOT NULL")?
+            .query_row(params![text], |r| r.get(0))?)
+    }
+
     /// Enforce retention: drop calls older than `keep_days`, then drop everything past the
     /// newest `max_calls`. Returns how many `calls` rows went — the child rows that follow
     /// them are not a second number the caller has to explain.
@@ -757,6 +906,12 @@ impl Db {
     /// A call with no `created_at` has an unknown age, so the age sweep leaves it alone
     /// rather than guess it is old. The `max_calls` sweep sorts it last, since unknown
     /// recency is not recency.
+    ///
+    /// A call whose `created_at` is there and is not a date SQLite can read is a different
+    /// thing (S-180), and it goes, whatever date it claims: the age sweep below can never
+    /// reach it, so leaving it is keeping it for ever, which D-5 does not allow anybody.
+    /// Nothing stores such a date any more (`sync::store`); this is for the rows a build
+    /// from before that left behind, and they are counted apart so the report can say so.
     ///
     /// A purge takes the call and everything keyed to it. Three tables hold a `call_id`
     /// and only `tool_calls` used to be swept, so a purged call left its `pattern_labels`
@@ -772,9 +927,16 @@ impl Db {
         org_id: i64,
         keep_days: i64,
         max_calls: Option<i64>,
-    ) -> Result<usize> {
+    ) -> Result<Purged> {
         let tx = self.conn.transaction()?;
-        let mut gone = tx.execute(
+        let unreadable = tx.execute(
+            "DELETE FROM calls
+              WHERE org_id = ?1 AND created_at IS NOT NULL
+                AND julianday(created_at) IS NULL",
+            params![org_id],
+        )?;
+        let mut gone = unreadable;
+        gone += tx.execute(
             "DELETE FROM calls
               WHERE org_id = ?1 AND created_at IS NOT NULL
                 AND julianday(created_at) < julianday('now', ?2)",
@@ -805,7 +967,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
-        Ok(gone)
+        Ok(Purged { calls: gone, unreadable })
     }
 
     /// The other half of an org's retention. `purge_calls` takes the call and every row

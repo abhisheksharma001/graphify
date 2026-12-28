@@ -54,6 +54,9 @@ pub struct Report {
     pub gone: usize,
     /// Matched calls with no `created_at`: no way to say when they age out. Not exported.
     pub undated: usize,
+    /// Matched calls whose `created_at` is not a date the database can read (S-180):
+    /// stored before that was refused, and removed by the next purge. Not exported.
+    pub unreadable: usize,
     pub keep_days: i64,
 }
 
@@ -105,6 +108,16 @@ impl fmt::Display for Report {
                 "\nnot exported: {} matched call{} (no created_at, so no date it ages out on)",
                 self.undated,
                 s(self.undated)
+            )?;
+        }
+        if self.unreadable > 0 {
+            write!(
+                f,
+                "\nnot exported: {} matched call{} (created_at is not a date the database can \
+                 read; the next sync or import removes {})",
+                self.unreadable,
+                s(self.unreadable),
+                if self.unreadable == 1 { "it" } else { "them" }
             )?;
         }
         Ok(())
@@ -176,7 +189,9 @@ pub fn run(db: &Db, org: &str, pattern: &str, out: &mut impl Write) -> Result<Re
         "SELECT c.id, c.created_at, c.assistant_id, c.assistant_version, c.ended_reason,
                 c.ended_group, c.transferred, c.duration_s, c.transcript, c.slim,
                 c.tool_calls IS NOT NULL,
-                c.created_at IS NOT NULL AND julianday(c.created_at) < julianday('now', ?3)
+                CASE WHEN c.created_at IS NULL THEN 0
+                     WHEN julianday(c.created_at) IS NULL THEN 2
+                     WHEN julianday(c.created_at) < julianday('now', ?3) THEN 1 ELSE 0 END
            FROM calls c
           WHERE c.org_id = ?2
             AND EXISTS (SELECT 1 FROM pattern_matches m
@@ -201,11 +216,20 @@ pub fn run(db: &Db, org: &str, pattern: &str, out: &mut impl Write) -> Result<Re
             report.undated += 1;
             continue;
         };
-        if r.get::<_, bool>(11)? {
-            report.aged_out.push(id);
-            continue;
+        match r.get::<_, i64>(11)? {
+            export::PAST_RETENTION => {
+                report.aged_out.push(id);
+                continue;
+            }
+            // A date the database cannot read is one retention cannot age (S-180). The
+            // purge removes the call; until it has run, the call is not a case.
+            export::UNREADABLE => {
+                report.unreadable += 1;
+                continue;
+            }
+            _ => {}
         }
-        // A date nobody can read is a date nobody can age: treated as no date at all.
+        // A date this build cannot read is a date nobody can age: treated as no date at all.
         let Ok(created) = DateTime::parse_from_rfc3339(&created_at) else {
             report.undated += 1;
             continue;

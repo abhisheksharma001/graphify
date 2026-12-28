@@ -8269,6 +8269,7 @@ read against a real account, by the owner, saved (scrubbed) as that connector's 
 | WS-E | Patterns across providers | S-150 … S-154 | after S-101 |
 | WS-F | Packaging and docs | S-160 … S-164 | now |
 | WS-G | What the research justifies | S-170 … S-173 | after S-102 |
+| WS-H | Security: what the review of 2026-12-28 found | S-180 … S-186 | now |
 
 ---
 
@@ -12443,10 +12444,10 @@ built"). No `engine/src` change, no dependency, `Dockerfile` and `ci.yml` unedit
   `aarch64-` and `x86_64-apple-darwin` — packs each with `scripts/package.sh`, runs the
   packed binary's `version` where the runner can, and attaches archive + `.sha256` to the
   run. `image` builds the existing `Dockerfile` for `linux/amd64` with `push: false`.
-- **Publishing is two more jobs and two conditions.** `publish-image` (to
+- **Publishing is two more jobs and three conditions.** `publish-image` (to
   `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`) and `publish-release` (a
-  **draft** GitHub release with the archives) run only when the ref is a `v*` tag **and**
-  the repository variable `RELEASE_PUBLISH` is exactly `true`. Until an owner sets it, a
+  **draft** GitHub release with the archives) run only on a push
+  (S-185), when the ref is a `v*` tag **and** the repository variable `RELEASE_PUBLISH` is exactly `true`. Until an owner sets it, a
   tag is a dry run. The top-level token is `contents: read`; only those two jobs ask for
   more.
 - **`scripts/package.sh <target>`** refuses a binary that does not contain the name of
@@ -13427,3 +13428,1069 @@ tabled; no console error, no failed request, no 4xx.
   say which line a turn is.
 - **The drawer's two lists (tool calls, transcript) are still two lists** (S-110, Not done).
 - **No PDF of the waterfall.**
+
+---
+
+## WS-H — Security
+
+What an independent security review of the branch found on 2026-12-28, one step per
+finding or tightly related group, most severe first. Each finding was reproduced or read
+back to its code path before anything was changed; one that did not hold would have been
+written down here as refuted and left alone. None was. Every fix refuses rather than
+guesses, and every Must-never stands as it stood.
+
+### S-180 — A date nobody can read is not stored, and does not outlive retention `[Rust]` ☑
+**Depends on:** S-138. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 1, High;
+**confirmed** by running the review's own files). **Change:** a `created_at` that this
+build and SQLite cannot both read is never stored, by any source; a call already stored
+with one is removed by the next purge, which says how many; neither export fails on one;
+the dashboard draws one as "—". **Must not:** clamp or rewrite a date (S-138's rule);
+leave a path to `upsert_call` without the check; delete anything retention was not
+already meant to reach.
+
+**Files (as built):** `engine/src/db.rs` (`reads_as_date`, `Purged`, the sweep in
+`purge_calls`), `engine/src/sync.rs` (`readable`, `NotStored`, `store`, two `Report`
+fields), `engine/src/import.rs` (`Reader::instant`, the check in `land`, one `Report`
+field), `engine/src/export.rs` and `engine/src/regression.rs` (a three-way age column, a
+counter each), `engine/src/server.rs` (`purged_unreadable` in the upload's answer),
+`engine/tests/dates.rs` (new, 10 tests), `engine/tests/upload.rs` (+1),
+`engine/tests/db.rs` and `engine/tests/dashboard.rs` (`.calls` on the purge's count);
+`ui/src/format.ts` (`when`), its seven callers (`CallTable`, `CallDrawer`, `Overview`,
+`patterns/Patterns`, `pdf/calls`, `pdf/pattern` twice), `ui/src/dates.test.tsx` (new, 3
+tests); `README.md`, `docs/backlog/bugs.md`. **No migration.**
+
+**What was wrong.** Retention is `julianday(created_at) < julianday('now', '-14 days')`,
+and for a date SQLite cannot read `julianday()` is NULL: the comparison is never true and
+the row is never purged. The shared instant parser produced two such dates from input
+RFC 3339 allows — a leap second (`…T23:59:60Z`, written back as `…:60.000Z`) and an
+instant whose year leaves 0000–9999 in UTC (`9999-12-31T23:59:59-23:59` is written
+`+10000-01-01T23:58:59.000Z`, which chrono itself cannot read back). A pulled call's
+`created_at` was stored verbatim and never asked about at all. The same NULL was read as
+a `bool` by both exports, so one such row failed `graphify export` and `export --pattern`
+for its whole org, and `Intl.DateTimeFormat.format` threw on it in the browser.
+
+**As built.**
+- **`sync::store` asks.** `sync::readable` is two questions, both put to the reader
+  concerned rather than re-derived: does this build parse it as an RFC 3339 instant, and
+  does SQLite read it as a date (`Db::reads_as_date`, one cached `SELECT julianday(?1) IS
+  NOT NULL`). A call that fails either is not written, nor are its tool rows. A pull
+  reports it on its own line — `not stored: N call(s) whose created_at cannot be read as a
+  date` — and stores the rest, as S-138 does for a future date. A call with **no**
+  `created_at` is not this rule's and is stored as before.
+- **An import refuses the file**, with the record and the reason, before the org
+  `--create` would make exists: `record 2: created_at is "2020-01-01T00:00:60Z", a leap
+  second (:60), which the database cannot read as a date; a call it cannot date would
+  never age out`, or `… which is year 10000 in UTC; a stored instant has a year from 0000
+  to 9999`. The year rule is on all three instants (`created_at`, `started_at`,
+  `ended_at`): `+10000-…` in `started_at` stopped the export too, seen before the fix.
+  `import::land` puts every `created_at` to the database before it writes anything, so a
+  file stays all or nothing even if the parser and SQLite ever disagree.
+- **The purge removes what is already there.** `purge_calls` first deletes the org's
+  calls whose `created_at` is set and reads as no date, then does what it always did;
+  the children go in the same orphan sweep. It returns `Purged { calls, unreadable }`,
+  and the first report line of a sync or an import says so only when there were any:
+  `org leak: imported 1, 2 total, purged 2 (2 of them had a date the database cannot
+  read)`. The upload's answer carries the same number as `purged_unreadable`.
+- **The exports count instead of failing.** Their age column is now three-way, decided by
+  SQLite in one expression (`export::AGE_SQL`): inside the window, past it, or unreadable.
+  An unreadable call is not exported — nobody can say it is inside the window — and is
+  counted: `not exported: 2 calls (created_at is not a date the database can read; the
+  next sync or import removes them)`.
+- **The dashboard** formats a stored instant through `format.when`, which is the dash for
+  one a `Date` cannot hold. One bad row costs one cell its date.
+
+**How many rows this deletes.** On the scratch databases the review's reproductions left
+behind: **5** — 2 in the CLI org `leak`, 1 in `year`, 2 in the org the upload filled —
+each reported by the line above. **The owner's own database was not opened by this
+step.** Its count is the number in brackets on the first line of the next `graphify sync`
+or `graphify import` for each org; no brackets means none. Every such row is one D-5
+already said should be gone: a date SQLite cannot read is not a recent date, it is a row
+the 14-day sweep could never see.
+
+**Breaks:** seen red before the fix (the tree at 48bcf4b with only the tests added), and
+the last one with its guard switched off afterwards:
+
+| # | break | went red |
+|---|---|---|
+| 1 | the import takes a leap second / a year-10000 `created_at` | `a_created_at_the_database_cannot_read_refuses_the_whole_file`: `a file with created_at 2020-01-01T00:00:60Z was imported` |
+| 2 | `+10000-…` is written for `started_at` / `ended_at` | `an_instant_that_cannot_be_read_back_is_refused_on_every_key` |
+| 3 | an accepted date is one SQLite cannot read | `whatever_an_import_accepts_is_a_date_sqlite_reads`: `stored as 2020-01-01T00:00:60.000Z, which SQLite cannot read` |
+| 4 | `store` does not ask | `a_pulled_call_whose_date_cannot_be_read_is_reported_and_not_stored`: 7 ids stored, 2 expected; `one_unreadable_date_is_said_in_the_singular` |
+| 5 | the purge leaves them | `the_purge_removes_stored_rows_whose_date_cannot_be_read_and_says_how_many`: `purged 1` for `purged 3 (2 of them …)`; `a_sync_purges_them_too_and_an_ordinary_purge_reads_as_before` |
+| 6 | the export reads NULL as a flag | `an_export_leaves_out_a_call_it_cannot_date_and_does_not_fail`: `Invalid column type Null at index: 35` |
+| 7 | the regression set does | `a_regression_set_leaves_out_a_call_it_cannot_date_and_does_not_fail`: `… at index: 11` |
+| 8 | the upload route takes the file | `an_upload_with_a_date_the_database_cannot_read_is_refused_whole`: `200` for `400` |
+| 9 | (UI) the date is handed to `Intl` | `the calls table draws a row whose date cannot be read…`: `RangeError: Invalid time value` at `CallTable.tsx:74` |
+| 10 | `land` does not ask before writing (`false &&`) | `land_asks_the_database_before_it_writes_anything` |
+
+**Verified:** `cargo test -q` 692 passed, 0 failed, over 46 suites (681 before); clippy
+clean; `pnpm build` clean, `pnpm test` 152 passed over 15 files (149 before). **By hand,**
+on scratch databases with the binary before and after: the review's two files by the
+command and its upload by the route were stored before and are refused after; the fixed
+binary pointed at the databases the unfixed one left exports them (`exported 1 call`,
+`not exported: 2 calls (…)`) and its next import removes them with the count above.
+
+**Learned:**
+- **Two parsers, one column.** chrono reads `:60` and offsets to ±23:59 and writes years
+  past 9999 with a sign it will not read back; SQLite reads none of those, and reads a
+  bare date and a negative year that chrono does not. Neither is wrong. A rule that
+  re-implements either grammar is a third thing that can drift, so the rule asks both.
+- **"All or nothing" has to be re-proved when a second check appears.** `store` skipping
+  a record is right for a pull and would have been a half-written file for an import; the
+  check in `land` exists for that and has a test that hands `land` a record `check` never
+  saw.
+- **Every existing report line still reads as it did** when there is nothing to say. The
+  tests that hold those lines to the character (`import`, `csv`, `upload`, `source`,
+  `sync`, `demo`) were not touched.
+
+**Choices made for the owner:**
+- **Refuse, not repair.** `23:59:60` is not rewritten to `23:59:59` or to the next
+  second: that is a date nobody sent (S-138's reasoning).
+- **A pull also requires an RFC 3339 instant**, not only a date SQLite reads. A bare
+  `2026-12-27` passes SQLite and nothing else here can place it on a chart or compare it
+  with the clock. Every source is already held to the fixed-width UTC form by the
+  conformance kit, so no connector in the tree is affected.
+- **The purge deletes an unreadable row whatever it claims to be dated**, recent included.
+  It cannot be told apart from an old one, and only a build from before this step could
+  have stored it.
+- **A leap second in `started_at` / `ended_at` is still accepted.** Retention does not
+  read those, nothing in the engine or the dashboard formats them, and refusing them
+  would make an export fail on rows already stored that way.
+- **An unreadable call is left out of an export, counted, rather than failing it.** The
+  export is otherwise all or nothing; this row is one the next purge deletes.
+- **The dashboard draws the dash**, not the raw text and not an error.
+
+**Not done:**
+- **A call with no `created_at` at all still never ages by date** (only by `max_calls`).
+  An import cannot produce one; a pull source could. Whether the purge should take those
+  too is a deletion the owner has not asked for — an open question.
+- **`started_at` / `ended_at` from a pull are stored unchecked**, as before. One that is
+  not RFC 3339 makes that org's export refuse with the call named (S-136's all-or-nothing),
+  until retention removes the call.
+- **Rows already stored with `+10000-…` in `started_at`** are not rewritten; their
+  `created_at` is readable, so retention removes them within the window.
+- **No error boundary in the UI.** The formatter is guarded at its seven call sites; a
+  boundary around each screen is a separate change in files another step is working in.
+- **`docs/connectors.md` is unchanged**: its checklist already asks for the stricter
+  fixed-width UTC form.
+
+### S-181 — The API answers only its own dashboard `[Rust]` ☑
+**Depends on:** nothing. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 2, High;
+**confirmed** twice: by the review's own `curl` lines, and by a real browser in which a page
+on another origin submitted a form). **Change:** every request must be addressed to a
+host this server answers to; every request that can change anything must also come from
+the dashboard's own origin and be sent as `application/json`. A session excuses none of
+it. Started where other machines can reach it with no password, `serve` says so.
+**Must not:** refuse to start on `0.0.0.0` (the image binds it by design; the owner's
+call); break the dashboard, the CLI, the MCP server, the dev proxy, or a container reached
+through `localhost`; read a forwarded-host header; send any CORS header.
+
+**Files (as built):** `engine/src/origin.rs` (new: `Hosts`, `check`, `exposed`, `shown`,
+`ALLOWED_HOSTS_VAR`), `engine/src/lib.rs` (the module), `engine/src/server.rs`
+(`App.hosts`, `App::answering_to`, `own_requests_only` laid over the whole router, and
+`serve` reading the list and printing the warning), `engine/tests/origin.rs` (new, 18
+tests), `engine/tests/server.rs` (two helpers now say `application/json`, as the
+dashboard does), `README.md`, `docker-compose.yml` (one pass-through line),
+`docs/backlog/bugs.md`. **No migration. No UI change:** `ui/src/api.ts` already sent
+`content-type: application/json` on every write.
+
+**What was wrong.** D-9 says "unset → localhost only", and the only thing making that so
+was the bind address. A loopback port is reachable by every page open in a browser on the
+same machine, and the API asked nothing about where a request came from. Two ways in:
+- **A form on another site.** `POST /api/jobs/{id}/go` takes no body, so nothing about a
+  cross-site form POST failed to parse. A job parked on its price was approved by a page
+  the operator merely had open — a model call without the operator's go, which is a
+  Must-never. `stop`, `apply`, `copy`, `check` and the key test were reachable the same
+  way.
+- **DNS rebinding.** A page whose author re-points its own name at 127.0.0.1 is, to the
+  browser, the dashboard's origin: the whole API, read and write, every stored call.
+
+**As built.** One function, `origin::check`, in one layer (`own_requests_only`) around
+the whole router — the API, the login, and the dashboard's own files — ahead of the
+session check and every handler:
+1. **Addressed to this server (every request).** Exactly one `Host` (and the request
+   line's own host when it carries one; the two must agree) that is `localhost`, an
+   address in 127.0.0.0/8, `[::1]`, the host of `GRAPHIFY_BIND`, or a name listed in the
+   new **`GRAPHIFY_ALLOWED_HOSTS`** (comma-separated; no scheme, port or wildcard; empty
+   by default). Compared whole and lower-cased, an IPv6 address in one spelling:
+   `localhost.attacker.example`, `127.0.0.1.attacker.example`, `[::ffff:127.0.0.1]`,
+   `localhost.` and `user@localhost` are not loopback. Otherwise **403**, naming the host
+   and the variable.
+2. **From this origin (every method but GET, HEAD, OPTIONS).** An `Origin`, when there is
+   one, must be `http(s)://` + exactly the request's own host and port; a
+   `Sec-Fetch-Site`, when there is one, must be `same-origin` or `none`. Otherwise
+   **403**. A client that is not a browser sends neither and is held to rules 1 and 3.
+3. **JSON (the same methods).** `Content-Type: application/json` (any case, parameters
+   allowed), body or no body. Otherwise **415**. A form cannot send it, and a script on
+   another origin cannot without a preflight this server never grants.
+- **A list that cannot be read stops `serve`** before it binds, naming the variable and
+  the entry: somebody who wrote `https://calls.example.com` meant to allow a host.
+- **The warning.** Bound to anything but loopback with no password, `serve` prints three
+  lines on standard error (`warning: graphify is listening on 0.0.0.0, which other
+  machines may be able to reach, and no password is set. …`) and serves.
+- **A refusal quotes at most 80 characters** of the header it refused (`origin::SHOWN`).
+
+**Breaks:** the 18 tests against the router with the layer taken out: **11 red, 7 green**
+(the seven are the allowed cases and the pure ones). Then each guard on its own:
+
+| # | break | went red |
+|---|---|---|
+| 1 | no layer at all | 11, among them `a_parked_job_is_not_approved_from_another_site`: `the form was answered: {"id":1,"status":"running"}`, 200 for 403 |
+| 2 | rule 1 off: any host is answered | 6: `a_request_for_another_host_reaches_nothing`, `a_host_that_only_resembles_loopback_is_refused`, `a_listed_host_is_answered_and_its_neighbours_are_not`, `a_session_does_not_excuse_a_request`, `the_bind_host_is_answered…`, `the_binary_warns_and_serves…` |
+| 3 | loopback matched by prefix | `a_host_that_only_resembles_loopback_is_refused` |
+| 4 | the request line's host is not looked at | `a_request_that_names_no_host_or_two_is_refused` |
+| 5 | a second `Host` header is ignored | the same |
+| 6 | the host is checked on writes only | 7, among them `a_request_for_another_host_reaches_nothing` |
+| 7 | `Origin` is not looked at | 4: `a_parked_job_…`, `a_write_from_another_origin_is_refused_and_changes_nothing`, `a_session_does_not_excuse_a_request`, `a_refusal_quotes_a_short_piece_of_what_it_refused` |
+| 8 | `Origin` compared by host, not host and port | `a_write_from_another_origin_is_refused_and_changes_nothing` |
+| 9 | `Sec-Fetch-Site` is not looked at | 3: `a_parked_job_…`, `a_write_from_another_origin_…`, `a_session_does_not_excuse_a_request` |
+| 10 | `same-site` is allowed | `a_write_from_another_origin_is_refused_and_changes_nothing` |
+| 11 | any content type | `a_parked_job_…`, `a_write_that_is_not_json_is_refused` |
+| 12 | a missing `Content-Type` is let through | the same two |
+| 13 | no warning at start | `an_open_port_with_no_password_is_said`, `the_binary_warns_and_serves_and_refuses_a_list_it_cannot_read` |
+| 14 | the whole refused value is said back | `a_refusal_quotes_a_short_piece_of_what_it_refused` |
+
+**Verified:** `cargo test -q` 710 passed, 0 failed, over 47 suites (692 before); clippy
+clean. Each thing that had to keep working has a test that sends it over a real socket:
+the dashboard's own page, read and writes (`the_dashboards_own_requests_are_answered`); a
+script with no browser headers (`a_client_that_is_not_a_browser_is_answered`); every
+loopback name on any port; **the container** — the binary started with
+`GRAPHIFY_BIND=0.0.0.0`, reached through `localhost`, warning on standard error
+(`the_binary_warns_and_serves…`); a listed name; the dev proxy
+(`the_dev_proxy_is_one_origin`). The CLI and the MCP server speak no HTTP and are
+untouched (`tests/mcp.rs` and the CLI suites pass unchanged). **By hand, before and
+after,** on scratch databases with a brain that is a shell script:
+- the review's `curl` lines: the form POST to `/api/jobs/1/go` under a foreign `Origin`
+  answered `200 {"id":1,"status":"running"}` and the brain logged `GO received`; now
+  `403`, the job is still `waiting`, the brain was never told. A foreign `Host` read the
+  call list and made an org; now `403` both, nothing made.
+- **a real browser** (Chromium under Playwright): a page served from another origin
+  submitted a form to the parked job's `go`. Before: answered 200, job `done`, `GO
+  received`. After: answered 403 (`origin: http://localhost:34457`, `sec-fetch-site:
+  cross-site`), job `waiting`. In the same run the dashboard itself was clicked through
+  all six tabs and made three writes with its own forms (add an org 201, save limits 200,
+  upload a file 200): no console error, no failed request, no refusal.
+
+**Learned:**
+- **The hole was the routes with no body.** Every route that takes JSON already turned a
+  form away, because the extractor wants the content type. The ones that take nothing —
+  `go`, `stop`, `apply`, the key test — had nothing to fail on, and `go` is the one that
+  spends money. Rule 3 is on the method, not the route, so a body-less route added later
+  is covered without anybody remembering to.
+- **`localhost` and `127.0.0.1` are different origins to a browser** and both are this
+  server. The test page was served from `localhost:<port>` against a dashboard on
+  `127.0.0.1:<port>` and Chromium marked it `cross-site`.
+- **`Sec-Fetch-Site: same-site` is not "close enough" on loopback**: every other program
+  on the machine with a web page is the same site as `localhost`. That is also the one
+  case the session cookie never covered — `SameSite=Strict` is about sites, a page on
+  another port is the same site and is sent the session — so a password did not close
+  this for a neighbour on the same machine. Rule 2 does, with or without one.
+- **Two existing helpers posted with no content type** (`tests/server.rs`); the dashboard
+  never did. They now send what the dashboard sends.
+
+**Choices made for the owner:**
+- **Rule 1 is on every path**, the dashboard's files and the login included, not only
+  `/api`: a rebound page that can load the dashboard's script is already too far in.
+- **`same-site` and any `Sec-Fetch-Site` value this does not know are refused**, not only
+  `cross-site` — stricter than asked, for the reason above.
+- **`application/json` is required on a write with no body too.** One rule with no
+  exceptions; a script of the owner's that calls `POST …/apply` with `curl` now needs
+  `-H 'Content-Type: application/json'` (README says so).
+- **A port is not part of the host rule** (`-p 8080:3737` is legitimate), but an `Origin`
+  must match the request's host *and* port.
+- **An address that is not loopback and not the bind host must be listed**, even when
+  bound to `0.0.0.0`: reaching the dashboard as `http://192.168.1.20:3737` needs
+  `GRAPHIFY_ALLOWED_HOSTS=192.168.1.20`. Closed by default.
+- **403 for rules 1 and 2, 415 for rule 3**, each with a sentence saying what to change.
+- **A malformed list is fatal at start**, not ignored and not partly applied.
+- **A read is held to rule 1 only.** No GET handler writes (all 14 were read for it), and
+  another site cannot read the answer because no response carries a CORS header — held
+  by `a_read_from_another_site_is_answered_and_is_never_made_readable_there`.
+
+**Open, for the owner:**
+- **The image binds `0.0.0.0` and starts with no password.** Compose requires a password
+  and publishes on 127.0.0.1, so that path is closed; `docker run -p 3737:3737` with no
+  `GRAPHIFY_PASSWORD` puts every stored call on the network. This step warns and serves,
+  as instructed. Whether `serve` should refuse a non-loopback bind without a password (or
+  the image should) is the owner's decision.
+- **Should any address literal be answered when bound to `0.0.0.0`?** A rebound request
+  always arrives under a *name*, so answering to every IP literal would not reopen
+  rebinding and would spare LAN users the variable. Left closed because the instruction
+  was loopback, the bind host, or the list.
+
+**Not done:**
+- **No CSRF token.** The three rules do not need one, and a token would be a second thing
+  for the dashboard to carry.
+- **No TLS, no forwarded-host support.** A proxy must pass the `Host` it was asked for.
+- **The session cookie is unchanged** (`SameSite=Strict; HttpOnly`; S-12, S-46).
+
+### S-182 — A hostile argument gets an answer, not a crash `[Rust]` ☑
+**Depends on:** S-170 (the MCP server). **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review
+findings 3, Medium, and 10, Low; **confirmed** by running the review's own lines against
+the binary built from 48bcf4b). **Change:** no value of `window`, `last`, `since` or
+`until` panics; each that cannot be meant is refused in words, by the HTTP API (400) and
+by every MCP tool (`isError`). The MCP server answers the next line whatever the last one
+was, reads no more than a megabyte of one, and `last` has a largest value. **Must not:**
+answer about a different selection than was asked (no silent clamp of a value somebody
+sent); let the MCP module reach anything it could not reach before (S-170's source guard
+still passes); write anything but answers to standard output.
+
+**Files (as built):** `engine/src/queries.rs` (`parse_window`, `MAX_WINDOW`,
+`Filters::floor`, `instant`, `count`, `page`, `MAX_LAST`, `pattern_counts_whole`),
+`engine/src/mcp.rs` (`read_line`, `serve`, `guarded`, `MAX_LINE`, the `last` schema, one
+unit test), `engine/tests/hostile.rs` (new, 12 tests), `README.md`,
+`docs/backlog/bugs.md`. **No migration. No UI change.**
+
+**What was wrong.** Every reader shares one filter parser, and three values any caller
+can send made it panic: a `window` ending in a multi-byte character (the unit was cut off
+by *byte*), one too large to be a duration (`Duration::days` panics), and one large
+enough to carry `now - window` off the calendar. Over HTTP that dropped the connection.
+`graphify mcp` had nothing between a tool and `main`, so the server exited 101 and every
+later request went unanswered — and one line that was not UTF-8 ended it too, through
+`BufRead::lines`. A line of any length was read into memory first. And `last` was cast
+from `usize` to SQLite's `i64`: 18446744073709551615 is -1, and `LIMIT -1` is every row.
+
+**As built.**
+- **`parse_window`** takes the unit off with `strip_suffix` and builds the span with
+  `try_hours` / `try_days`. A window is **at most a century** (`MAX_WINDOW`, 36,525
+  days): `window 300000000d is longer than a window may be, which is 36525 days`.
+  `floor` subtracts with `checked_sub_signed` as a second lock; it cannot be reached
+  while the first holds, and was seen to hold on its own with the first taken away.
+- **`last` is at most `MAX_LAST`, 100,000.** The parser refuses more — `last may be at
+  most 100000: it is how many of the newest calls to take, not a way to ask for all of
+  them` — digits too long for the type included. Where `last` becomes a `LIMIT` it goes
+  through `page`, which never passes more than `MAX_LAST`, so a filter built in code
+  cannot ask for everything either. The MCP tool that counts over the whole selection
+  now asks for that by name (`pattern_counts_whole`) and not with `i64::MAX` as a `last`.
+  The tools' schema says `"maximum": 100000`, held equal to the constant by a test.
+- **`since` / `until`** outside years 0000–9999 once written in UTC are refused (found
+  while fixing; S-180's rule, on the way out as well as in).
+- **The MCP loop** reads bytes up to a newline and keeps at most `MAX_LINE` (1 MiB) of
+  them; a longer line is read past and answered `-32700` naming the limit, a line that is
+  not UTF-8 is answered `-32700`, both with `id: null`, and the next line is read. A tool
+  runs inside `guarded`: a panic in one is an `isError` answer with a fixed sentence
+  (the panic's own text goes to standard error, not to the client) and the server goes on.
+
+**Breaks:** the 12 new tests against the tree with only the two constants declared: **11
+red** (the twelfth was sharpened afterwards so it too tells the two apart). Then each
+guard on its own:
+
+| # | break | went red |
+|---|---|---|
+| 1 | the unit is cut off by byte, as it was | `a_window_nobody_can_mean_is_refused_by_every_tool`, `…is_a_400_on_every_route_that_takes_one`, `the_binary_outlives_every_line_the_review_sent_it` |
+| 2 | the duration built with the constructors that panic | the same three |
+| 3 | a window has no longest length | the first two |
+| 4 | the floor subtracted unchecked, cap in place | none — unreachable, as intended; with **3 and 4 together** the same three as (1), `DateTime - TimeDelta overflowed` |
+| 5 | `last` has no largest value in the parser | `a_last_too_large_is_refused_and_never_means_everything`, `a_last_too_large_is_a_400_and_never_every_call`, `the_binary_outlives…` |
+| 6 | `last` is cast, not capped, on its way to `LIMIT` | `a_filter_built_in_code_cannot_ask_for_everything_either`: 100001 rows for 100000 |
+| 7 | an instant may leave years 0000–9999 | `a_since_or_until_outside_the_calendar_is_refused`, `a_since_outside_the_calendar_is_a_400_and_not_every_call` |
+| 8 | a line that is not UTF-8 ends the server | `a_line_that_is_not_utf8_is_answered_and_the_next_one_is_read`, `the_binary_outlives…` |
+| 9 | a line has no longest length | `a_line_longer_than_the_limit_is_refused_and_not_kept`, `a_line_with_no_end_is_one_refusal` |
+| 10 | a panic in a tool is not caught | `mcp::tests::a_tool_that_panics_is_an_error_and_not_the_end_of_the_server` |
+| 11 | the MCP count is over the dashboard's page of 200 | `pattern_counts_count_every_call_of_the_selection` (S-170's own test) |
+| 12 | the schema does not say the maximum | `the_schema_says_how_large_last_may_be` |
+
+**Verified:** `cargo test -q` 723 passed, 0 failed, over 48 suites (710 before); clippy
+clean. **By hand, before and after,** the review's lines against both binaries on a
+database of 240 synthetic calls:
+
+| input | before | after |
+|---|---|---|
+| MCP `window: "é"`, then a ping | exit 101, nothing answered | `isError`: `window é must end in h or d`; ping answered; exit 0 |
+| MCP `window: "9223372036854775807d"` / `"300000000d"` | exit 101 | `isError`: `…longer than a window may be, which is 36525 days`; ping answered |
+| MCP `\xff\xfe`, then a ping | exit 1, `stream did not contain valid UTF-8` | `-32700`, then the ping; exit 0 |
+| MCP one 64 MiB line, then a ping | answered after holding it: peak 137 MiB | `-32700` naming the limit: peak 13 MiB |
+| MCP / HTTP `last: 18446744073709551615` | 240 calls (the page is 200) | refused, naming 100000 |
+| HTTP `window=%C3%A9` and the two others, on four routes | `Empty reply from server`, 11 panics logged | 400 with the sentence, 0 panics |
+
+**Learned:**
+- **A cast is not a bound.** `as i64` on a count that came from outside is a number the
+  type chose. The parser now says no, and the place the number is used does not trust
+  that the parser was the way in.
+- **`lines()` is two decisions nobody made**: how long a line may be, and that a bad byte
+  is fatal. Both belong to the protocol, so the loop reads bytes and says what it does
+  with each.
+- **A test that passes before the fix is not a test of it.** `a_line_with_no_end…` was
+  green against the old loop — it got a `-32700` for the wrong reason, after reading two
+  megabytes. It now asks for the limit to be named.
+- **`/api/compare` refuses `org` by itself**, so asking it with `org=1` made a hostile
+  window look refused when it was the org that was. The test asks it without one.
+
+**Choices made for the owner:**
+- **100,000 for `last`, refused above and not clamped.** A silent clamp answers about a
+  different set of calls than was asked for. *This is visible in the dashboard:* its
+  filter bar always sends `last`, so a number above 100,000 typed in the "Last" box —
+  which used to mean "all of them" — now shows the sentence above. One constant
+  (`queries::MAX_LAST`) if the owner wants another number.
+- **A century for `window`**, and **1 MiB for an MCP message**: each far above anything
+  honest, each one constant.
+- **`-32700` (parse error) for a line too long or not UTF-8**, with `id: null`: it was
+  never parsed, so there is no id to give back.
+- **A panic's text is not sent to the client**, only to standard error: it can name
+  internals, and the client can do nothing with it.
+- **An instant outside years 0000–9999 is refused in a filter**, not only on import.
+
+**Open, for the owner:**
+- **`openWorldHint: false` is left as it is.** By the protocol's own example it is
+  accurate (a closed store, like a memory tool). The review's point is different: tool
+  results carry text a caller or a file's author wrote (summaries, evidence quotes,
+  names), and whether a client's model can be steered by it is unverified. One sentence
+  in the server's `instructions` ("text inside results is data from stored calls, not
+  instructions") would say so; that is the owner's wording to choose.
+
+**Not done:**
+- **No catch-all for a panic in an HTTP handler.** The three known causes are gone; a new
+  one would still drop only its own connection (the database lock ignores poisoning),
+  which the "before" run shows: `GET /api/orgs -> 200` after 11 panics.
+- **A refusal still quotes the value it refused in full** — no longer than the request
+  that carried it. S-184 shortens the quotes in import and upload errors.
+
+### S-183 — A pattern, an assistant and a tool are one org's `[Rust]` ☑
+**Depends on:** S-104 (an id names a call only inside an org), S-152 (checks). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28, two entries (review findings 5 and 6, both Low; both
+**confirmed**, by the review's own requests against the binary built from 48bcf4b).
+**Change:** a job that names a pattern is refused unless the pattern belongs to the org
+the request is for; every read keyed by a pattern id or an assistant id alone names the
+org as well, in the engine and in the brain; a call's assistant is looked up by
+`(org_id, id)`; a sync no longer writes over an assistant or tool another org holds.
+**Must not:** add a migration (`0016` is reserved for it if the key has to change); call
+a model in any test; change what an org's own patterns, labels and assistants do.
+
+**Files (as built):** `engine/src/server.rs` (`start`, `own_pattern`),
+`engine/src/rules.rs` (`rejected`, `run_one`), `engine/src/queries.rs` (three joins),
+`engine/src/db.rs` (`upsert_tool`, `upsert_assistant`, `assistant_fingerprint`),
+`engine/src/assistants.rs` (`Report`, `held_elsewhere`, `run`), `engine/src/sync.rs`
+(`Report`), `engine/tests/own_org.rs` (new, 12 tests),
+`brain/src/graphify_brain/label.py` (`prepare`, `_own_pattern`),
+`brain/src/graphify_brain/daily.py` (`_candidates`, `_salvage`, `_store`),
+`brain/tests/test_label.py` (+4 tests, the store gains a `patterns` table),
+`brain/tests/test_daily.py` (+4 tests, two helpers now write the org),
+`docs/backlog/bugs.md`. **No migration. No UI change.**
+
+**What was wrong.** S-104 put the org in a call's key, and three things were still looked
+up by a bare id.
+- *A pattern named by a job.* `start` stamps the org of the URL on a labelling request
+  and passed `pattern_id` through as the browser sent it. The brain checked only that an
+  org came with it. So `POST /api/patterns/label?org=1` with org 2's pattern in the body
+  was started, priced, and on a go stored its labels as `pattern_labels(<org 2's
+  pattern>, org_id 1, …)`.
+- *A verdict.* Four statements read `pattern_labels` or `pattern_matches` by pattern
+  alone and laid the bare call ids they got over one org's calls: `rules::rejected`, and
+  in `daily.py` the "already read" exclusion, the hybrid prefilter and the read-back
+  after a failure (a fifth, the delete of an overruled rule row, wrote the same way).
+  With a wrong-org label stored and a call id both orgs hold, org 2's pattern stopped
+  counting its own call (`matched 0 of 1`), never read it, and could book org 1's verdict.
+- *An assistant and a tool.* `assistants.id` and `tools.id` are primary keys by
+  themselves. The three joins that give a call its assistant's name used the id alone, so
+  a file that says `"assistant_id": "<an id another org's sync stored>"` wore that org's
+  assistant name in the call table, the drawer and the per-assistant stats. The writers
+  matched: "is it stored and current" was asked by id alone, and the write was `INSERT OR
+  REPLACE`, so an org's sync either called another org's row its own "unchanged" one or
+  took it — name, system prompt and all.
+
+The **check** half of the task was read and is sound as it stands: `POST
+/api/patterns/{id}/check` takes no org and builds its request from the pattern's own
+(`copy::check`), and `…/agreement` refuses a job that read another org's calls
+(`copy::labels_for`); `engine/tests/copy.rs` holds both
+(`a_check_is_a_labelling_of_the_patterns_own_orgs_calls`,
+`another_orgs_labels_are_never_recorded_on_this_orgs_pattern`). Nothing was changed there.
+
+**As built.**
+- **`own_pattern`** (engine) runs in `start`, after the org is known and before anything
+  is spawned, for all four kinds that come through that door. No `pattern_id`, or a null
+  one, is nothing to check (the wizard's first labelling has no pattern yet). One that is
+  not a whole number is 400 `pattern_id must be a whole number`. Another org's pattern
+  and one that does not exist are one answer, **404 `org 1 has no pattern 7`**: no job
+  row, no process, no price.
+- **`_own_pattern`** (brain) asks the same in `label.prepare`, before a call is read or a
+  price printed: `label: org 2 has no pattern 7, so there is nowhere to store its
+  labels`. It is the process that writes the row and can be run by hand, and
+  `label_calls` — the door the daily run uses, which has no `GO` to wait at — goes
+  through it too.
+- **The reads** name the org: `rejected(db, pattern, org)`; in `daily.py` the two
+  subqueries of `_candidates`, the `SELECT` of `_salvage` and the `DELETE` of `_store`.
+- **The three joins** are `ON a.org_id = sel.org_id AND a.id = sel.assistant_id`. A call
+  whose org holds no such assistant has no name — NULL, drawn "—" in the table and as the
+  id in the per-assistant chart, as for any assistant never fetched.
+- **The catalog writers** are an upsert that rewrites a row only when it is the same
+  org's (`ON CONFLICT(id) DO UPDATE … WHERE assistants.org_id = excluded.org_id`) and say
+  whether they wrote. `assistant_fingerprint` takes the org. What an org's source listed
+  and could not be stored is counted and said: `graphify assistants` ends `…; 1 assistant
+  and 1 tool not stored, because another org already holds those ids`, and `graphify
+  sync` prints the same sentence on a line of its own.
+
+**Breaks (each was made, the tests run, and the code restored).**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `start` does not ask about the pattern | 4: another org's, nobody's, not a number, every kind |
+| 2 | any pattern that exists will do | 2: another org's, every kind |
+| 3 | a pattern nobody has passes | 1 |
+| 4 | an id that is not a number is passed on | 1 |
+| 5 | `rejected` reads by pattern alone | 1: `a_no_about_another_orgs_call_does_not_unmatch_this_orgs` |
+| 6 | a no is not read at all | 1: the control, `a_no_about_this_orgs_own_call_still_unmatches_it` |
+| 7–9 | the table / drawer / stats join by id alone (one at a time) | 1 each: `a_call_does_not_wear_another_orgs_assistant` |
+| 10 | a tool is rewritten whoever holds it | 1 |
+| 11 | an assistant is rewritten whoever holds it | 2 |
+| 12 | `INSERT OR REPLACE` put back for tools | 1 |
+| 13 | "is it current" asked by id alone | 1: `another_orgs_copy_is_not_this_orgs_up_to_date_one` |
+| 14 | what was left alone is not said | 2 |
+| 15–16 | an assistant / a tool left alone is counted as written | 2, 1 |
+| 17 | brain: `prepare` does not ask about the pattern | 3 |
+| 18 | brain: any pattern that exists will do | 2 |
+| 19 | brain: a pattern nobody has passes | 1 |
+| 20 | brain: "already read" asked by pattern alone | 1 |
+| 21 | brain: the hybrid prefilter asked by pattern alone | 1 |
+| 22 | brain: a no deletes the rule row by pattern alone | 1 |
+| 23 | brain: the salvage reads back by pattern alone | 1 |
+
+Break 23's test passes on the unfixed code for the wrong reason (the other org's label
+hid the call, so it was never asked about); it bites once `_candidates` is fixed, which
+is the order the code is now in.
+
+**Verified.** Red first: `cargo test --test own_org` on the unfixed code, 8 of 12 failed
+(`202 {"id":1,"status":"running"}` where 404 was asked; `"assistant_name":"Collections
+Bot"` on the other org's row; `(0, 1)` matched where `(1, 1)`; the assistant row moved to
+the syncing org; `1 unchanged` for an org that had stored nothing) and the 4 controls
+passed; brain `pytest`, 6 failed of 323. Green: engine 735 passed in 49 suites, clippy
+clean; brain 323 passed. On the binaries, by the review's own requests, on a scratch
+database with a brain that is a shell script:
+
+| | built from 48bcf4b | now |
+|---|---|---|
+| `POST /api/patterns/label?org=1` naming org 2's pattern | 202; the brain is started with `"org_id":1,"pattern_id":1`; 1 job | 404 `org 1 has no pattern 1`; brain never started; 0 jobs |
+| re-apply org 2's pattern with a no about org 1's `dup-1` stored under it | `{"matched":0,"of":1}` | `{"matched":1,"of":1}` |
+| org 1's call naming org 2's assistant id: table, drawer, stats | `ACME Collections Bot (org 2)` ×3 | `null` ×3; org 2's own call keeps its name |
+
+**Learned.**
+- A key that grows a column has to be followed through every table that points at it.
+  S-104 did `calls` and its three children; `assistants` and `tools` are pointed at by
+  `calls.assistant_id` and by name, and were missed because nothing declares that.
+- A read keyed by half a key is invisible while the halves are globally unique, which is
+  true of every provider's ids and false the day a file chooses its own.
+- A test fixture that writes a row the real schema refuses (`pattern_labels` with no org,
+  which `0005`'s trigger aborts) passes for as long as the code under test ignores the
+  column. Two helpers in `brain/tests/test_daily.py` did; they write the org now.
+
+**Choices made for the owner.**
+- **One answer for "another org's" and "nobody's" pattern, and it is 404.** They are the
+  same fact about the org that asked.
+- **Every kind of job is held to it, not only labelling.** Only `label` accepts a
+  `pattern_id` today; the rule is about the door.
+- **The brain checks as well as the engine.** One more read per labelling job.
+- **No migration, so the write side refuses instead of replacing.** An org's sync never
+  changes a row another org holds. The cost is one case: **one account connected as two
+  orgs.** Before, the second org's calls wore the first org's assistant names through the
+  id-only join. Now the first org to sync holds the rows, the second org's calls show "—"
+  for the assistant's name and its transfers are recognised only by ended reason and
+  destination, and every sync of the second org says how many were not stored and why.
+  That is a loss of a convenience for that setup, and it is the honest reading of "an id
+  belongs to one org" until the key changes.
+- **`tools` in the catalog line now counts tools written**, not tools listed.
+- **Labels already stored under another org's pattern are left where they are.** Nothing
+  reads them any more, and the purge takes each one when the call it is about leaves
+  (`purge_calls` sweeps a child row whose own org no longer holds its call), so within
+  `keep_days`.
+
+**Open, for the owner.**
+- **Key `assistants` and `tools` by `(org_id, id)` — migration `0016`.** It is the whole
+  fix for the write side: both orgs of a shared account hold their own rows, and
+  `held_elsewhere` can never be more than zero. Not done here because it rebuilds two
+  tables and every branch in flight appends to the same migration list; the readers and
+  writers are already written for the new key (`WHERE org_id = … AND id = …`), so the
+  migration is the two `CREATE TABLE … PRIMARY KEY (org_id, id)` copies and changing
+  `ON CONFLICT(id)` to `ON CONFLICT(org_id, id)` with the `WHERE` dropped.
+- **Job and pattern ids are not org-scoped in the API** (`/api/jobs/{id}`,
+  `PUT /api/patterns/{id}`, `…/apply`, `…/copy`): one password covers every org, so
+  whoever can reach one can reach all (the review's note under finding 11). Unchanged.
+
+**Not done.** No clean-up of wrong-org labels (see the last choice). No README change:
+the sync line says what happened where it happens.
+
+### S-184 — A file and a rule have a size, and a refusal has a length `[Rust]` ☑
+**Depends on:** S-131 (the upload route), S-130 (CSV), S-24 (the rule DSL). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28, three entries (review findings 4, 7 and 9, all Low;
+all three **confirmed**, by the review's own requests against the binary built from
+48bcf4b). **Change:** a rule's lists are limited in length and its patterns in total
+bytes, before anything is compiled; a CSV row is limited in columns and an upload in
+records, counted as they are read; one upload is read at a time; a value said back in a
+refusal is cut to a short, stated length. **Must not:** change what a file or a rule
+inside the limits does, or what the command line accepts beyond the column limit; call a
+model in any test.
+
+**Files (as built):** `engine/src/rules.rs` (`MAX_REGEXES`, `MAX_LISTED`,
+`MAX_PATTERN_BYTES`, `validate`), `engine/src/csv.rs` (`MAX_COLUMNS`, `LISTED`,
+`records_at_most`, `Rows`, `quoted`, every message that quotes a cell or a header),
+`engine/src/import.rs` (`MAX_RECORDS`, `parse_at_most`, `AtMost`, `too_many`, every
+message that quotes a value), `engine/src/server.rs` (`App.uploads`, `App::importing`,
+`import_file`, `MAX_ERROR`, `ApiError::new`), `engine/src/lib.rs` (`SHOWN` and `shown`,
+moved here from `origin.rs`; `clipped`, `shortened`), `engine/src/origin.rs` (re-exports
+the two it used to define), `engine/tests/bounds.rs` (new, 23 tests), `README.md`,
+`docs/backlog/bugs.md`. **No migration. No UI change. No brain change.**
+
+**What was wrong.** Three things had a limit in bytes, or none, and were built in full
+before anybody looked at them.
+- *A rule.* Each regular expression is limited in what it compiles to (1 MiB, since
+  S-24). How many a rule holds was not, nor any other list. A rule of 20,000 small
+  expressions was accepted and stored after 7.4 s of compiling; run over one call with a
+  2 MB transcript, it was still running ten minutes later, and it runs with the database
+  held — every other request waited the whole time.
+- *An upload.* S-131 limits a file to 8 MiB. A CSV was split into every field of every
+  row (`Vec<Vec<String>>`) before the header was looked at, and a JSON file into every
+  element, so the limit on bytes was no limit on what they became: 8 MiB of commas took
+  the server from 17 MB to 697 MB, and any number of uploads were read at once.
+- *A refusal.* It quoted what it refused, whole. Seven megabytes sent as a date came
+  back as a seven-megabyte error, and a CSV whose map named a missing column was
+  answered with every header the file had — 50 MB of them for the commas.
+
+**As built.** Each limit is a constant with its reason beside it, and each refusal
+names the limit.
+
+| what | limit | holds for | said as |
+|---|---|---|---|
+| regular expressions in a rule | 50 (`rules::MAX_REGEXES`) | every rule, wherever it is checked: the editor, `rule-check`, every apply | `pattern p: regex holds 51 expressions, and a rule holds at most 50` |
+| entries in any other list of a rule | 200 (`rules::MAX_LISTED`) | the same | `pattern p: any_phrases holds 201 entries, and a list in a rule holds at most 200` |
+| phrases and expressions together | 16 KiB, in bytes (`rules::MAX_PATTERN_BYTES`) | the same | `pattern p: the phrases and regular expressions add up to 16385 bytes, and a rule holds at most 16384` |
+| columns in a CSV row | 1,000 (`csv::MAX_COLUMNS`) | the command and the upload | `CSV row 1 has more than 1000 columns, the most a CSV here may have` |
+| records in a file | 100,000 (`import::MAX_RECORDS`) | the upload only | `the file holds more than 100000 call records, the most an upload may hold; import a bigger file with `graphify import`` |
+| uploads being read | one (`App.uploads`) | the upload | 429 `another file is being imported; one is read at a time, so send this one again when that has finished` |
+| a value said back | 80 characters (`SHOWN`, as S-181 chose for a header) | every refusal in `import.rs` and `csv.rs`, command and upload | `created_at is "9999…9"… (7000000 characters), which is not an RFC 3339 instant` |
+| headers named in one sentence | 50 (`csv::LISTED`) | the missing-column refusal and the "not in the map" line of a report | `… "c49" and 10 more` |
+| any API error | 2,000 characters (`server::MAX_ERROR`) | every `ApiError`, not only the import's | its first 1,500, ` … (N characters in all) … `, its last 500 |
+
+- **The rule is counted and weighed before any of it is compiled.** Twenty thousand
+  expressions are refused in the time it takes to count them (0.01 s; they took 7.4 s to
+  compile). A rule already stored over a limit is refused the same way when it is run,
+  naming the pattern, exactly as a stored rule that no longer compiles is.
+- **A CSV is read one row at a time.** `Rows` hands out a row; `records_at_most` turns
+  it into its record and lets it go before asking for the next. What is held is the
+  records and one row, and a row stops at its thousand-and-first field. The format rules
+  are S-130's, unchanged, moved line for line into the new reader.
+- **A JSON array is read one element at a time** (`AtMost`, a serde visitor), and given
+  up at the first element past the limit, which is stepped over and not built. JSON
+  Lines were already read a line at a time; the count is made before each line is parsed.
+- **One upload at a time, and the turn belongs to the reading.** The route takes the one
+  permit of a semaphore before it reads the file and gives it back when the request
+  ends; a second upload gets 429 at once and is not queued. The permit travels into the
+  blocking task and back out with its result, so a caller who hangs up mid-read does not
+  free the turn while the server is still reading their file.
+- **What is said back is cut, and says how long it was.** `shown` (quoted and escaped)
+  and `clipped` (for a value already written as JSON, or a number as its digits) cut at
+  80 characters — characters, never bytes — and append `… (N characters)`. A value of 80
+  or fewer is said exactly as it always was.
+- **Every API error has a longest length.** The framework's own sentence for a body it
+  cannot read quotes the offending value too, and nothing here writes that sentence. So
+  `ApiError::new` keeps the beginning and the end of anything over 2,000 characters: the
+  beginning names the key, the end says what was expected.
+
+**Breaks.** Each guard was broken on purpose and the tests run: 63 breaks, every one red.
+Three were *not* caught when first tried (rows 8, 12 and 14), and the tests were
+sharpened until they were (see Learned).
+
+| # | break | went red |
+|---|---|---|
+| 1 | regex count not checked / off by one (50 refused) | `a_rule_holds_at_most_fifty_regular_expressions` (+3 with no check at all) |
+| 2 | `any_phrases`, or `tool_not_called`, left out of the counted lists; off by one | `every_other_list_in_a_rule_has_a_longest_length` |
+| 3 | regexes not weighed; phrases not weighed; off by one; weighed in characters | `the_phrases_and_expressions_of_a_rule_have_a_total_size` |
+| 4 | the expressions compiled before they are counted | `an_oversized_rule_is_refused_before_any_of_it_is_compiled` |
+| 5 | columns not limited; off by one (1,000 refused) | `a_csv_row_holds_at_most_a_thousand_columns`, `a_line_of_nothing_but_commas_…`, `no_answer_to_an_upload_…` |
+| 6 | CSV rows, JSON lines, or array elements not counted; each off by one | `a_file_is_counted_while_it_is_read_and_not_after`, `an_upload_holds_at_most_a_hundred_thousand_records` |
+| 7 | the array's limit reported as a fault in the JSON | the same two |
+| 8 | the element past the limit built instead of stepped over | `a_file_is_counted_while_it_is_read_and_not_after` (once it held an element that cannot be built) |
+| 9 | the limit applied to the command too (`parse`, `records`) | `the_command_reads_a_file_of_any_length` |
+| 10 | the route calling the unlimited reader (JSON; CSV) | `an_upload_holds_at_most_a_hundred_thousand_records` |
+| 11 | no turn taken | `one_upload_is_read_at_a_time`, `a_caller_who_hangs_up_does_not_give_the_turn_away` |
+| 12 | the turn given back before the reading | the same two (once the first waited to see the turn taken) |
+| 13 | the request holds the turn and the reading does not | `a_caller_who_hangs_up_does_not_give_the_turn_away` |
+| 14 | the turn given back after the reading, before the writing | `the_turn_is_held_until_the_file_is_written` (written for it) |
+| 15 | the turn never given back | `the_turn_comes_back_whatever_became_of_the_upload` (+3) |
+| 16 | each of 10 messages in `import.rs` saying its value whole | `a_record_is_refused_with_eighty_characters_of_the_value_and_how_long_it_was` |
+| 17 | each of 7 cell messages in `csv.rs` saying the cell whole | `a_cell_is_refused_with_eighty_characters_of_it` |
+| 18 | each of 9 header and map messages saying the name whole | `a_header_is_said_back_cut_and_a_list_of_them_stops_at_fifty` |
+| 19 | every header listed; a listed header said whole | the same, and `the_columns_a_map_left_out_are_reported_fifty_at_a_time` |
+| 20 | the cut at 81 characters; at 79; made by bytes | `a_short_value_is_said_back_whole` (+5) |
+| 21 | API errors not limited; the end dropped; the beginning dropped | `an_api_error_keeps_its_beginning_and_its_end`, `no_answer_to_an_upload_is_as_long_as_the_upload` |
+
+**Verified.** Red first: on the code as it stood, `cargo test --test bounds` was 18
+failed, 3 passed — the three being the ones that say nothing inside the limits changed.
+Green: 23 passed. Engine suite 758 passed, 0 failed, 50 suites; clippy clean. Three of
+the 23 (`one_upload_is_read_at_a_time` as it now is,
+`a_caller_who_hangs_up_does_not_give_the_turn_away`,
+`the_turn_is_held_until_the_file_is_written`) were written after the fix and were seen
+red by breaking the guard, not against the old tree. Against real binaries, on scratch
+databases, with the review's own files (the binary built from 48bcf4b, then this tree;
+both debug builds):
+
+| | before | after |
+|---|---|---|
+| CSV, 8 MiB of commas | 400 after 3.3 s; **697 MB** resident (from 17); a **50,331,732**-byte answer | 400 in 0.04 s; 42 MB; 78 bytes |
+| CSV, 4,000,000 one-character rows | 400; 666 MB | 400; 44 MB |
+| JSON array of 4,000,000 zeros | 400; 150 MB | 400 `…more than 100000 call records…`; 33 MB |
+| four of those at once | all four read at once; 547 MB (502 on an earlier run) | read one at a time, 429 for one that arrives while another is being read. How many arrive in time to be turned away differs from run to run, three runs: one read and three turned away (72 MB), three read in turn and one turned away (68 MB), two and two (85 MB) |
+| `created_at` of 7,000,000 characters | a 7,000,074-byte answer | 178 bytes |
+| a number sent as a 7 MB object | 7,000,070 bytes | 165 bytes |
+| `"dry_run"` sent as a 7 MB string | 422; 7,000,149 bytes | 422; 2,051 bytes |
+| `rule-check`, 20,000 regexes over one 2 MB call | no answer in 60 s | refused in 0.01 s |
+| `PUT /api/patterns/1` with them | 200 after 7.4 s, stored | 400 in 0.02 s, nothing stored |
+| that rule already in the database, re-applied | no answer in 30 s (first run: 10 minutes, then stopped by hand); `GET /api/orgs` beside it, none either | 400 in 0.01 s naming the pattern and the limit; `GET /api/orgs` in 0.001 s |
+| one record whose `structured` holds 4,000,000 numbers | 200; 158 MB | 200; 159 MB — **not changed**, see Open |
+| 50 regexes (the limit) over one 2 MB call | apply 1.6 s; `GET /api/orgs` beside it waits 1.4 s | the same — **not changed**, see Open |
+
+**Learned.**
+- A limit on the bytes that come in is not a limit on what is built from them. Two bytes
+  of JSON (`0,`) become a 32-byte value; one comma becomes a 24-byte string and a place
+  in a vector. Anything that splits before it checks multiplies its input.
+- "Quote what you refused" needs a length. So does every sentence somebody else's code
+  writes into an answer: the 7 MB `dry_run` came back in the framework's words, not ours.
+- Six uploads sent together and "at least one 429" proves that a turn exists, not when
+  it is held: giving the turn back *before* the reading passed that test. It now waits
+  until it sees the turn taken (`App::importing`), then sends, and two more tests hold
+  the two ends — a caller who hangs up, and the writing after the reading.
+- "Stepped over, not built" is invisible until the thing cannot be built: the test is an
+  element (`1e999999`) that a number cannot hold.
+
+**Choices made for the owner.**
+- **The numbers.** 50 expressions, 200 entries, 16 KiB: the wizard is told to write the
+  smallest rule and writes a handful of each. 1,000 columns: a call record has 35 keys.
+  100,000 records: the same number S-182 chose for the most calls one question may ask
+  for. 80 characters: S-181's. 50 headers, 2,000 characters: enough to read, short
+  enough to be a sentence. Each is one constant.
+- **The record limit is the upload's and not the command's.** `graphify import` reads a
+  file from the disk of the person who ran it, and `graphify export` of a busy org is
+  such a file; it stays unlimited. The column limit is both's: a row is split before
+  anything is known about it wherever it came from, and no sheet of calls is that wide.
+- **A second upload is refused, not queued.** A queue of 8 MiB files is the memory the
+  limit is there to bound. The Settings card shows the sentence it is sent.
+- **A rule stored before the limits and over them stops being run.** Re-apply answers
+  400 naming the pattern and the limit; a sync or an import of that org stores its calls
+  and then fails at the rules step with the same sentence — what already happens for a
+  stored rule that no longer compiles. The cure is to shorten the rule in the editor. The
+  owner's database was not opened to look for one.
+- **One refusal changed its words for a short value:** a turn whose role is not one of
+  the three used to be told `turns[0].role is Some("robot")` or `… is None`; it is now
+  `turns[0].role is "robot"; it must be user, agent or system`, and for a missing role
+  `turns[0].role must be user, agent or system`.
+- **A CSV's first fault is now the first in the file.** Rows are read one at a time, so
+  a bad cell in record 3 is reported before an unclosed quote in row 500, where the
+  whole file used to be split (and the quote found) first. Either way nothing is stored.
+- **Every API error is limited, not only the import's** — one place, `ApiError::new`.
+- **`App::importing()` is public and only the tests call it.**
+
+**Open, for the owner.**
+- **Rule matching still runs with the database held.** Inside the limits the hold is
+  what it always was: proportional to the org's transcripts times the expressions — 1.6 s
+  for 50 expressions over one 2 MB call in a debug build, during which every request to
+  this server waits. Taking it outside the lock is not the small, safe change it would
+  need to be to ride along here. It is three steps — read the pattern and the org's calls
+  under the lock; match with the lock released, off the request threads; take the lock
+  again and store — and the third has to prove nothing moved in between: the rule text
+  and mode are the ones that were matched, and no call of the org was written or purged
+  meanwhile (a count and the latest `synced_at` would say), or else start again. The
+  import, the copy and the agreement routes run rules under the same lock and want the
+  same treatment, and `server.rs` is being edited on another branch today. A step of its
+  own.
+- **One record can still be large.** The limits count records and columns, not what is
+  inside one: a single record whose `structured` holds four million numbers is 8 MiB on
+  the wire, 159 MB while it is read (now one at a time), and an 8 MB `structured` in the
+  database until retention takes the call. A size for one record, or for `structured`,
+  is a product decision (the review's finding 11 asks the same of `structured`).
+- **Bodies arrive before the turn is taken.** N uploads sent together are each held as
+  their ≤ 16 MiB body until the route turns N−1 of them away. Bounding that is a limit
+  on concurrent requests for the whole server, which is not this route's to set.
+- **The DSL section of this spec and the `dsl` text the model is given do not state the
+  three rule limits.** Only this entry is mine to edit. A model that exceeds one is told
+  so in the engine's words, which `rule-check` passes on verbatim.
+- **Other routes answer a wrong-typed JSON body in the framework's own words,** which
+  quote the value: at most the 2 MiB a body may be there. Only the import route's
+  rejection goes through `ApiError`.
+
+**Not done.** No per-record or per-field size (above). No UI change. The reproduction
+script and its two outputs are scratch files and are not in the repository.
+
+### S-185 — A release run started by hand never publishes ☑
+**Depends on:** S-162 (the release workflow and the test that holds its gate). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28 (review finding 8, Low; **confirmed** by reading —
+running it would publish). **Change:** the two jobs that publish also require that the
+run was started by a push, and the test requires it of every job that can publish.
+**Must not:** repin the actions to commit ids, or change how an archive is checksummed or
+signed — both are the owner's release decisions, and are listed below as open.
+
+**Files (as built):** `.github/workflows/release.yml` (the two `if:` lines and the
+header), `engine/tests/release.rs` (`BY_A_PUSH`, `terms`, `faults`, two tests),
+`docs/backlog/bugs.md`. Nothing else: no script, no other workflow.
+
+**What was wrong.** The workflow starts two ways: a pushed `v*` tag, or "Run workflow".
+Its header promised that the button is always a dry run, tag or no tag. The two jobs
+that publish asked two things — is the ref a `v*` tag, and is `RELEASE_PUBLISH` exactly
+`true` — and a run started by hand *with a tag chosen as its ref* has that tag as its
+`github.ref`. With the switch on, the button on a tag would have pushed the image (its
+version and `latest`) and created the draft release. The test that holds the gate asked
+for the same two things, so it agreed.
+
+**As built.**
+- Both `if:` lines are now
+  `github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true'`.
+  The only push that starts this workflow is a `v*` tag, so the first part says what the
+  header always said.
+- The header says three conditions and why the first is asked separately.
+- The test's rule asks for all three of every job that can publish, and each has to be
+  a **whole term** of the condition — what stands between two `&&`. Looking for the words
+  was satisfied by `!(github.event_name == 'push')`, which has every word and means the
+  opposite; so was `!= 'workflow_dispatch'` in spirit, which says what the run must not be
+  and lets any trigger added later through. A fourth condition, or another order, passes.
+- It also asserts that the workflow can still be started by hand: that is what the
+  condition is for, and what a dry run of a release is.
+
+**Breaks.** Eleven, every one red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the image job's gate as it was (tag and switch) | `the_release_workflow_cannot_publish_without_a_pushed_tag_and_the_owners_switch` |
+| 2 | the release job's gate as it was | the same |
+| 3 | `github.event_name != 'workflow_dispatch'` in place of `== 'push'` | the same |
+| 4 | a push **or** a tag | the same |
+| 5 | the job's gate moved to its last step | the same |
+| 6 | `!(github.event_name == 'push')` | the same |
+| 7 | the whole condition inside `!( … )` | the same |
+| 8 | `github.event_name != ''` | the same |
+| 9 | the rule looking for the words and not the term | `the_rule_catches_what_it_is_for` |
+| 10 | the rule not asking for a push | `the_rule_catches_what_it_is_for` |
+| 11 | the rule asking only that `github.event_name` is mentioned | the first |
+
+**Verified.** Red first: with the rule extended and the workflow as it was,
+`cargo test --test release` failed 1 of 8 with *job publish-image can publish (push:
+true) and is not gated on a push, so a run started by hand on a tag would publish* and
+the same for `publish-release`. Green after the two lines: 8 passed. The whole-term
+matching was added after that and was seen red by breaks 6, 7 and 9. The workflow still
+parses as YAML with the two jobs' conditions as written above. **Not verified, and
+cannot be from here: an actual run.** S-162 says the workflow has never run in CI; that
+is still so. What a hand-started run on a tag does is known from GitHub's description of
+`github.event_name` and `github.ref`, and from this file, not from having pressed the
+button.
+
+**Learned.** A condition named for what it is meant to exclude ("on a tag") can be met
+by the thing it was meant to exclude (a hand-started run *on a tag*). The gate has to
+name the event. And a test that looks for words in a condition holds the words, not the
+condition.
+
+**Choices made for the owner.**
+- **The condition is the review's, `github.event_name == 'push'`, on both jobs** — said
+  as what the run must be, not as what it must not be.
+- **The test is stricter than it was about how a part is written**: it must be a term on
+  its own between `&&`s. A gate rewritten some other equally correct way (wrapped in
+  brackets, say) will fail the test until the test is taught that form. Failing closed.
+
+**Open, for the owner** (the review's other release items — each confirmed by reading,
+none changed; these are release decisions):
+- **Actions are on names that can be moved.** `actions/checkout@v5`,
+  `actions/setup-node@v5`, `actions/upload-artifact@v4`, `actions/download-artifact@v4`,
+  `pnpm/action-setup@v4.2.0`, `Swatinem/rust-cache@v2`, `docker/setup-buildx-action@v3`,
+  `docker/login-action@v3`, `docker/build-push-action@v6`, and
+  `dtolnay/rust-toolchain@stable`, which is a branch. They run in the jobs that build what
+  is published and in the job that holds `packages: write`. Pinning each to a commit id
+  (and choosing who keeps them current) closes that.
+- **A checksum is not a signature.** `scripts/package.sh` writes each `.sha256` in the
+  same job as its archive: it shows a download arrived whole, not who made it. No
+  signature, no provenance attestation (S-162's R-6 says the same).
+- **Release builds restore caches** — the pnpm store, `Swatinem/rust-cache`, and the
+  image layers (`cache-from: type=gha`), the last one in the publishing job too.
+- **`latest` moves on every tag**, and `scripts/release-check.sh` accepts a pre-release
+  tag (`v1.2.3-rc.1`), so a release candidate would become `latest`.
+- **The workflow has still never run.**
+
+S-162's own entry above said two conditions; it was corrected to three in the merge.
+
+### S-186 — A new database file is its owner's alone `[Rust]` ☑
+**Depends on:** S-5 (`Db::open`), S-11 (the `.secret` file, which is already made this
+way). **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 11, info; the file
+mode **confirmed** by running it, and each of the finding's other notes confirmed the
+same way and listed below). **Change:** a database file that does not exist yet is
+created mode 0600 before SQLite opens it; a database named by a `file:` address, which
+cannot be made that way, is opened if it is there and never made. **Must not:** change the mode of a file that is
+already there, or build anything for the review's other notes — they are written up here
+as open questions.
+
+**Files (as built):** `engine/src/db.rs` (`create_private`, `MAX_LINKS`, `is_address`,
+the two ways `Db::open` now opens), `engine/tests/private.rs` (new, 12 tests),
+`README.md`, `docs/backlog/bugs.md`. Two commits: the file's mode, then the address.
+**No migration.** Nothing in the brain: it opens the database
+`mode=rw` or `mode=ro` and never makes one.
+
+**What was wrong.** `Db::open` let SQLite make the file, and SQLite makes a file 0644
+less the umask. On an ordinary machine (umask 022) that is 0644: every account on it can
+read every transcript, summary and recording link of every org. The key file beside it
+has been 0600 since S-11. A database path that is a link to a file not there yet got the
+same 0644 where the link leads.
+
+**As built.** `create_private` runs before `Connection::open`:
+- **It makes the file, 0600, if and only if there is none** (`create_new`, which is
+  atomic: it makes a file that was not there or touches nothing). An empty file is an
+  empty database to SQLite, which then opens it and leaves its mode alone. The umask can
+  only take bits away, so the file is 0600 under any umask.
+- **At creation, not by `chmod` afterwards** — S-11's reason: whoever opens a file in the
+  instant it is readable keeps what they opened.
+- **It never opens a file that is already there.** Closing any descriptor on a file gives
+  up every lock the process holds on that file, SQLite's included. A handle opened on a
+  live database "just to look" and dropped is how a database is corrupted, and the
+  obvious way to write this function (`create(true)`) does exactly that. A test holds it,
+  with the kernel's own list of locks as the witness.
+- **A link that leads nowhere yet is followed**, one step at a time, at most 16, and the
+  file is made where it leads — where SQLite would have made it. A link in a circle is an
+  error naming the path.
+- **If the file cannot be made this way, that is the error.** It does not step aside and
+  let SQLite make it its own way.
+- **The journal follows.** SQLite gives the rollback journal it keeps beside the database
+  the database's own mode; a test watches one being written at 0600.
+- **A file that is already there keeps the mode it has**, whatever it is. See Choices.
+- Two names SQLite does not take for a file at that path — `:memory:` and the empty name
+  — are passed through untouched, as before.
+- **A database named by an address (`file:…`) is opened if it is there, and never made**
+  (the second commit). An address is SQLite's to read — which file, with what
+  parameters — so the file behind one cannot be found and made first, and what SQLite
+  makes it makes 0644. So `Db::open` opens an address without the flag that lets SQLite
+  create. A missing database is an error that says to name a new one by its path;
+  `mode=rwc` in the address cannot add the flag back (SQLite refuses a mode wider than
+  the flags it was given); and no folder is made from the address's text
+  (`file:sub/x.db` used to leave a folder called `file:sub`). An address for a database
+  in memory, or for a temporary one, has no file behind it and opens as before.
+
+**Breaks.** Eighteen, every one red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the file not made first (the code as it was) | `a_new_database_is_its_owners_alone`, `the_command_makes_it_private_whatever_the_umask`, `the_journal_sqlite_keeps_beside_it_is_private_too`, `a_link_to_a_file_not_there_yet_…`, `a_database_named_by_an_address_is_opened_and_never_made`, `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 2–5 | made 0644; 0640; 0660; 0700 | the first five of those, each time |
+| 6 | a file that is there is opened too (`create`, not `create_new`) | `opening_it_again_gives_up_no_lock_this_process_holds_on_it` |
+| 7 | a file that is there is an error | `a_file_that_is_already_there_keeps_the_mode_it_has` (+3) |
+| 8 | a file that cannot be made is left to SQLite | `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 9 | a link is not followed | `a_link_to_a_file_not_there_yet_gets_a_private_file_where_it_leads` |
+| 10 | a relative link read from the wrong folder | the same |
+| 11–12 | no link may be followed; only one | the same |
+| 13–15 | the two names that are no file made as files: both; `:memory:`; the empty name | `a_name_that_is_no_file_leaves_no_file_behind` |
+| 16 | an address taken for a path | `a_database_named_by_an_address_is_opened_and_never_made`, `a_name_that_is_no_file_leaves_no_file_behind` |
+| 17 | an address may be made by SQLite (the CREATE flag back) | `a_database_named_by_an_address_is_opened_and_never_made` |
+| 18 | every address refused, a database in memory too | the two of row 16 |
+
+Not a break in this build, and so not in the table: opening an address without SQLite's
+URI flag. The SQLite bundled here is compiled to read addresses whatever the flags say
+(`SQLITE_USE_URI`). The flag stays because it is what says so in the code, and for a
+SQLite that is not this one.
+
+**Verified.** Red first: with eight tests written and `Db::open` as it was, four failed —
+a new database was 644, the command's under umask 022 was 644, the journal was 644, the
+file a link leads to was 644 — and four passed (the ones that say what is not changed).
+Green: 8 passed. Three more tests were added after the fix (the lock, the odd names, the
+file that cannot be made) and were seen red by breaking the code: rows 6, 8 and 13–15.
+Engine suite 769 passed, 0 failed, 51 suites; clippy clean. Against real binaries, on
+scratch folders (`graphify demo`, then `stat`):
+
+| | before | after |
+|---|---|---|
+| umask 022 | 644 | 600 |
+| umask 000 | 644 | 600 |
+| umask 077 | 600 | 600 |
+| a file already there at 640 | 640 | 640 |
+| a link to a file not there yet | the file it leads to: 644 | 600; the link is still a link |
+| the database made | — | 240 calls, schema version 8 |
+
+One thing run as root and so not shown: another account failing to read the file. The
+scratch folder is closed to other accounts higher up, so it would have proved nothing.
+The test of a folder that cannot be written to returns early when run as root, as here;
+it runs on a machine where the tests are not root.
+
+**The second commit** (the address; the lock test). The address's test and the change
+were written together, so red was got the other way round: the finished test, run
+against `db.rs` as the first commit left it, failed — `GRAPHIFY_DB="file:x.db" made a
+database` — while the 11 others passed; with the change, 12 passed. Rows 16–18 are its
+breaks. Engine suite 770 passed, 0 failed, 51 suites; clippy clean. Real binaries, empty
+scratch folders, umask 022, `graphify demo`:
+
+| `GRAPHIFY_DB=` | before (48bcf4b; the first commit changed none of this) | after |
+|---|---|---|
+| `file:x.db`, and no such database | made: `x.db`, 644 | exit 1, nothing made; the error says to name a new database by its path |
+| `file:sub/x.db` | exit 1, and a folder called `file:sub` left behind | exit 1, nothing made |
+| `file:x.db?mode=rwc` | made: 644 | exit 1 (`access mode not allowed: rwc`), nothing made |
+| `file:x.db?vfs=unix-none` | made: 644 | exit 1, nothing made |
+| `file:x.db`, made first by its path | opened; the file 644, as that build made it | opened; the file 600, as this build made it |
+| `file::memory:`, `file:held?mode=memory`, `file:` | 240 calls, nothing on disk | the same |
+
+The lock test: its binary, run 80 times, failed once (the same write lock listed twice
+in one reading of the kernel's list); reading the list five times and counting an entry
+seen in any reading, 300 runs did not fail, and break 6 still turns it red.
+
+**Learned.**
+- The file that holds the conversations had a looser mode than the file that holds the
+  key to the stored API keys. Whatever makes a file decides who can read it; letting a
+  library make it is letting the library decide.
+- "Make it if it is not there" has a wrong way to be written that passes every obvious
+  test and can lose a database: opening the file to see whether it is there. On this
+  machine, with a write in progress, opening and closing one more descriptor on the file
+  left the kernel's list of this process's locks on it empty.
+- That list is read while it changes. A test that read it once and compared failed one
+  run in eighty with nothing wrong. A witness that is not a snapshot has to be read more
+  than once, and the question put so that reading again cannot hide what is looked for:
+  a lock really given up is in no later reading.
+- A name can be a path to us and an address to the library. Every place that does
+  something with the database's name before SQLite does — makes its folder, makes its
+  file, asks whether it exists — has to know which of the two it is holding.
+
+**Choices made for the owner.**
+- **0600, the key file's mode.** The dashboard, the brain and the MCP server all run as
+  the account that owns the file.
+- **A file that is already there is not touched.** Every database made before today is
+  0644 and stays 0644 until its owner runs `chmod 600` on it — the README now says so.
+  Tightening it from here would be a change to a file graphify did not make, could break
+  an arrangement somebody set up on purpose (a backup account, a container's other user),
+  and S-11 chose to refuse and not repair for the key file. Whether to do more is the
+  first open question below. The owner's own database was not opened or looked at.
+- **In a container nothing changes for the documented setup:** the volume is Docker's own
+  and already closed to the host's ordinary accounts. A `/data` bind-mounted from the
+  host by someone whose account is not uid 10001 could read a new database before
+  (0644) and cannot now.
+- **The folder is left as `create_dir_all` makes it** (0755 under the usual umask): the
+  names in it can be listed, the files cannot be read.
+- **A database named by an address is opened, never made.** `GRAPHIFY_DB=file:x.db`
+  where there is no `x.db` used to make one, 0644, and is now an error that says what to
+  do instead. Nothing documents the form, nothing in the repository uses it, and it
+  already only half worked (the second open question). Refused, not made and then
+  `chmod`ed: between the two the file is readable, and which file an address means is
+  SQLite's to say, not ours to guess. An address whose database is there opens as it did.
+
+**Open, for the owner.** The first two are what this step leaves; the rest are the
+review's other notes, each confirmed on a scratch database with this build and **none
+built**.
+- **Databases that already exist.** Three ways: say so at start and in `graphify doctor`
+  when the file has any group or other bit (cheap, changes nothing); tighten it to 0600
+  on open and say that it was done; or refuse to start, as `.secret` does. The first is
+  the one that cannot break anything.
+- **The address form itself.** A `file:` name can no longer make a readable file, and it
+  still only half works: `Db::open` reads it as an address, while the brain and the
+  read-only open (`graphify mcp`, `graphify doctor`) take the same text for a plain path
+  and say there is no database. Either every opener reads an address, or `GRAPHIFY_DB`
+  is a path and an address is refused outright. Which, is a decision about a setting
+  nobody has documented.
+- **Retention runs only inside `sync` and `import`** (`purge_calls` has those two
+  callers). A scratch database holding a call dated 20 days ago, in an org that keeps 14:
+  `GET /api/calls` listed it and `GET /api/calls/old` returned its transcript; `graphify
+  export` left it out and said so; the next import purged it. An install that only
+  serves keeps serving such calls. D-5 calls 14 days a hard cap: is that a promise about
+  what is stored, or about what is shown? If stored, `serve` has to purge (at start and
+  once a day); if shown, the readers have to filter by age the way `export` does. With
+  S-180 the purge is at least sure to reach every row when it does run.
+- **`/api/login` has no throttle.** 200 wrong passwords were answered 401 in 1.3 s, and
+  the right one was accepted straight after. One password covers every org (D-9). A
+  delay after a failure, or a count per address, is small; which, and what a locked-out
+  owner does, is a decision.
+- **Job and pattern ids are not scoped to an org in the API** (`/api/jobs/{id}`,
+  `PUT /api/patterns/{id}`): consistent with one password for everything, and it stops
+  being so the day there are two.
+- **`structured` holds whatever the file put there.** A record with a megabyte of base64
+  under `structured.audio` was imported and stored (1,000,012 bytes). "No audio download"
+  is held for what graphify fetches; nothing stops a file from carrying audio in. A
+  size for `structured`, or for a record (S-184's open item), would.
+- **A duration of −5 seconds and a cost of 1e300 USD import without complaint** and are
+  charted as they are. Missing is "—"; whether impossible is refused, or shown, is a
+  rule to add to the record format.
+
+**Not done.** Nothing for the seven items above. No directory mode. No Windows: the crate
+already builds for Unix only (`secrets.rs`).

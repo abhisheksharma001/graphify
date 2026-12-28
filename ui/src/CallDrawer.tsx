@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
-import { DASH, count, full, millis, seconds } from './format'
+import { DASH, count, millis, seconds, when } from './format'
 import { amount } from './money'
 import { colour, display } from './groups'
 import { SPEAKER, invocations, lines } from './timeline'
@@ -125,7 +125,7 @@ function Body({ call, source }: { call: api.CallDetail; source: api.Source | nul
   return (
     <>
       <dl className="facts">
-        <Fact k="Started" v={call.created_at ? full.format(new Date(call.created_at)) : DASH} />
+        <Fact k="Started" v={when(call.created_at)} />
         <Fact k="Duration" v={seconds(call.duration_s)} />
         <Fact k="Assistant" v={call.assistant_name ?? call.assistant_id ?? DASH} />
         <Fact k="Status" v={call.status ?? DASH} />

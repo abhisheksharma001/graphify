@@ -35,6 +35,10 @@ services:
       # keep the key somewhere the volume is not.
       - GRAPHIFY_SECRET
       - GRAPHIFY_DAILY_CAP_USD
+      # Host names the dashboard answers to besides localhost, separated by commas: the
+      # public name of a reverse proxy in front of this. Unset, it answers to localhost
+      # and nothing else, which is all the `ports:` line above reaches.
+      - GRAPHIFY_ALLOWED_HOSTS
       # A crontab expression for the daily sync, or `off`. Default `0 6 * * *`, in the
       # container's timezone, which is UTC unless TZ says otherwise.
       - GRAPHIFY_CRON

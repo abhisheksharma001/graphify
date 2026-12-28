@@ -19,7 +19,7 @@ fn said(output: &Output) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// The workflow: a job that can publish is behind a tag *and* the owner's switch.
+// The workflow: a job that can publish is behind a pushed tag *and* the owner's switch.
 // ---------------------------------------------------------------------------
 
 /// How a job gets something out of the building: a registry login, a push, a release, a
@@ -39,7 +39,12 @@ const PUBLISHES: [&str; 12] = [
     "id-token: write",
 ];
 
-/// Both halves of the gate, as they must appear in a publishing job's own `if:`.
+/// The three parts of the gate, as they must appear in a publishing job's own `if:`.
+///
+/// The first is S-185's. A run started by hand can be started *on a tag*, and then its
+/// `github.ref` is that tag: the other two parts are satisfied without anything having
+/// been pushed. "Run workflow" is a dry run, and this is the part that makes it one.
+const BY_A_PUSH: &str = "github.event_name == 'push'";
 const ON_A_TAG: &str = "startsWith(github.ref, 'refs/tags/v')";
 const OWNER_SAID_SO: &str = "vars.RELEASE_PUBLISH == 'true'";
 
@@ -70,8 +75,19 @@ fn jobs(workflow: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The terms of a job's condition: what stands between the `&&`s of its `if:`. A part of
+/// the gate has to be one of them, whole. With a `!( … )` around it, or inside a longer
+/// expression, the words are all there and mean something else — and a rule that looks
+/// for the words would be satisfied by a gate that says the opposite.
+fn terms(gate: &str) -> Vec<&str> {
+    let inside = gate.trim().strip_prefix("if:").unwrap_or(gate).trim();
+    let inside = inside.strip_prefix("${{").unwrap_or(inside);
+    let inside = inside.strip_suffix("}}").unwrap_or(inside);
+    inside.split("&&").map(str::trim).collect()
+}
+
 /// Everything wrong with a release workflow, as sentences. Empty means it cannot publish
-/// without a tag and the owner's switch.
+/// without a pushed tag and the owner's switch.
 fn faults(workflow: &str) -> Vec<String> {
     let mut out = Vec::new();
     let found = jobs(workflow);
@@ -93,8 +109,12 @@ fn faults(workflow: &str) -> Vec<String> {
             .lines()
             .find(|l| l.starts_with("    if:"))
             .unwrap_or_default();
-        for (half, what) in [(ON_A_TAG, "a v* tag"), (OWNER_SAID_SO, "RELEASE_PUBLISH")] {
-            if !gate.contains(half) {
+        for (part, what) in [
+            (BY_A_PUSH, "a push, so a run started by hand on a tag would publish"),
+            (ON_A_TAG, "a v* tag"),
+            (OWNER_SAID_SO, "RELEASE_PUBLISH"),
+        ] {
+            if !terms(gate).contains(&part) {
                 out.push(format!("job {name} can publish ({how}) and is not gated on {what}"));
             }
         }
@@ -130,9 +150,13 @@ fn faults(workflow: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_release_workflow_cannot_publish_without_a_tag_and_the_owners_switch() {
+fn the_release_workflow_cannot_publish_without_a_pushed_tag_and_the_owners_switch() {
     let workflow = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
     assert_eq!(faults(&workflow), Vec::<String>::new());
+
+    // It can still be started by hand, which is what makes the third part of the gate
+    // matter: the button exists, and on a tag it must be a dry run like anywhere else.
+    assert!(workflow.lines().any(|l| l.trim_end() == "  workflow_dispatch:"));
 
     // And the rule was looking at something: there are publishing jobs, and jobs that
     // build without being able to publish.
@@ -161,7 +185,7 @@ const HEAD: &str = "on:\n  push:\n    tags: [\"v*\"]\n\npermissions:\n  contents
 
 #[test]
 fn the_rule_catches_what_it_is_for() {
-    let gated = format!("    if: ${{{{ {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n");
+    let gated = format!("    if: ${{{{ {BY_A_PUSH} && {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n");
     let pushes = "    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          push: true\n";
     let job = |gate: &str, body: &str| format!("{HEAD}  ship:\n    runs-on: ubuntu-latest\n{gate}{body}");
 
@@ -170,22 +194,48 @@ fn the_rule_catches_what_it_is_for() {
     // A comment about pushing is not a push.
     assert!(faults(&job("", "    steps:\n      # never: push: true\n      - run: ls\n")).is_empty());
 
-    // No gate at all: both halves are missing.
-    assert_eq!(faults(&job("", pushes)).len(), 2);
-    // Half a gate, either half.
-    let tag_only = format!("    if: ${{{{ {ON_A_TAG} }}}}\n");
-    let switch_only = format!("    if: ${{{{ {OWNER_SAID_SO} }}}}\n");
-    assert_eq!(faults(&job(&tag_only, pushes)), ["job ship can publish (push: true) and is not gated on RELEASE_PUBLISH"]);
-    assert_eq!(faults(&job(&switch_only, pushes)), ["job ship can publish (push: true) and is not gated on a v* tag"]);
-    // Both halves, joined so that either is enough.
-    let either = format!("    if: ${{{{ {ON_A_TAG} || {OWNER_SAID_SO} }}}}\n");
-    assert_eq!(faults(&job(&either, pushes)).len(), 1);
+    // No gate at all: all three parts are missing.
+    assert_eq!(faults(&job("", pushes)).len(), 3);
+    // Two parts of the three, whichever is left out.
+    let no_switch = format!("    if: ${{{{ {BY_A_PUSH} && {ON_A_TAG} }}}}\n");
+    let no_tag = format!("    if: ${{{{ {BY_A_PUSH} && {OWNER_SAID_SO} }}}}\n");
+    assert_eq!(faults(&job(&no_switch, pushes)), ["job ship can publish (push: true) and is not gated on RELEASE_PUBLISH"]);
+    assert_eq!(faults(&job(&no_tag, pushes)), ["job ship can publish (push: true) and is not gated on a v* tag"]);
+    // The gate as it was until S-185: a tag and the switch, however the run was started.
+    // "Run workflow" with a tag chosen is a run on a tag.
+    let by_hand_too = format!("    if: ${{{{ {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n");
+    assert_eq!(
+        faults(&job(&by_hand_too, pushes)),
+        ["job ship can publish (push: true) and is not gated on a push, so a run started by hand on a tag would publish"]
+    );
+    // Saying what the run must not be is not saying what it must be: a trigger added
+    // later would walk through it.
+    let not_by_hand = format!("    if: ${{{{ github.event_name != 'workflow_dispatch' && {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n");
+    assert_eq!(faults(&job(&not_by_hand, pushes)).len(), 1);
+    // All three, joined so that one is enough.
+    let either = format!("    if: ${{{{ {BY_A_PUSH} && {ON_A_TAG} || {OWNER_SAID_SO} }}}}\n");
+    assert!(faults(&job(&either, pushes))
+        .contains(&"job ship can publish (push: true) and its gate has an `||` in it".to_string()));
+    // The words of a part with a "not" in front of them, or of all three with one around
+    // them: every word the rule looks for is there, and the gate means the opposite.
+    let not_a_push = format!("    if: ${{{{ !({BY_A_PUSH}) && {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n");
+    assert_eq!(
+        faults(&job(&not_a_push, pushes)),
+        ["job ship can publish (push: true) and is not gated on a push, so a run started by hand on a tag would publish"]
+    );
+    let none_of_it = format!("    if: ${{{{ !({BY_A_PUSH} && {ON_A_TAG} && {OWNER_SAID_SO}) }}}}\n");
+    assert_eq!(faults(&job(&none_of_it, pushes)).len(), 2);
+    let not_the_switch = format!("    if: ${{{{ {BY_A_PUSH} && {ON_A_TAG} && {OWNER_SAID_SO} == false }}}}\n");
+    assert_eq!(faults(&job(&not_the_switch, pushes)), ["job ship can publish (push: true) and is not gated on RELEASE_PUBLISH"]);
+    // A fourth condition only narrows it, and the order is nobody's business.
+    let narrower = format!("    if: ${{{{ {OWNER_SAID_SO} && github.repository_owner == 'someone' && {ON_A_TAG} && {BY_A_PUSH} }}}}\n");
+    assert_eq!(faults(&job(&narrower, pushes)), Vec::<String>::new());
     // A gate on a step is not a gate on the job that holds the write token.
-    let step_gate = format!("    permissions:\n      contents: write\n    steps:\n      - if: ${{{{ {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n        run: gh release create v1\n");
-    assert_eq!(faults(&job("", &step_gate)).len(), 2);
+    let step_gate = format!("    permissions:\n      contents: write\n    steps:\n      - if: ${{{{ {BY_A_PUSH} && {ON_A_TAG} && {OWNER_SAID_SO} }}}}\n        run: gh release create v1\n");
+    assert_eq!(faults(&job("", &step_gate)).len(), 3);
     // Every other way out counts as publishing.
     for how in ["      - uses: docker/login-action@v3\n", "      - run: cargo publish\n", "    permissions:\n      id-token: write\n"] {
-        assert_eq!(faults(&job("", how)).len(), 2, "{how}");
+        assert_eq!(faults(&job("", how)).len(), 3, "{how}");
     }
 
     // A wide default token, and a trigger that is not a tag.

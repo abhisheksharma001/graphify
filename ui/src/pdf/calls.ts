@@ -6,7 +6,7 @@
 // dashboard refuses to make.
 
 import type { Call } from '../api'
-import { DASH, full, seconds, tools, yesNo } from '../format'
+import { DASH, seconds, tools, when, yesNo } from '../format'
 import { amount } from '../money'
 import { Doc, filename } from './doc'
 import type { Pair } from './doc'
@@ -24,7 +24,7 @@ const COLUMNS = [
 ]
 
 const row = (c: Call): string[] => [
-  c.created_at ? full.format(new Date(c.created_at)) : DASH,
+  when(c.created_at),
   c.provider ?? DASH,
   c.assistant_name ?? c.assistant_id ?? DASH,
   seconds(c.duration_s),

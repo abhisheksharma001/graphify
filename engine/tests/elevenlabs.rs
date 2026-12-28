@@ -1677,7 +1677,12 @@ struct Browser {
 
 impl Browser {
     async fn ask(&mut self, verb: Method, route: &str, body: Option<Value>) -> (u16, Value) {
-        let mut req = self.http.request(verb, format!("{}{route}", self.at));
+        // The dashboard sends every request as JSON, body or no body, and since S-181 the
+        // API answers a write that is not: 415.
+        let mut req = self
+            .http
+            .request(verb, format!("{}{route}", self.at))
+            .header("content-type", "application/json");
         if let Some(body) = body {
             req = req.json(&body);
         }
@@ -1759,7 +1764,12 @@ async fn a_refused_key_is_reported_over_the_api_without_the_key() {
         .send()
         .await
         .unwrap();
-    let res = http.post(format!("{at}/api/orgs/{org}/test")).send().await.unwrap();
+    let res = http
+        .post(format!("{at}/api/orgs/{org}/test"))
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap();
 
     assert_eq!(res.status().as_u16(), 200);
     let text = res.text().await.unwrap();

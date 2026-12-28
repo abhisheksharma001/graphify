@@ -183,24 +183,27 @@ def pattern(store, mode="full", **over):
     return got
 
 
-def rule_matched(store, pattern_id, ids):
-    """What `graphify apply` would have left behind for a hybrid pattern."""
+def rule_matched(store, pattern_id, ids, org=1):
+    """What `graphify apply` would have left behind for a hybrid pattern.
+
+    With the org, as the engine writes it: its triggers refuse a row without one, and since
+    S-183 a row is read only beside its own org's call."""
     conn = sqlite3.connect(store)
     conn.executemany(
-        "INSERT INTO pattern_matches (pattern_id, call_id, source) VALUES (?, ?, 'rule')",
-        [(pattern_id, i) for i in ids],
+        "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source) VALUES (?, ?, ?, 'rule')",
+        [(pattern_id, org, i) for i in ids],
     )
     conn.commit()
     conn.close()
 
 
-def already_read(store, pattern_id, ids, match=True):
-    """Calls a previous run paid to read."""
+def already_read(store, pattern_id, ids, match=True, org=1):
+    """Calls a previous run paid to read, stored under the org whose calls they are."""
     conn = sqlite3.connect(store)
     conn.executemany(
-        "INSERT INTO pattern_labels (pattern_id, call_id, llm_match, rule_match, evidence) "
-        "VALUES (?, ?, ?, NULL, 'seen')",
-        [(pattern_id, i, int(match)) for i in ids],
+        "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, rule_match, evidence) "
+        "VALUES (?, ?, ?, ?, NULL, 'seen')",
+        [(pattern_id, org, i, int(match)) for i in ids],
     )
     conn.commit()
     conn.close()
@@ -884,3 +887,73 @@ def test_every_pattern_says_what_the_run_has_spent_so_far(store, batches):
     # announces as well as the pattern around it. Both are the same running total said at a
     # different moment, and the engine keeps the last of them whenever it is killed.
     assert len(said) == 4, result.stderr
+
+
+# --- a label and a match are about one org's call (S-183) --------------------------------
+#
+# An id names a call only inside an org, so two orgs can each hold a `c2`. Every row in
+# `pattern_labels` and `pattern_matches` says whose call it is about, and before S-183
+# four statements here did not ask: they took "this pattern has a row for c2" to be about
+# this org's `c2`. A labelling job that named another org's pattern is how such a row got
+# there. That is refused now, in the engine and in `label.prepare`, and these hold the
+# readers to it as well, for the rows that are already stored.
+
+
+def test_a_label_about_another_orgs_call_does_not_hide_this_orgs(store, batches):
+    """`c2` was read for this pattern, in org 2. Org 1's `c2` has not been, and is."""
+    seed(store, 3)
+    p = pattern(store)
+    already_read(store, p, ["c2"], org=2)
+    fake = batches()
+
+    run(store)
+
+    assert sorted(fake.read) == ["c1", "c2", "c3"]
+
+
+def test_a_rule_row_about_another_orgs_call_is_not_this_orgs_prefilter(store, batches):
+    """Hybrid reads what the rule matched. The rule matched org 2's `c2` and org 1's `c3`;
+    org 1's `c2` is not a candidate."""
+    seed(store, 3)
+    p = pattern(store, mode="hybrid")
+    rule_matched(store, p, ["c2"], org=2)
+    rule_matched(store, p, ["c3"])
+    fake = batches()
+
+    run(store)
+
+    assert fake.read == ["c3"]
+
+
+def test_a_no_about_this_orgs_call_leaves_another_orgs_rule_row(store, batches):
+    """The model says no about org 1's two calls, so their rule rows go. The row that says
+    the rule matched org 2's `c2` is about a call nobody was asked about, and stays."""
+    seed(store, 2)
+    p = pattern(store, mode="hybrid")
+    rule_matched(store, p, ["c1", "c2"])
+    rule_matched(store, p, ["c2"], org=2)
+    batches(answer=none_match)
+
+    run(store)
+
+    left = rows(
+        store,
+        "SELECT org_id, call_id FROM pattern_matches WHERE pattern_id = ? AND source = 'rule'",
+        p,
+    )
+    assert left == [{"org_id": 2, "call_id": "c2"}]
+
+
+def test_the_salvage_does_not_book_another_orgs_verdict(store, ledger, monkeypatch):
+    """A run that fails on its first batch stored nothing, so there is nothing to salvage.
+    A yes about org 2's `c1`, kept under this pattern, is not a yes about org 1's `c1`."""
+    seed(store, 3)
+    p = pattern(store)
+    already_read(store, p, ["c1"], org=2)
+    paying(monkeypatch, ledger, fails_on={1})
+
+    got = answer(run(store))["patterns"][0]
+
+    assert llm_matches(store, p) == []
+    assert got["read"] == 0
+    assert got["error"].startswith("RuntimeError")

@@ -18,6 +18,7 @@ use crate::db::{Db, Org};
 use crate::import;
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
+use crate::origin::{self, Hosts};
 use crate::queries::{self, Filters};
 use crate::rules;
 use crate::secrets::{self, Secrets};
@@ -61,6 +62,13 @@ pub struct App {
     /// spawn, so a test can point one server at a fake without touching the environment
     /// every other test in the process is also reading.
     brain: String,
+    /// The hosts a request may be addressed to (S-181). Loopback until `serve` reads the
+    /// bind address and `GRAPHIFY_ALLOWED_HOSTS`: an `App` nobody configured answers to
+    /// nothing but this machine's own names for itself.
+    hosts: Arc<Hosts>,
+    /// The turn to have a file read (S-184): one upload is read, checked and written at a
+    /// time, and the route answers 429 to one that arrives meanwhile.
+    uploads: Arc<tokio::sync::Semaphore>,
 }
 
 /// Close out whatever the last process left live, and hand back what the operator has to
@@ -124,7 +132,22 @@ impl App {
             jobs: Arc::new(Jobs::new()),
             notices,
             brain: jobs::binary_from_env(),
+            hosts: Arc::new(Hosts::loopback()),
+            uploads: Arc::new(tokio::sync::Semaphore::new(1)),
         }
+    }
+
+    /// Which hosts a request may be addressed to. `serve` sets this from the address it
+    /// binds and the environment; a test sets it to stand in for either.
+    pub fn answering_to(mut self, hosts: Hosts) -> Self {
+        self.hosts = Arc::new(hosts);
+        self
+    }
+
+    /// Whether the import route is reading or writing a file right now (S-184). Nothing
+    /// in the product asks; the tests do, to know when a second file will be turned away.
+    pub fn importing(&self) -> bool {
+        self.uploads.available_permits() == 0
     }
 
     pub fn with_brain(mut self, binary: impl Into<String>) -> Self {
@@ -181,9 +204,18 @@ pub fn bind_addr() -> String {
 
 /// Serve until the process is stopped, printing the address actually bound.
 pub async fn serve(app: App, addr: &str, open: bool) -> Result<()> {
+    // Before the port is taken: a list of hosts that cannot be read is a reason not to
+    // start, and it should not cost a bind to find out.
+    let app = app.answering_to(Hosts::from_env(addr)?);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let url = format!("http://{}", listener.local_addr()?);
+    let bound = listener.local_addr()?;
+    let url = format!("http://{bound}");
     println!("graphify listening on {url}");
+    // Said, not refused (S-181): a container binds every interface by design, and which
+    // interface of the host that reaches is decided outside this process.
+    if let Some(warning) = origin::exposed(bound.ip(), app.auth.required()) {
+        eprintln!("{warning}");
+    }
     // After the bind, so the tab that opens finds something listening.
     if open {
         open_browser(&url);
@@ -266,7 +298,24 @@ pub fn router(app: App) -> Router {
         .merge(guarded)
         // Outside the gate: the login form has to render before there is a session.
         .fallback(ui::handler)
+        // Around everything, the login and the dashboard's own files included (S-181):
+        // whether a request is this dashboard's own is asked before anything else is.
+        .layer(middleware::from_fn_with_state(app.clone(), own_requests_only))
         .with_state(app)
+}
+
+/// S-181. Every request, before the session check and before any handler: addressed to a
+/// host this server answers to, and — if it can change anything — sent from the
+/// dashboard's own origin as JSON. The rules and their reasons are `origin`'s.
+async fn own_requests_only(
+    State(app): State<App>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let target = req.uri().authority().map(|a| a.as_str());
+    origin::check(&app.hosts, req.method(), target, req.headers())
+        .map_err(|refused| ApiError::new(refused.status, refused.message))?;
+    Ok(next.run(req).await)
 }
 
 async fn gate(State(app): State<App>, req: Request, next: Next) -> Result<Response, ApiError> {
@@ -382,6 +431,13 @@ async fn create_org(
 /// `graphify import`, which reads it from where it already is.
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
+/// The longest message an API error carries, in characters (S-184). The refusals that
+/// quote a value shorten it themselves ([`crate::shown`]); this is for the ones nobody
+/// listed — a parser that repeats what it could not read — so that no answer is as long
+/// as the request that caused it. A longer message keeps its beginning and its end,
+/// which is where a parser says what it was reading and what it wanted instead.
+pub const MAX_ERROR: usize = 2_000;
+
 /// The largest map a CSV upload may carry. A map is a few lines of JSON.
 const MAX_MAP_BYTES: usize = 64 * 1024;
 
@@ -482,17 +538,39 @@ async fn import_file(
         org.name
     };
 
+    // One file at a time (S-184). Reading a file is what an upload costs — its records
+    // are in memory from here until they are written or refused — so a second one is
+    // turned away rather than read beside the first, and is not queued: a queue of files
+    // is the memory this is here to bound. The limits in bytes above are on one file;
+    // this is what makes them limits on the server.
+    let Ok(turn) = app.uploads.clone().try_acquire_owned() else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "another file is being imported; one is read at a time, so send this one again \
+             when that has finished",
+        ));
+    };
+
     // No lock from here until the file has been read and every record checked.
     let file = upload.file;
-    let checked = tokio::task::spawn_blocking(move || -> Result<_> {
-        let (values, unmapped) = match csv_map {
-            None => (import::parse(&file)?, Vec::new()),
-            Some(map) => csv::records(&file, &csv::mapping(&map)?)?,
-        };
-        Ok((import::check(&values)?, unmapped))
+    let read = tokio::task::spawn_blocking(move || {
+        let checked = (|| -> Result<_> {
+            let (values, unmapped) = match csv_map {
+                None => (import::parse_at_most(&file, import::MAX_RECORDS)?, Vec::new()),
+                Some(map) => {
+                    csv::records_at_most(&file, &csv::mapping(&map)?, import::MAX_RECORDS)?
+                }
+            };
+            Ok((import::check(&values)?, unmapped))
+        })();
+        // The turn goes in and comes back out with the answer. A caller that hangs up
+        // while this runs drops the request and not this: the turn is held until the
+        // reading has really stopped, and then until the request that has it ends.
+        (turn, checked)
     })
     .await
     .map_err(|e| anyhow::anyhow!("the import stopped before it finished: {e}"))?;
+    let (_turn, checked) = read;
     let (records, unmapped) = checked.map_err(refused)?;
 
     if upload.dry_run {
@@ -510,6 +588,7 @@ async fn import_file(
 
     let report = import::land(&mut app.db(), &name, records, false)?;
     let (imported, total, purged) = (report.imported, report.total, report.purged);
+    let purged_unreadable = report.purged_unreadable;
     // The text is the command's own: a CSV's adds the columns its map left out.
     let text = csv::Report { import: report, unmapped }.to_string();
     Ok(Json(json!({
@@ -518,6 +597,8 @@ async fn import_file(
         "imported": imported,
         "total": total,
         "purged": purged,
+        // How many of `purged` had a date the database cannot read (S-180).
+        "purged_unreadable": purged_unreadable,
     }))
     .into_response())
 }
@@ -1010,7 +1091,41 @@ fn start(
     if kind.reads_calls_by_id() {
         body.insert("org_id".into(), json!(org));
     }
+    // And a pattern it names is that org's too (S-183), before anything is started.
+    {
+        let db = app.db();
+        known_org(&db, org)?;
+        own_pattern(&db, org, &body)?;
+    }
     spawn(&app, kind, org, &Value::Object(body))
+}
+
+/// Refuse a brain request whose `pattern_id` is not a pattern of `org` (S-183).
+///
+/// What a labelling job buys is stored against the pattern it names and under the org it
+/// was asked for, and everything that reads those rows takes the two to agree: "this
+/// pattern said no about call X" means the pattern's own org's call X. A request that
+/// named org A in its URL and org B's pattern in its body put A's verdicts where B's
+/// counts read them. The org is the engine's to say and the pattern is the browser's, so
+/// this is where the two are held together — before a process is started or a price shown.
+///
+/// No `pattern_id`, or a null one, is nothing to check: the wizard's first labelling has
+/// no pattern yet. Another org's pattern and one that does not exist get one answer,
+/// because they are the same fact about this org.
+fn own_pattern(db: &Db, org: i64, body: &serde_json::Map<String, Value>) -> Result<(), ApiError> {
+    let id = match body.get("pattern_id") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(named) => named.as_i64().ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "pattern_id must be a whole number")
+        })?,
+    };
+    match db.pattern(id)? {
+        Some(pattern) if pattern.org_id == Some(org) => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("org {org} has no pattern {id}"),
+        )),
+    }
 }
 
 /// Check there is room for another child, then start one. Split out of `start` because the
@@ -1518,11 +1633,14 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// At most [`MAX_ERROR`] characters of the message are kept, whoever wrote it (S-184).
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiError {
-            status,
-            message: message.into(),
+        let mut message: String = message.into();
+        // Nearly every message is far inside the limit, and is kept as it came.
+        if message.len() > MAX_ERROR {
+            message = crate::shortened(&message, MAX_ERROR);
         }
+        ApiError { status, message }
     }
 }
 
