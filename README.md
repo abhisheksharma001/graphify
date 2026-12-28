@@ -59,6 +59,10 @@ standard error rather than approximated, and calls past the org's retention are
 not exported. A file on your disk is yours to keep or delete: graphify's 14-day
 retention does not follow it.
 
+Running Pipecat, LiveKit Agents or the OpenAI Realtime API yourself? Those keep no
+call log to pull from. `docs/emit/` has one small file per framework to paste into
+your app, so each call is written as a line `graphify import` reads.
+
 ## Every morning
 
 One command prints the two ways a machine can run the daily sync — a crontab

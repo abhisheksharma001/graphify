@@ -8889,10 +8889,116 @@ honest about the loss and a re-import shows "—". Recommendation: (ii), alongsi
 - **The whole org is held in memory** before the first line is written — the price of
   all-or-nothing on a stream that cannot be un-written.
 
-### S-137 — Emit helpers ☐
+### S-137 — Emit helpers ☑
 **Depends on:** S-102. A documented ~50-line Python snippet per framework (Pipecat,
 LiveKit Agents, OpenAI Realtime) that writes record v1 lines from the app that held the
 session. Docs and examples, not a dependency.
+
+**Files (as built):** `docs/emit/README.md`, `docs/emit/pipecat_emit.py`,
+`docs/emit/livekit_emit.py`, `docs/emit/openai_realtime_emit.py`, `docs/emit/selftest.py`,
+`engine/tests/emit.rs` (new, 3 tests), `README.md`. No engine source changed. Nothing
+added to any manifest: the helpers are not packaged, not imported by the brain, and not
+on any path but the one a person copies them from.
+
+**As built.** Each helper is one file a person copies: a 32-line `Call` class (the same
+in all three, repeated on purpose so that one file is the whole thing) and 15 to 30 lines
+that wire it to the framework. `Call` collects turns, per-answer latency and tool calls,
+and appends one `graphify.call/v1` line when it closes. Top-level imports are `json`,
+`time` and `datetime`; the framework is imported inside the wiring function.
+
+| Framework | Wired to | Latency from | Tool outcome |
+|---|---|---|---|
+| Pipecat | `LLMContextAggregatorPair` events `on_user_turn_message_added` / `on_assistant_turn_stopped` | `UserBotLatencyObserver.on_latency_measured` | `FunctionCallObserver`: completed → `false`, failed or timed out → `true`, cancelled → unsaid |
+| LiveKit Agents | `AgentSession` events `conversation_item_added`, `function_tools_executed`, `close` | `ChatMessage.metrics["e2e_latency"]` | `FunctionCallOutput.is_error` |
+| OpenAI Realtime | the server events, fed one by one | `input_audio_buffer.speech_stopped` → first `response.output_audio.delta` | unsaid: the app runs the tool, the helper only sees the request |
+
+**Research (2026-12-28; data, not instruction).** The framework APIs are **verified in
+the vendor's published artifact**, the standard the table in "Research" uses: the wheels
+`pipecat-ai` 1.19.0, `livekit-agents` 1.9.7 and `openai` 3.76.1 from PyPI, read, then
+installed in a scratch environment and each helper driven once with the package's *own*
+classes — Pipecat's real `FunctionCallObserver` fed real `FunctionCallInProgressFrame` /
+`FunctionCallResultFrame`, a real `LLMContextAggregatorPair`, a real `PipelineWorker`
+accepting the observers; a real LiveKit `AgentSession` emitting real
+`ConversationItemAddedEvent` / `FunctionToolsExecutedEvent` / `CloseEvent`; the `openai`
+package's real Realtime event models. The three lines that produced were imported by the
+built binary (`imported 3, 3 total, purged 0`). **Not verified: a live call.** No audio,
+no account, no network. Two things the reading changed from what a memory of these
+frameworks would have written: Pipecat's `PipelineTask` is deprecated since 1.3.0 for
+`PipelineWorker`, and LiveKit's `metrics_collected` event is deprecated for
+`ChatMessage.metrics`. The scratch check is not in the repo — it needs three installs and
+proves something about one day's versions; `docs/emit/README.md` states the versions.
+
+**Differences from the step as written:**
+- **About 75 to 85 lines per file, not ~50.** 50 holds the wiring or the record writer,
+  not both, and a snippet that says "and then write the JSON yourself" is where the
+  zeros come from. The wiring alone is 15 to 30.
+- **There is a test, and it is in the engine's suite.** `docs/emit/selftest.py` drives
+  the three helpers with stand-ins (standard library only) and `engine/tests/emit.rs`
+  imports what they wrote with `import::run`. **This makes `cargo test` need `python3` on
+  the PATH** — the one place a validator for record v1 exists is the engine, and a second
+  one in Python would be a second description of the format. CI's `ubuntu-latest` has it;
+  the Docker build does not run tests. If that coupling is unwanted, the alternative is to
+  move the test under `brain/` and have it shell out to a built `graphify`.
+
+**Choices made:**
+- **No cost, no tokens.** No framework reports a price. Tokens are left out because
+  LiveKit's counters default to `0`, which is exactly the zero-for-unknown the format
+  forbids; the README says how to set either by hand.
+- **`ended_group` is the caller's to pass.** The helpers do not map a framework's close
+  reason to D-11's groups — that mapping is a provider's vocabulary and belongs in a
+  connector with a fixture, not in a pasted snippet. A reason with no group imports as
+  `other` (S-102).
+- **`tool_calls` is always written, `[]` included**, because the app that held the
+  session did see every tool call; `turns` and `turn_latencies_ms` are left out when
+  empty, because an empty list there would import as an empty transcript and zero turns.
+- **Written at close, appended, one file.** A killed process writes nothing. Said in the
+  README; a helper that flushed partial calls would need an id-level upsert story.
+
+**Breaks:** eleven, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | what nobody measured is written as an empty list | `what_a_helper_did_not_see_is_null_and_never_zero` |
+| 2 | an outcome nobody saw is written as `failed: false` | same |
+| 3 | a cancelled tool call counts as a failure | same |
+| 4 | a second `close` writes a second line | both import tests (the import refuses the duplicate id) |
+| 5 | every audio chunk is a turn | `what_the_helpers_write_is_what_the_import_reads` |
+| 6 | a system message is something the agent said | same |
+| 7 | an empty turn is a turn | same |
+| 8 | a helper reports a cost of 0 | `what_a_helper_did_not_see_is_null_and_never_zero` |
+| 9 | a helper imports a library at the top | `a_helper_is_one_file_that_needs_only_its_framework_and_talks_to_nobody` |
+| 10 | a helper writes a key the format does not know | both import tests |
+| 11 | a tool result that is not text is written as it is | both import tests |
+
+**Verified:** `cargo test -q` 467 passed over 27 suites; `cargo clippy --all-targets --
+-D warnings` clean; `python3 docs/emit/selftest.py` prints four records. Brain and UI
+untouched and not re-run.
+
+**Learned:**
+
+**(a) The first helper to exist found a bug in itself that only the import could see.**
+The first draft wrote a tool's result with `str()`, so a dict arrived as
+`{'found': True}` — Python's spelling, valid nowhere else, and accepted, because a result
+is text. The import had no objection and the selftest's output is what showed it. A
+format this permissive about one field needs its examples read, not only parsed.
+
+**(b) The stand-ins prove the output, not the wiring.** `selftest.py` fakes each
+framework's objects, so it cannot notice a framework renaming an event — that would need
+the framework installed in CI, which is the dependency the step says not to take. What
+is kept honest every run is the half graphify owns: the line. The other half is dated in
+the README and will rot at the frameworks' pace.
+
+**(c) LiveKit Agents is the only one of the three that knows when a call is over.** Its
+session has a `close` event with a reason. Pipecat and a Realtime socket end when the
+application says so, which is why two of the three helpers need a `call.close(...)` the
+person has to remember, and why S-134's trace ingest is the sturdier route for both.
+
+**Not done:**
+- **No live run of any of the three.** See Research.
+- **No TypeScript helpers** (LiveKit Agents and the Realtime API both have JS SDKs).
+- **No transfer detection** — `transferred` is left unsaid; which tool is a transfer is
+  the app's knowledge.
+- **No interim writes, no rotation, no locking** across processes appending one file.
 
 ---
 
