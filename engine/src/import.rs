@@ -124,10 +124,23 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
 
     let mut records = Vec::with_capacity(values.len());
     let mut seen = HashSet::new();
+    // One reading of the clock for the whole file. `record` stays pure; the one check that
+    // needs to know what time it is, is made here (S-138).
+    let limit = sync::latest_allowed();
     for (n, value) in values.iter().enumerate() {
         let n = n + 1;
         // The org is stamped below, once it is certain there is going to be one.
         let rec = record(value, 0).with_context(|| format!("record {n}"))?;
+        // Retention removes what is older than the cutoff, so a call dated after now would
+        // be kept for ever. A file is all or nothing, and this is one more way to be wrong.
+        if sync::dated_ahead(rec.call.created_at.as_deref(), limit) {
+            bail!(
+                "record {n}: created_at is {}, which is more than {} in the future; \
+                 a call dated after now would never age out",
+                rec.call.created_at.as_deref().unwrap_or_default(),
+                sync::skew_in_words()
+            );
+        }
         if !seen.insert(rec.call.id.clone()) {
             bail!("record {n}: id {:?} appears twice in this file", rec.call.id);
         }
@@ -151,7 +164,12 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
     }
 
     let imported = records.len();
-    sync::store(db, records)?;
+    // `store` applies the same rule again, to every source. Nothing here can trip it: the
+    // clock only moved forward since the check above.
+    let refused = sync::store(db, records)?;
+    if refused > 0 {
+        bail!("{refused} of the {imported} records were dated in the future and not stored");
+    }
     let purged = db.purge_calls(row.id, keep_days, row.max_calls)?;
     db.purge_jobs(row.id, keep_days, jobs::RUNNING, jobs::WAITING)?;
     let applied = rules::apply_org(db, row.id)?;

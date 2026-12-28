@@ -9442,6 +9442,53 @@ person has to remember, and why S-134's trace ingest is the sturdier route for b
   the app's knowledge.
 - **No interim writes, no rotation, no locking** across processes appending one file.
 
+### S-138 — Retention has two ends `[Rust]` ☑
+**Depends on:** S-101, S-102. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (found by S-130,
+Learned (b)). **Change:** a call whose `created_at` is more than `sync::MAX_CLOCK_SKEW_S`
+(300 s, five minutes) ahead of this machine's clock is never stored, by any source.
+**Must not:** clamp the date (a date nobody sent), or leave a path that reaches
+`upsert_call` without the check.
+
+**Files (as built):** `engine/src/sync.rs` (`MAX_CLOCK_SKEW_S`, `latest_allowed`,
+`dated_ahead`, `store` returns how many it refused, `Report.refused`),
+`engine/src/import.rs` (the whole-file refusal), `engine/tests/import.rs` (+2),
+`engine/tests/source.rs` (+1), `README.md`, `docs/backlog/bugs.md`. No migration.
+
+**As built.** The rule lives in `sync::store`, "the one way a call reaches the database":
+a record dated past the allowance is skipped with its tool rows and counted.
+- **A pull** reports it and stores the rest: `sync` prints a second line, `not stored: N
+  call(s) dated more than 5 minutes in the future`, only when N > 0, so every existing
+  report reads as it did. One bad row from a provider is not the org's whole sync.
+- **An import** (JSON, JSON Lines, CSV — all through `import::run_values`) is refused
+  whole, before the org `--create` would make exists: `record N: created_at is …, which
+  is more than 5 minutes in the future; a call dated after now would never age out`.
+  `import::record` stays pure; the clock is read once per file in `run_values`.
+- The comparison is on parsed instants, not text, so an offset does not hide a date.
+
+**Breaks:** seen red before the rule existed (`store` carrying the check behind `false &&`,
+no check in `run_values`):
+
+| # | break | went red |
+|---|---|---|
+| 1 | the import does not check | `a_call_dated_ahead_of_the_clock_refuses_the_whole_file`: `a file holding {"created_at":"2999-01-01T00:00:00Z","id":"x"} was imported` |
+| 2 | `store` does not check | `a_call_dated_ahead_of_the_clock_is_reported_and_not_stored`: `left: (2, 2, 0) right: (1, 1, 1)` |
+
+**Verified:** `cargo test -q` 576 passed over 35 suites; clippy clean.
+
+**Choices made for the owner:**
+- **Refuse, not clamp.** Clamping to now writes a `created_at` no source reported.
+- **Five minutes.** Stated in one constant. NTP-synced machines disagree by far less; a
+  timezone mistake is hours and is refused.
+- **A pull is not failed by it.** The sync still exits 0 with the line above.
+
+**Not done:**
+- **Rows already stored with a future date are left where they are.** Nothing written
+  before this step is deleted by it; `purge_calls` is unchanged. Whether retention should
+  also sweep them is a deletion the owner has not asked for.
+- **A `created_at` that is not an instant at all** is not this rule's: the import already
+  refuses one, and a pull source's is stored as before.
+- **`started_at` / `ended_at`** are not checked; retention reads `created_at` only.
+
 ---
 
 ## WS-D — Cross-provider charts (load the `dataviz` skill first)

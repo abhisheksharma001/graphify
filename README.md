@@ -87,7 +87,9 @@ Only `id` and `created_at` are required. Anything you leave out shows as "—",
 never as 0. A key the format does not know is an error, not something dropped;
 one bad record and nothing is written. The import makes no network request and
 calls no model, re-runs your rules for free, and applies the same 14-day
-retention a sync does — it tells you how many calls that removed. The full key
+retention a sync does — it tells you how many calls that removed. A call dated
+more than five minutes in the future is refused, and the file with it: retention
+could never reach it. The full key
 list is in `docs/spec.md` under S-102.
 
 A spreadsheet export works too, once you have said which column is which:

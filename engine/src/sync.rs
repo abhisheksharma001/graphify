@@ -14,12 +14,20 @@ use crate::rules;
 use crate::secrets::Secrets;
 use crate::source::{Record, Scope, Source, Window};
 use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// D-5: retention can be shortened, never lengthened past this.
 pub const MAX_KEEP_DAYS: i64 = 14;
+
+/// How far ahead of this machine's clock a call's `created_at` may be and still be stored
+/// (S-138). Five minutes: enough for two clocks that disagree, and nothing like enough to
+/// matter to a 14-day window. Past it the date is not a slow clock, it is a wrong date —
+/// and a call dated after now is one retention never reaches, since `purge_calls` removes
+/// what is *older* than the cutoff.
+pub const MAX_CLOCK_SKEW_S: i64 = 300;
 
 /// Target call count when `--last` is not given.
 pub const DEFAULT_LAST: usize = 250;
@@ -37,6 +45,9 @@ pub struct Report {
     pub new: i64,
     pub total: i64,
     pub purged: usize,
+    /// Calls the source handed over that were not stored, because they were dated further
+    /// ahead of the clock than [`MAX_CLOCK_SKEW_S`] allows.
+    pub refused: usize,
 }
 
 impl fmt::Display for Report {
@@ -45,8 +56,40 @@ impl fmt::Display for Report {
             f,
             "org {}: synced {} new, {} total, purged {}",
             self.org, self.new, self.total, self.purged
-        )
+        )?;
+        if self.refused > 0 {
+            write!(
+                f,
+                "\nnot stored: {} call{} dated more than {} in the future",
+                self.refused,
+                if self.refused == 1 { "" } else { "s" },
+                skew_in_words()
+            )?;
+        }
+        Ok(())
     }
+}
+
+/// [`MAX_CLOCK_SKEW_S`] as a person would say it.
+pub fn skew_in_words() -> String {
+    match (MAX_CLOCK_SKEW_S / 60, MAX_CLOCK_SKEW_S % 60) {
+        (1, 0) => "1 minute".to_string(),
+        (m, 0) => format!("{m} minutes"),
+        _ => format!("{MAX_CLOCK_SKEW_S} seconds"),
+    }
+}
+
+/// The latest `created_at` a call may carry and still be stored, read off the clock now.
+pub fn latest_allowed() -> DateTime<Utc> {
+    Utc::now() + Duration::seconds(MAX_CLOCK_SKEW_S)
+}
+
+/// Whether a call's `created_at` is after `limit`. A call with no date, or one that is not
+/// an instant, is not *ahead* of anything: what to do with those is not this rule's.
+pub fn dated_ahead(created_at: Option<&str>, limit: DateTime<Utc>) -> bool {
+    created_at
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at.with_timezone(&Utc) > limit)
 }
 
 pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report> {
@@ -71,6 +114,7 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
     assistants::run(db, &opts.org, source).await?;
 
     let stored = db.count_calls(org.id)?;
+    let mut refused = 0;
     let budget = match opts.since {
         Some(_) => opts.last,
         None => opts.last.saturating_sub(stored as usize),
@@ -93,7 +137,7 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
             transfer_tools: &transfer_tools,
         };
         let records = source.calls(&window, &scope).await?;
-        store(db, records)?;
+        refused = store(db, records)?;
     }
 
     // Counted, not assumed: a call that was already stored adds nothing to `new`, however
@@ -111,19 +155,29 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
         new,
         total: db.count_calls(org.id)?,
         purged,
+        refused,
     })
 }
 
 /// Write what a source handed over, stamped with one reading of the clock. The one way a
-/// call reaches the database, whichever source it came from.
-pub fn store(db: &mut Db, records: Vec<Record>) -> Result<()> {
+/// call reaches the database, whichever source it came from — and so the one place the
+/// rule about a call dated in the future (S-138) has to be for no source to be able to
+/// step around it. Such a call is not written, nor are its tool rows; how many were left
+/// out is returned, and is the caller's to report.
+pub fn store(db: &mut Db, records: Vec<Record>) -> Result<usize> {
     let synced_at = now();
+    let limit = latest_allowed();
+    let mut refused = 0;
     for Record { mut call, tools } in records {
+        if dated_ahead(call.created_at.as_deref(), limit) {
+            refused += 1;
+            continue;
+        }
         call.synced_at = Some(synced_at.clone());
         db.upsert_call(&call)?;
         db.replace_tool_calls(call.org_id, &call.id, &tools)?;
     }
-    Ok(())
+    Ok(refused)
 }
 
 // ---------------------------------------------------------------------------

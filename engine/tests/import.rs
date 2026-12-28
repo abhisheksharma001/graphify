@@ -335,6 +335,58 @@ fn retention_applies_to_an_import_and_the_report_says_so() {
     assert_eq!(f.text("SELECT id FROM calls").as_deref(), Some("new"));
 }
 
+/// D-5 has two ends (S-138). A call dated after now is never older than the cutoff, so a
+/// file that wrote 2999 would keep its calls for ever: the whole file is refused, with
+/// the record named, and nothing — not the good record before it, not the org — is left.
+#[test]
+fn a_call_dated_ahead_of_the_clock_refuses_the_whole_file() {
+    for (ahead, text) in [
+        (json!({ "id": "x", "created_at": "2999-01-01T00:00:00Z" }), None),
+        // In another offset it is still the same instant, and still tomorrow.
+        (
+            json!({ "id": "x", "created_at":
+                (chrono::Utc::now() + chrono::Duration::days(1))
+                    .with_timezone(&chrono::FixedOffset::east_opt(19800).unwrap())
+                    .to_rfc3339() }),
+            None,
+        ),
+        // Just past the allowance.
+        (
+            json!({ "id": "x", "created_at":
+                (chrono::Utc::now() + chrono::Duration::seconds(sync::MAX_CLOCK_SKEW_S + 60))
+                    .to_rfc3339() }),
+            Some("5 minutes"),
+        ),
+    ] {
+        let mut f = fixture();
+
+        let err = import::run(&mut f.db, "o", &lines(&[bare("good"), ahead.clone()]), true)
+            .expect_err(&format!("a file holding {ahead} was imported"));
+
+        let said = format!("{err:#}");
+        assert_eq!(f.count("SELECT count(*) FROM calls"), 0, "{ahead} left rows behind");
+        assert_eq!(f.count("SELECT count(*) FROM orgs"), 0, "{ahead} left an org behind");
+        assert!(said.contains("record 2"), "the error names no record: {said}");
+        assert!(said.contains("created_at") && said.contains("in the future"), "{said}");
+        if let Some(text) = text {
+            assert!(said.contains(text), "wanted {text:?} in: {said}");
+        }
+    }
+}
+
+/// The allowance is for two clocks that disagree a little, and it is real: a call stamped
+/// a minute ahead of this machine is a call from a machine a minute fast.
+#[test]
+fn a_call_inside_the_clock_skew_allowance_is_imported() {
+    let mut f = fixture();
+    let soon = json!({ "id": "soon", "created_at":
+        (chrono::Utc::now() + chrono::Duration::seconds(60)).to_rfc3339() });
+
+    let report = import::run(&mut f.db, "o", &lines(&[soon]), true).unwrap();
+
+    assert_eq!((report.imported, report.total), (1, 1));
+}
+
 /// The acceptance sentence's second half: a rule re-counts over imported calls with no
 /// model in the loop, and the import itself is what re-counts it.
 #[test]

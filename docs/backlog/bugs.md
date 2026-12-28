@@ -148,4 +148,7 @@ query. · Reproduce: `graphify import --org o --create --file f.jsonl` with
 import purges it. · Found while building S-130, where a millisecond epoch read as seconds
 would have produced exactly such dates by accident; S-130 refuses the wrong unit and does
 not touch this. · Not fixed. It needs a rule for every source (refuse, or clamp, and how
-much clock skew to allow), which is not a CSV's to decide. No step yet.
+much clock skew to allow), which is not a CSV's to decide. No step yet. ·
+Fixed by S-138: refused, not clamped, for every source, in `sync::store` — a pull reports
+how many it did not store and an import refuses the whole file — with a stated allowance
+of five minutes (`sync::MAX_CLOCK_SKEW_S`). Rows stored before the fix are not swept.

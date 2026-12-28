@@ -175,6 +175,42 @@ async fn retention_applies_to_whatever_a_source_returns() {
     );
 }
 
+/// Retention's other end (S-138): a call a source dates after now would never age out, so
+/// it is not stored — whichever source it is — and the report says how many were not.
+/// The rest of the pull lands; a provider's one bad row is not the org's whole sync.
+#[tokio::test]
+async fn a_call_dated_ahead_of_the_clock_is_reported_and_not_stored() {
+    let mut f = fixture();
+    let fake = Fake {
+        calls: vec![
+            ("y3k", "2999-01-01T00:00:00.000Z".to_string()),
+            ("now", graphify::now()),
+        ],
+        ..Fake::default()
+    };
+
+    let report = sync::run(&mut f.db, &opts(), &fake).await.unwrap();
+
+    assert_eq!((report.new, report.total, report.refused), (1, 1, 1), "{report}");
+    assert_eq!(count(&f.path, "SELECT count(*) FROM calls WHERE id = 'y3k'"), 0);
+    assert_eq!(
+        count(&f.path, "SELECT count(*) FROM tool_calls"),
+        1,
+        "the refused call's tool rows were written without it"
+    );
+    assert_eq!(
+        report.to_string(),
+        "org acme: synced 1 new, 1 total, purged 0\n\
+         not stored: 1 call dated more than 5 minutes in the future"
+    );
+
+    // And the cursor the next run starts from is a call that is stored, not 2999.
+    let next = Fake::default();
+    sync::run(&mut f.db, &opts(), &next).await.unwrap();
+    let asked = next.asked.borrow();
+    assert!(asked[0].1.as_deref().is_some_and(|since| since < "2999"), "{asked:?}");
+}
+
 /// `--last` is a target size and `since` defaults to the newest stored call. Both are
 /// worked out once, before the source is asked, so no source re-derives them.
 #[tokio::test]
