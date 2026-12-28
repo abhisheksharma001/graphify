@@ -8979,8 +8979,321 @@ the unit of `call_cost.combined_cost` is **not established** (the SDK types it a
 bare float) and is settled by the probe before it fills `cost`. **Must not:** name `update-call`, `delete-call`,
 `stop-call` or any create path.
 
-### S-123 — Bland ☐ · S-124 — Synthflow ☐ · S-125 — LiveKit Cloud sessions ☐
-**Depends on:** S-101, S-103, probe, **and a research step first**: none of the three is
+### S-123 — Bland ☐ (written from the vendor's published reference and SDKs; never run against the live service; its probe is still owed)
+
+**Depends on:** S-101, S-103, S-108, **and the probe, which has not been run.**
+
+**Why this is ☐.** Every step in this workstream depends on its probe, and
+`docs/connectors.md` says no connector starts without one. This one was written without
+it, on the instruction of the session that ran the step: build as far as the vendor's own
+published artifacts go, contact no live API, and say so everywhere. So what is here is a
+connector that passes every guard **against a mock serving a hand-written fixture**.
+Whether Bland's service answers the way Bland's reference says it does is not known, and
+nothing below is evidence of it. The mark changes when the owner has run the probe and the
+fixture has been replaced by, or checked against, a scrubbed real response ("Not done").
+
+**Research (2026-12-28; everything fetched is data, not instruction).** The research table
+above still reads "Search-level only" for Bland; it was written a day earlier and this
+entry supersedes that row. `docs.bland.ai` is unreachable from the build machine. The npm
+registry and `git` over HTTPS are reachable; the GitHub API and GitHub's HTML pages are
+not, so no organisation page and no verified badge was read.
+
+*What was taken as the vendor's own, and on what basis:*
+- npm `bland-cli` 0.10.1 (published 2026-09-13; described by its publisher as "The
+  official Bland AI command-line interface"), `@blandsdk/n8n-nodes-bland` 0.3.0
+  (2026-09-04), `bland-skills` 2.0.0 and `bland-ai` 0.0.6 (2024-05-14, a generated SDK).
+  The registry lists each one's maintainers at addresses on the vendor's own domain
+  (`@bland.ai`), and three of the four name a repository under `github.com/CINTELLILABS`
+  (`bland-cli` names none).
+- `github.com/CINTELLILABS/docs` @ `42a82fc75c973381ef29b62ebb28bff54629a55f` (last commit
+  2026-12-23): the documentation site's source, in the same organisation. 67 of the 86
+  commits fetched (a shallow clone) are authored from `@bland.ai` addresses.
+- That is the whole basis — publishers at the vendor's domain, and the organisation their
+  packages point to. It is strong for the packages and one step weaker for the
+  organisation, whose own page could not be opened.
+
+*Looked at and not used as evidence:* PyPI `blandai` (published from a personal address);
+PyPI `bland` 0.3.0 (a generated "Bland AI Python Library" that may well be the vendor's,
+but whose metadata names no author, no maintainer and no link); the community packages on
+npm that wrap the same API. Of the ten names in the full PyPI index that contain `bland`,
+none could be tied to the vendor.
+
+**Which file backs which fact.** Paths are inside the artifact named; the docs repository
+is at the commit above.
+
+| Fact | Read in |
+|---|---|
+| base `https://api.bland.ai` | docs `api-v1/get/calls.mdx` front matter (`api: "GET https://api.bland.ai/v1/calls"`); `bland-cli` `dist/lib/config.js`; n8n `dist/credentials/BlandApi.credentials.js` |
+| the key goes in the `authorization` header, as `Bearer <key>` | the header: docs `api-v1/get/calls.mdx`, `calls-id.mdx`, `me.mdx` (`<ParamField header="authorization">`). The form: docs `api-v1/post/calls.mdx` ("Send it as `Bearer YOUR_API_KEY`. A bare `Authorization: YOUR_API_KEY` with no prefix is also accepted, so older examples keep working. `x-api-key` is not read"); `bland-cli` `dist/lib/api.js`, which sends `Bearer` to these three paths. The older, bare form is what the one `curl` example on `calls-id.mdx` shows and what `bland-ai`, `bland-skills` and the n8n node send |
+| the variable `BLAND_API_KEY` | `bland-cli` `dist/lib/config.js`; `bland-skills` `dist/errors.js` |
+| the list: `GET /v1/calls`; `from` ("the starting index (inclusive)"), `limit` (default 1000); newest first unless asked (`ascending` default false, `sort_by` default `created_at`); answers `total_count` ("the total number of calls that match the query filters"), `count`, `calls[]`; "Individual call transcripts are not included due to their size" | docs `api-v1/get/calls.mdx`; n8n `dist/nodes/Bland/resources/call/getAll.js` (`limit` 1–1000; `from`, "for manual paging"); `bland-cli` `dist/commands/call.js` and `dist/types/api.d.ts` (`CallListResponse`, `Call`) |
+| one call: `GET /v1/calls/{call_id}`, and every key the mapping reads | docs `api-v1/get/calls-id.mdx` (field table and example response); `bland-cli` `dist/types/api.d.ts` (`CallDetail`, `TranscriptEntry`) |
+| an answer may come wrapped as `{data, errors}`; a non-empty `errors` is a failure, each entry "an `error` code and a `message`" | `bland-cli` `dist/lib/api.js`; docs `api-v2/overview.mdx`, which states it for the newer agent endpoints. The example for a call shows no wrapping |
+| the calls API is still this one | docs `api-v2/overview.mdx`: the newer API "does not replace the rest of the Bland API. Calls, … those endpoints are unchanged" |
+| the account: `GET /v1/me` → `{status, billing, total_calls}`, and it is what the vendor's own tools try a key with | docs `api-v1/get/me.mdx`; the n8n credentials file (its test request); `bland-cli` `dist/commands/auth.js` |
+| a key that can only read is enough: a restricted key (`org_s_…`) holding `calls:read` "reads the call list, call details, transcripts, …", and "every restricted key can also read your account details (`GET /v1/me`)". A request outside a key's permissions is a `403` whose body names the one needed. Creating such keys "is rolling out by organization" | docs `api-v1/post/keys-create.mdx` |
+| **never requested:** the audio, at `GET /v1/recordings/{call_id}` and at `/v1/calls/{call_id}/recording`; every write (`POST /v1/calls`, `…/stop`, `…/analyze`) | docs `api-v1/get/calls-id-recording.mdx`; the n8n node; `bland-cli` `dist/commands/call.js` |
+
+The two pages a sync reads document, on a call, no tool invocation, no per-turn latency,
+no token count, no parts of a cost, no success verdict and no id for a phone number.
+Those columns are not declared. Tool activity *is* documented elsewhere, and is not read
+("Not done").
+
+**Files (as built):** `engine/src/bland.rs` (new: the client, on `DATA_CONNECTORS`),
+`engine/src/sources/bland.rs` (new: the `Source`, the mapping, the declaration),
+`engine/src/lib.rs` and `engine/src/sources/mod.rs` (the module, the name on `PROVIDERS`
+and `KINDS`, one arm in `open_at`), `engine/tests/bland.rs` (new, 42 tests),
+`engine/tests/fixtures/bland_calls.json` (new, hand-written, labelled synthetic in its
+first lines with the commit and versions it was drawn from), `engine/tests/outbound.rs`
+(the file on the list), `engine/tests/vocabulary.rs` (a row, three exceptions for the
+module lines and one for the label), `engine/tests/positioning.rs` (the name off
+`SEARCH_LEVEL`), `engine/tests/reports.rs` (a sample), `engine/tests/catalog.rs` and
+`engine/tests/doctor.rs` (see Learned (c)), `ui/src/Settings.tsx` (one label) with a test,
+`README.md`, `engine/Cargo.toml` (the description, which is also `--help`),
+`docs/connectors.md`. No dependency, no migration.
+
+**What it sends.** Three requests, all GET. `check` is one `GET /v1/me`, tried once. A
+sync walks `GET /v1/calls?from=N&limit=M` from the top — `M` is 100 or what is still
+wanted, whichever is less — and then reads each call it kept once, `GET /v1/calls/{id}`,
+because the list has no transcript. The walk ends at `--last` calls, at a page holding a
+call at or before `since`, at a page with nothing new on it, or when the list has no
+more: its own `total_count` when it states one, a page that came back short only when it
+does not. An id seen twice is taken once. 429 and 5xx are retried five times with
+doubling waits; anything else is not retried and says only its status.
+
+**The mapping** (`sources::bland::record`; pure). A key that is absent, `null`, empty or
+of the wrong type is `None`.
+
+| Column | From | Rule |
+|---|---|---|
+| `id` | `call_id` | unchanged; a call with none fails the sync |
+| `created_at` | `created_at` | to UTC milliseconds; a call with none that reads as an instant fails the sync |
+| `started_at` | `started_at` | to UTC milliseconds |
+| `duration_s` | `corrected_duration`, else `call_length` | the first is seconds (a string in the reference); the second is minutes, × 60 |
+| `ended_reason` | `call_ended_by`, else `status` when it is `failed`, `busy`, `no-answer` or `canceled` | verbatim. `completed` and `unknown` are statuses, not reasons |
+| `ended_group` | the reason | `ASSISTANT` → `assistant`; `USER`, `busy`, `no-answer` → `customer`; anything else → `other` |
+| `cost`, `cost_currency` | `price` | "The cost of the call in USD": `USD`, beside an amount and only beside one |
+| `transferred`, `transfer_destination` | `transferred_to` | `true` when there is a number; never `false` |
+| `assistant_id`, `assistant_version` | `pathway_id`, `pathway_version` | the pathway is the only agent the documented call names |
+| `call_type` | `inbound` | the boolean, as the word `inbound` or `outbound` |
+| `status` | `status` | verbatim |
+| `summary`, `structured` | `summary`, `analysis` | the text; the object as JSON |
+| `transcript` | `transcripts[]`, else `concatenated_transcript` | `user` → `User:`, `assistant` → `AI:`; `robot` and `agent-action` rows are left out, as the vendor's own single string "excludes system messages and auto-generated data" |
+| `slim` | `transcripts[]` | the version 2 timeline: the same rows in order, the two non-speech kinds as system lines cut to 500 characters, each timed from `started_at` when both instants are there; NULL when no rows were reported |
+| `recording_url` | `recording_url` | only if it is an `http(s)` URL |
+
+**Choices made where the reference is silent or disagrees with itself.** Each is the
+owner's to overrule, and the probe settles most of them.
+1. **`ended_at` is not filled.** The field table says `end_at` is when the call "will
+   automatically be ended … (because of `max_duration`)"; in the example response it is
+   exactly `started_at` plus `corrected_duration`, which reads as the real end. One of the
+   two is wrong and a wrong instant is worse than "—".
+2. **The key is sent as `Bearer <key>`**, which the reference says to send and its CLI
+   sends, and not bare, which the page for a call still shows and three of the vendor's
+   four clients still send. The reference says both are accepted; nobody here has seen
+   either one accepted.
+3. **Paging is `from` + `limit` in pages of 100, and the total is believed before the
+   size of a page.** The vendor's CLI never pages at all; the n8n node offers `from` "for
+   manual paging". A service that handed over fewer rows than it was asked for would
+   otherwise be stopped at its first page, with the rest never synced — the next sync asks
+   only for calls newer than the newest one stored — and nothing said. The price is one
+   request for an empty page when a total overstates. A total that *understates* would
+   still end the walk early; the reference says it is the count of every matching call
+   "regardless of the number of calls returned", and that is one more thing the probe
+   looks at. `to`, `ascending`, `sort_by`, the date filters and `fields` are never sent.
+4. **A status stands in for a reason** when nobody hung up (row above), so that an
+   unanswered call is not a call with no ending. `failed` and `canceled` do not say whose
+   doing it was and are `other`.
+5. **The pathway is the assistant.** A call placed with a prompt of its own has none.
+6. **A transfer is only ever a yes**, read where the reference says a transfer shows
+   ("`transferred_to` holds the number and `transferred_at` the timestamp",
+   `platform/agent-call-recipes.mdx`). `warm_transfer_call.state` is not read: the
+   reference lists its values (`MERGED`, `TIMED_OUT`, …) and defines none of them, and
+   its example has a merged warm transfer on a call with no `transferred_to`.
+7. **A call still in progress is stored as it stands** and is not read again, because
+   the next sync asks only for calls created after the newest one stored. The first
+   connector behaves the same way.
+8. **What cannot be stored stops the sync, loudly.** A call the list names and the detail
+   refuses (a 404, say), or one that comes back with no id or no date that reads as an
+   instant, fails the whole sync with a message that names the request; nothing is
+   skipped quietly on a service nobody has watched answer.
+9. **`check` reports 0 assistants.** The seam says a source with no such notion says
+   zero; the Settings page then reads "Bland returned 0 assistants." ("Not done").
+10. **No phone number is stored** except the one a call was transferred to, which is what
+    `transfer_destination` is for.
+
+**Breaks.** Each on the final working tree, one at a time, by exact-text
+replacement, the file restored from the bytes read before it; the tree was compared byte
+for byte before and after. 1–50 and 53 are `cargo test`, 51 is `pnpm exec vitest`, 52 is
+`uv run pytest`. One test is red before any break (`every_source_this_build_knows_is_named`,
+on `.claude/CLAUDE.md` — "Not done"), so breaks 39 and 41 are read off the file its
+message names: it reads the README and the description first.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `.post(` written in the client, in a comment | `outbound::a_connector_sends_only_what_its_role_allows` |
+| 2 | `bland.rs` taken off `DATA_CONNECTORS` | `outbound::only_a_named_connector_reaches_out` |
+| 3 | the HTTP client named in `sources/bland.rs` | `outbound::only_a_named_connector_reaches_out` |
+| 4 | the request sent with another verb | `every_request_bland_is_sent_is_a_get_and_none_is_for_audio` ("a POST left for /v1/me") |
+| 5 | each call's recording also requested | the same test ("…/recording, which names recording") |
+| 6 | an id put into the path unescaped | `an_id_cannot_add_a_segment_to_the_path` |
+| 7 | a refused request's error quotes the key | `the_key_is_in_no_error_the_connector_can_return` |
+| 8 | the key no longer struck out of an error the service wrote | the same test |
+| 9 | the key also sent as a query parameter | `the_key_travels_in_the_authorization_header_and_nowhere_else` |
+| 10 | the key sent bare, the older form | the same test |
+| 11 | the environment variable spelled another way | `the_environment_supplies_the_key_under_the_vendors_own_variable`, `the_registry_knows_the_provider_and_its_one_key` |
+| 12 | a missing price becomes 0 (`unwrap_or(0.0)`) | `a_call_with_no_price_has_no_cost_and_no_unit` |
+| 13 | a missing length becomes 0 (`unwrap_or(0.0)`) | `a_call_with_no_length_has_no_duration` |
+| 14 | the unit written with no amount | `a_call_with_no_price_has_no_cost_and_no_unit` |
+| 15 | no transfer stored as `false` | `a_transfer_is_a_yes_or_it_is_not_said` |
+| 16 | a missing `analysis` stored as the text `null` | `what_the_call_did_not_say_is_null_and_never_zero` |
+| 17 | `created_at` stored as the provider wrote it | `it_conforms_on_its_fixture` (the kit) |
+| 18 | `end_at` stored as `ended_at` | `reports::no_source_fills_a_column_it_did_not_declare`, `it_maps_what_the_reference_documents` |
+| 19 | `tool_calls` declared with nothing filling it | `reports::every_column_a_source_declares_is_filled_on_its_fixture`, `the_registry_knows_the_provider_and_its_one_key` |
+| 20 | a code sent to a group outside the eleven | `it_conforms_on_its_fixture` (the kit), `why_a_call_ended_is_blands_word_and_one_of_the_eleven_groups` |
+| 21 | an unmapped code guessed at instead of `other` | `why_a_call_ended_is_blands_word_and_one_of_the_eleven_groups` |
+| 22 | the two non-speech kinds written into the transcript | `it_maps_what_the_reference_documents` |
+| 23 | minutes stored as seconds | `the_duration_is_the_corrected_seconds_and_else_the_length_in_minutes` |
+| 24 | the client ignores `since` | `since_ends_the_walk_and_only_newer_calls_are_read`, `since_is_compared_as_an_instant_and_over_the_whole_page` |
+| 25 | the source no longer holds the window on the call's own date | `a_call_that_says_almost_nothing_is_still_a_call` |
+| 26 | both of those at once | `it_conforms_on_its_fixture` (the kit: "not after the window's …") |
+| 27 | the walk never moves its index | `the_list_is_walked_by_index_until_a_page_comes_back_short` |
+| 28 | a page with nothing new no longer ends the walk | `a_list_that_ignores_the_index_is_not_walked_for_ever` (timed out) |
+| 29 | an id that comes back twice is read twice | `a_row_that_comes_back_twice_is_taken_once` |
+| 30 | an answer with no list read as an empty account | `an_answer_with_no_list_in_it_is_an_error_and_not_an_empty_account` |
+| 31 | a 401 retried | `a_401_is_not_retried_and_says_the_status_and_nothing_else` |
+| 32 | `check` retries | `a_check_is_one_get_of_the_account_tried_once` |
+| 33 | an id of `.` or `..` let through | `an_id_cannot_add_a_segment_to_the_path` |
+| 34 | `call_length` named in `queries.rs`, in a comment | `vocabulary::no_providers_word_is_outside_that_providers_files` |
+| 35 | the provider's row taken out of the vocabulary table | `vocabulary::the_table_covers_every_provider_this_build_knows` |
+| 36 | a word listed that the provider's files do not say | `vocabulary::the_walk_reads_the_tree_and_the_words_are_real` |
+| 37 | the first provider's name said in `sources/bland.rs` | `vocabulary::no_providers_word_is_outside_that_providers_files` |
+| 38 | the sample taken out of `reports.rs` | `reports::every_provider_this_build_knows_has_a_fixture_behind_its_declaration` |
+| 39 | the README stops naming the source, its host name included | `positioning::every_source_this_build_knows_is_named` (on `README.md`) |
+| 40 | the name put back on `SEARCH_LEVEL` | `positioning::nothing_claims_a_platform_this_build_cannot_read` |
+| 41 | the manifest's description stops naming it | `positioning::every_source_this_build_knows_is_named` (on the description) |
+| 42 | the guide names a file that is not there | `conformance::every_file_the_guide_names_exists` |
+| 43 | the arm taken out of `open_at` | `the_registry_opens_a_bland_org_on_its_own_stored_key`, `catalog::a_provider_with_no_catalog_lists_nothing` |
+| 44 | the fixture says `"synthetic": false` | `the_fixture_says_it_is_synthetic_and_what_it_was_drawn_from` |
+| 45 | a cost handed to `sync` with no unit | `a_sync_stores_what_bland_said_and_nothing_it_did_not` (refused by `sync::store`) |
+| 46 | calls handed over oldest first | `it_conforms_on_its_fixture` (the kit) |
+| 47 | a recording that is not a URL stored anyway | `a_recording_is_a_url_or_it_is_nothing` |
+| 48 | a recording path written in the client, in a comment | `neither_file_spells_a_path_to_a_recording` |
+| 49 | a short page ends the walk although the list says there are more | `a_short_page_is_not_the_end_while_the_list_says_there_are_more` |
+| 50 | an error entry with a code and no message says nothing | `a_wrapped_answer_is_unwrapped_and_a_list_of_errors_is_a_failure` |
+| 51 | the label taken out of `Settings.tsx` | `an org on Bland is shown under that name, with its one key and a test` |
+| 52 | `call_length` written in a brain file | `test_vocabulary.py::test_no_providers_word_is_in_the_brain` |
+| 53 | an error list with no words in it leaves the message trailing off | `a_wrapped_answer_is_unwrapped_and_a_list_of_errors_is_a_failure` |
+
+The first time through, three breaks were reported as "red, but not as expected", and
+each time the fault was in how the break was run, not in a guard: two ran a second test
+binary after a first that had already failed, which `cargo test` does not do without
+`--no-fail-fast`, and one looked for a word the kit does not use. On the last run a
+fourth was: break 39 had replaced `Bland` and the README had since gained the host name
+`api.bland.ai`, which is enough for that guard — it asks whether the text contains the
+name, in any case, anywhere. The break now takes out both.
+
+**Verified:** on the final tree, with `docs/spec.md` written afterwards (no test reads it).
+`cargo test -q --no-fail-fast`: 722 passed and **1 failed** over 46 suites. The failure is
+`positioning::every_source_this_build_knows_is_named`, on `.claude/CLAUDE.md` ("Not
+done"); run the way CI runs it, `cargo test -q` stops at that suite with 17 after it not
+reached, so **CI is red on this step until that file names the source**.
+`cargo clippy --all-targets -- -D warnings` clean. `pnpm build` clean and `pnpm test` 150
+passed over 14 files; `uv run baml-cli generate` and `uv run pytest -q`, 315 passed.
+**Nothing was verified against Bland.** No request for it left the build machine, and no
+test here can say what the service does.
+
+**Learned:**
+- **(a) A reference is evidence of names, not of behaviour, and this one disagrees with
+  itself** in the two pages read: `call_id` is a number in the field table and a UUID
+  string in the example; `end_at` (choice 1); `queue_status` is `complete` in the list of
+  values and `completed` in the example; the description of `to` does not add up; and one
+  example writes an instant three ways (microseconds with an offset, seconds with an
+  offset, milliseconds with `Z`). The mapping takes either type where it can, reads every
+  instant as the instant it names, and maps nothing where it cannot tell.
+- **(b) An unescaped id is a request for the audio.** Break 6 let a listed id of
+  `abc/recording` leave as `GET /v1/calls/abc/recording` — the very path the vendor's own
+  node downloads a recording from — and `a b?fields=x#y` as a request with a query string
+  of the list's choosing. Escaping closes both; it does not help the two ids made only of
+  dots, which a URL reads as "here" and "up", so those are refused.
+- **(c) Two tests had assumed there would only ever be the first two sources.**
+  `catalog::a_provider_with_no_catalog_lists_nothing` opened every provider that has no
+  catalog with no key, which was right while the only such provider was `file`; it now
+  hands each provider the secrets it declares. `doctor`'s test spelled the list of known
+  providers out; it now reads it from the registry. Neither assertion was loosened.
+- **(d) "Names no download path" had no text guard**, and the client's own header named
+  both paths while explaining that it never requests them. The connector's test now reads
+  its two files (break 48).
+- **(e) "A short page is the last page" is a habit, not a fact about this API.** The list
+  states its own total; the first version ended the walk on a short page anyway, which a
+  service that caps a page below what was asked would have turned into calls silently
+  never synced. Found on re-reading, not by a test — there was no test for a service that
+  does something the reference does not mention (breaks 49 and 28 are the two sides now).
+- **(f) The page for the request is not always the page that says how to make it.** The
+  three pages a sync's requests are documented on show the key bare, and the first
+  version sent it that way. The sentence that says which form to send, and that the bare
+  one is the older, is on the page for *placing* a call — a request this program will
+  never make. It was found by searching the whole reference for the word, late.
+
+**Not done:**
+- **The probe.** With a real key, by the owner — a restricted one holding only
+  `calls:read`, if the organisation can make one, which also settles whether that is
+  enough: `GET /v1/me`; `GET /v1/calls?from=0&limit=2`
+  and again with `from=2`; `GET /v1/calls/{id}` for a finished call that was transferred
+  and for one nobody answered — each saved, scrubbed, under `engine/tests/fixtures/`. It
+  settles: whether `from` and `limit` page as written and in what order, and whether
+  `total_count` counts what the reference says it counts; what `end_at`
+  is; the type of `corrected_duration` and of `call_id`; the values `call_ended_by` and
+  `status` really take; what a `robot` or `agent-action` row holds (the fixture's are
+  placeholders); whether a warm transfer sets `transferred_to`; whether answers come
+  wrapped; that `Bearer` is taken on a read; and what a refused key's answer looks like.
+- **`.claude/CLAUDE.md` does not name the source**, so
+  `positioning::every_source_this_build_knows_is_named` is red on it, and is the one
+  failing test this step leaves. The session that built the step was not authorised to
+  edit that file. The sentence it needs: "today a Vapi key or a Bland key
+  (`graphify sync`) or a file of call records (`graphify import`)" — with Bland's name
+  beside any other connector's that has reached that sentence first. It was tried
+  without changing the file, by mounting a copy that says it over the file for the test
+  process alone: `cargo test -q` then passes, 723 of 723, and the chain reaches clippy.
+- **Tool calls.** The reference documents two reads that carry them and neither is made:
+  `GET /v2/tools/logs`, which takes a `call_id` and returns one row per execution
+  (`tool_id`, `action`, `status`, `execution_time_ms`, `created_at`), paged by `page` and
+  `pageSize` (`api-v2/get/tools-logs.mdx`), and `GET /v1/pathway_calls/{call_id}`, a
+  pathway call's event timeline (`api-v1/get/pathway_calls.mdx`). Neither page says that
+  it covers every tool a call can run, and a count read from a log that does not is a 0
+  nobody reported; that, and a second unproven surface, is why `tool_calls` is not
+  declared. A step of its own, after the probe.
+- **Regions.** The reference pairs each dashboard with an API host: "for most accounts
+  that is `https://api.bland.ai`", and the EU, Canada and Asia dashboards have
+  `eu.api.bland.ai`, `ca.api.bland.ai` and `asia.api.bland.ai`
+  (`platform/connect-your-agent.mdx`, `api-v1/oauth-client-credentials.mdx`). This
+  connector asks the first and has no setting for another, so an account on one of the
+  others has probably no way in; whether its key is answered at the first host is not
+  known. Where an org's region is kept is a question for the org row, not one connector.
+- **The research table above** still calls Bland search-level: it is outside this entry.
+- **"Test connection"** reads "Bland returned 0 assistants." for a key that works. A
+  source with no catalog wants other words there; that is a change to the Settings page
+  for every such source, not one connector's.
+- **Not read, because no column holds them:** `answered_by`, `error_message`,
+  `queue_status`, `variables`, `metadata`, `citations`, `pathway_logs`,
+  `warm_transfer_call`. A warm transfer's second leg (`is_proxy_agent_call`) is stored
+  as a call like any other.
+- **One request per call, in sequence.** No concurrency, no `fields` filter, and no use
+  of the list's date filters to narrow a sync. A 429 is retried on a doubling wait and a
+  `Retry-After` header is not read; the reference documents no limit for these reads.
+- **A refusal's body is not passed on.** The error says the status and nothing else, so a
+  `403` for a missing permission does not say which permission; the reference does.
+- **A call stored while it was in progress is never read again** (choice 7). The list
+  documents a `completed` filter and `update_start_date` / `update_end_date`, which a
+  later step could use to find such calls; asking only for completed calls today would
+  turn a call stored half-done into one never stored, because the next sync starts after
+  the newest call it has. This is `sync`'s to solve for every pull source.
+- **The other bullets of the guide's last section** are older than this step and some
+  describe steps that have since shipped; only the one about a second connector was
+  touched.
+
+### S-124 — Synthflow ☐ · S-125 — LiveKit Cloud sessions ☐
+**Depends on:** S-101, S-103, probe, **and a research step first**: neither is
 verified beyond a search result. Each starts by reading the vendor's reference from a
 machine that can reach it, recording URL + date here, and only then gets a full step.
 LiveKit additionally waits on the Cloud API leaving beta or the owner accepting the risk.

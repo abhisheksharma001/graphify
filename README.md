@@ -12,15 +12,34 @@ Status: pre-alpha. Spec and step register in `docs/spec.md`.
 
 ## Where calls come from
 
-Two sources are built today, and they fill the same dashboard:
+Three sources are built today, and they fill the same dashboard:
 
 | Source | How | Needs |
 |---|---|---|
 | **Vapi** | `graphify sync --org NAME` pulls your calls over Vapi's API, with GET requests only | a Vapi API key |
+| **Bland** | `graphify sync --org NAME` pulls your calls over Bland's API, with GET requests only. **Never yet run against the live service** — see below | a Bland API key |
 | **A file of calls** | `graphify import --org NAME --file PATH` reads call records you already have | nothing: no key, no network |
 
 Whatever the source, every chart reads the same normalised columns, and a value
 the source did not report shows as "—", never as 0.
+
+The Bland connector is the one source here that has only ever answered a mock. It
+was written from Bland's own published API reference and SDKs, its test data is
+hand-written from that reference and labelled as such, and nobody has run it
+with a real Bland key. The first sync of a real account is therefore its first
+test: what it does not recognise it stores as "—" rather than guessing, and a
+call that comes back with no id or no date stops the sync with an error.
+
+What the Bland connector does not do yet. It reports no tool calls, latency or
+token counts: the two requests it makes for a call return none, and the other
+endpoints Bland documents for tool activity are not read. It asks one host,
+`api.bland.ai`, which Bland's reference gives for most accounts, and cannot be
+pointed at another: the reference gives accounts on its EU, Canada and Asia
+dashboards hosts of their own, and such an account has probably no way in yet.
+And one thing worth doing before a first sync: Bland's reference describes
+restricted keys, and by that description a key holding only `calls:read` covers
+everything this connector asks for and cannot place a call. That has not been
+tried here either.
 
 **Planned, not built.** None of the following exists in this repository yet; each
 is a step in `docs/spec.md` under "Expansion", and until it ships a file import is

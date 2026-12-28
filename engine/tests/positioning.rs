@@ -22,8 +22,7 @@ const NOT_BUILT: &str = "not built";
 /// Platforms and products the research table marks search-level: a search engine quoted a
 /// page nobody here opened. Nothing user-facing makes a claim about any of them, and the
 /// only way to be sure of that is for none of them to be named.
-const SEARCH_LEVEL: [&str; 14] = [
-    "bland",
+const SEARCH_LEVEL: [&str; 13] = [
     "synthflow",
     "livekit",
     "pipecat",

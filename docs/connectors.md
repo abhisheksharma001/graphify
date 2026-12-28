@@ -5,11 +5,19 @@ connector PR is reviewed against, the template to start from, and the conformanc
 has to pass. It describes the repository as it is; what is planned and not built is in
 the last section, and nothing above that section depends on it.
 
-Two sources exist today, and both are worth reading before writing a third:
+Three sources exist today. Vapi and the file import are the two worth reading before
+writing another; the third is here so that nobody mistakes it for a model to copy:
 
 - **Vapi**, a pull connector: `engine/src/vapi.rs` (the client), `engine/src/extract.rs`
   and `engine/src/ended_reason.rs` (the mapping), `engine/src/sources/vapi.rs` (the
   `Source`).
+- **Bland**, a pull connector built **without the probe** the next section requires, and
+  **never run against the live service**: `engine/src/bland.rs` (the client),
+  `engine/src/sources/bland.rs` (the mapping and the `Source`), `engine/tests/bland.rs`.
+  Its keys were read in the vendor's published API reference and SDKs, not in a recorded
+  response, and its fixture `engine/tests/fixtures/bland_calls.json` is hand-written and
+  says so in its first lines. S-123 in `docs/spec.md` records what was read and where; the
+  owner's probe is still owed, and until it is run the connector is unproven.
 - **file**, the import: `engine/src/sources/file.rs` and `engine/src/import.rs`. It needs
   no connector at all — if somebody only wants their calls in, tell them about
   `graphify import` first.
@@ -167,5 +175,6 @@ things are:
   item.
 - **Connectors in their own directories (S-107).** The Vapi files are still at the top of
   `engine/src/`.
-- **Any second pull connector.** None exists. The order they are planned in, and what
-  each is blocked on, is workstream WS-B in the spec.
+- **A second pull connector that has read its platform.** None exists. Bland's is
+  written (above) and has only ever answered a mock. The order the others are planned
+  in, and what each is blocked on, is workstream WS-B in the spec.

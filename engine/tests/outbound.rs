@@ -29,7 +29,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 ///
 /// Paths, not file names: `src/vapi.rs` is the connector, and a `src/anywhere/vapi.rs`
 /// would not inherit its pass by being called the same thing.
-const DATA_CONNECTORS: [&str; 1] = ["vapi.rs"];
+///
+/// `bland.rs` was added by S-123; what it actually sends is watched in `engine/tests/bland.rs`.
+const DATA_CONNECTORS: [&str; 2] = ["vapi.rs", "bland.rs"];
 
 /// The files allowed to ask an outside model for a judgement. A decision provider holds
 /// none of our data and owns nothing we could damage, so it may POST — and nothing else.

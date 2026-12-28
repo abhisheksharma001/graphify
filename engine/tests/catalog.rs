@@ -43,6 +43,11 @@ async fn a_provider_with_no_catalog_lists_nothing() {
             max_calls: None,
             created_at: None,
         };
+        // A provider that needs a key is handed one (S-123 brought the first that has a key
+        // and no catalog): a source that could not be opened would have been asked nothing.
+        for name in kind.secrets {
+            secrets.set(&db, Some(org.id), name, "k").unwrap();
+        }
         let source = sources::open(&db, &secrets, &org).unwrap();
         let catalog = source.catalog(1).await.unwrap();
         assert!(

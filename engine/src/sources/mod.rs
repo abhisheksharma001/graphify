@@ -1,5 +1,6 @@
 //! The sources this build knows, and the one place a provider's name becomes one.
 
+pub mod bland;
 pub mod file;
 pub mod vapi;
 
@@ -9,7 +10,7 @@ use crate::source::{Field, Source};
 use anyhow::{bail, Result};
 
 /// What `orgs.provider` may hold.
-pub const PROVIDERS: [&str; 2] = [vapi::NAME, file::NAME];
+pub const PROVIDERS: [&str; 3] = [vapi::NAME, file::NAME, bland::NAME];
 
 /// What an org row with no provider in it means: the first provider there was, which is
 /// what the column's default has always said.
@@ -44,7 +45,7 @@ pub struct Kind {
 }
 
 /// One per entry of [`PROVIDERS`], in the same order; a test holds the two together.
-pub const KINDS: [Kind; 2] = [vapi::KIND, file::KIND];
+pub const KINDS: [Kind; 3] = [vapi::KIND, file::KIND, bland::KIND];
 
 /// The provider's description, or `None` for a word this build does not know.
 pub fn kind(provider: &str) -> Option<&'static Kind> {
@@ -96,6 +97,7 @@ pub fn open_at(
             None => vapi::Vapi::stored(db, secrets, org)?,
         })),
         file::NAME => Ok(Box::new(file::File)),
+        bland::NAME => Ok(Box::new(bland::Bland::stored(db, secrets, org, base)?)),
         other => bail!(
             "org {} has provider {other:?}, which this build does not know; it knows {}",
             org.name,
