@@ -12,12 +12,24 @@ Status: pre-alpha. Spec and step register in `docs/spec.md`.
 
 ## Where calls come from
 
-Two sources are built today, and they fill the same dashboard:
+These sources are built today, and they fill the same dashboard:
 
 | Source | How | Needs |
 |---|---|---|
 | **Vapi** | `graphify sync --org NAME` pulls your calls over Vapi's API, with GET requests only | a Vapi API key |
 | **A file of calls** | `graphify import --org NAME --file PATH` reads call records you already have | nothing: no key, no network |
+| **ElevenLabs Agents** | `graphify sync --org NAME` pulls your conversations over ElevenLabs' API, with GET requests only. **This connector has never been run against the live service**: it was written from the vendor's published SDK, not from a real account | an ElevenLabs API key |
+
+About the ElevenLabs connector, plainly: it has never been run against the live service.
+Nobody has read a real account with it. It was written from the types in the vendor's own
+SDK and is tested against a hand-written, synthetic fixture, so the first sync of a real
+account is also its first real test — check what it shows against ElevenLabs' own
+dashboard before relying on it. To try it, add an org on the Settings page with the
+source `elevenlabs` (it is listed by that id) and its key, then `graphify sync --org NAME`.
+A cost is stored in dollars when ElevenLabs reports a fiat amount and in ElevenLabs
+credits otherwise, never converted; no recording is fetched or linked; latency, the parts
+of a cost and token counts are not reported. What it stores, what it leaves out and why
+are in `docs/spec.md` under S-120.
 
 Whatever the source, every chart reads the same normalised columns, and a value
 the source did not report shows as "—", never as 0.
@@ -26,8 +38,8 @@ the source did not report shows as "—", never as 0.
 is a step in `docs/spec.md` under "Expansion", and until it ships a file import is
 the way in for calls from any other platform:
 
-- pull connectors for ElevenLabs Agents and Twilio Voice — not built, and neither
-  starts until a read against a real account has been recorded as its fixture;
+- a pull connector for Twilio Voice — not built, and it does not start until a read
+  against a real account has been recorded as its fixture;
 - a pull connector for Retell — not built, and blocked on a decision the owner has
   not made (amendment A-3 in the spec);
 - a webhook receiver, browser upload of a file, and charts that compare

@@ -100,7 +100,43 @@ const PROVIDERS: &[Provider] = &[Provider {
         Word::Exact("scheduled-call-deleted"),
         // words:end vapi
     ],
-}];
+}, ELEVENLABS];
+
+/// S-120. The words were read in the vendor's SDK and have never been seen in a response;
+/// they are the ones no other platform would spell this way. Left out on purpose are the
+/// keys so plain that another source could come to use them honestly: `status`,
+/// `agent_id`, `tool_name`, `is_error`, `phone_number_id`, `page_size`, `cursor`.
+const ELEVENLABS: Provider = Provider {
+    name: "elevenlabs",
+    files: &[
+        "engine/src/sources/elevenlabs/mod.rs",
+        "engine/src/sources/elevenlabs/client.rs",
+        "engine/src/sources/elevenlabs/record.rs",
+    ],
+    words: &[
+        // words:begin elevenlabs
+        Word::AnyCase("elevenlabs"),
+        // Where it is asked, and how the key is carried.
+        Word::Exact("convai"),
+        Word::Exact("xi-api-key"),
+        Word::Exact("call_start_after_unix"),
+        // The keys of a conversation, as `record.rs` reads them.
+        Word::Exact("start_time_unix_secs"),
+        Word::Exact("call_duration_secs"),
+        Word::Exact("termination_reason"),
+        Word::Exact("cost_fiat"),
+        Word::Exact("time_in_call_secs"),
+        Word::Exact("params_as_json"),
+        Word::Exact("call_successful"),
+        Word::Exact("transcript_summary"),
+        Word::Exact("data_collection_results"),
+        // What its built-in tools report having done: the evidence a group is read from.
+        Word::Exact("end_call_success"),
+        Word::Exact("voicemail_detection_success"),
+        Word::Exact("transfer_to_number_"),
+        // words:end elevenlabs
+    ],
+};
 
 /// Providers with no row above, and why. `the_table_covers_every_provider_this_build_knows`
 /// fails for a provider that is in neither list, so a connector cannot be added without
@@ -135,6 +171,17 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         file: "engine/src/sources/mod.rs",
         fragment: "pub mod vapi;",
+        reason: "the same registry declaring the module it then names",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "elevenlabs::",
+        reason: "the registry again: the same four lines that name the first provider's \
+                 module name this one's, and say nothing in its vocabulary",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "pub mod elevenlabs;",
         reason: "the same registry declaring the module it then names",
     },
     Exception {

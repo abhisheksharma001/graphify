@@ -8953,7 +8953,7 @@ map, a scrubbed fixture from the owner's probe, the conformance tests of S-108, 
 test that every request is a GET and none names an audio path, and a "missing is NULL"
 test per numeric column.
 
-### S-120 — ElevenLabs Agents ☐
+### S-120 — ElevenLabs Agents ☐ (built from the vendor's SDK and green; never run against the live service; the probe has not been run)
 **Depends on:** S-101, S-103, probe. **Research:** verified from the vendor SDK (above);
 `page_size` cap and the audio path are to be confirmed by the probe. **Change:**
 `GET /v1/convai/conversations` paged by `cursor` with `call_start_after_unix` for
@@ -8962,6 +8962,282 @@ by `--last`, retried like Vapi). Times from unix seconds. `termination_reason` �
 `cost` (credits) is not dollars and stays out of `cost`; `cost_fiat` fills it when
 present. **Must not:** call the same paths' `DELETE` / `POST` (the SDK has both); fetch
 audio.
+
+**Why the box is still empty.** The connector is built, registered and green, and **it
+has never been run against the live service**: there was no key on the build machine,
+none was asked for, and no request was made to the vendor's API. Three things in the
+lines above are therefore not met as they are written, and each is the owner's to
+accept or send back:
+
+1. **The probe.** The step depends on one recorded read of a real account. There is
+   none. This run (2026-12-28) was told to take the API's shape from the vendor's
+   published SDK instead, and to say so in every place the connector is named. The
+   fixture is hand-written from the SDK's types and its first key says so.
+   `docs/connectors.md` records this as an exception to its probe rule, not as a
+   precedent.
+2. **"`termination_reason` → groups"** is built as far as the evidence goes and no
+   further. The reason is stored verbatim and a conversation that has one always gets
+   one of the eleven groups — but the group is not read from the reason's wording. The
+   SDK types the reason as a plain string, and neither it nor the vendor's OpenAPI
+   document lists one value it can take. A table from reasons to groups would have been
+   a table of guesses, so there is none; what decides the group is under "As built".
+3. **"`cost` (credits) … stays out of `cost`"** was written before S-144 gave `cost` a
+   unit. As built, and as this run was instructed: a fiat amount fills `cost` with
+   `cost_currency` = `USD`; with no fiat amount the credits fill it with
+   `cost_currency` = `credits`; nothing is converted, and a credit amount is never in a
+   dollar sum (S-144 keeps them apart).
+
+Everything else in **Change** and **Must not** is built as written. The two things the
+Research line left to the probe were settled from the same published sources instead:
+the page cap is 100 ("Can not exceed 100, defaults to 30"), and the audio path is
+`GET /v1/convai/conversations/{id}/audio`, which is never requested and named in no
+source file.
+
+**Where the shape was read.** Nothing below was seen in a response. It was read, as
+data and without running any of it, in what the vendor publishes:
+
+- the Python SDK **`elevenlabs` 2.86.0** from PyPI — `elevenlabs-2.86.0-py3-none-any.whl`,
+  sha256 `e234102cc106d1194e41ae27f82003e6e3a33f0d103192c09370d8d8d9e6bb9a`, the digest
+  PyPI's own index lists. Its `elevenlabs/` tree is byte for byte `src/elevenlabs/` of
+  `elevenlabs/elevenlabs-python` at `dd5a38bf11cc691322a474df245dfa5c1625cd8c`, the commit
+  the research table above names;
+- as a second witness, the vendor's OpenAPI document, which turned out to be public in
+  `elevenlabs/cli` at `ccbc3ddf0b2face5d736d78b61de143a57a9c15a`:
+  `cli/elevenlabs/openapi0.json`, sha256
+  `82f83be5a4690ecb3c4003ddc474efa5b90939d042a1daf590f7026ad9ae5b4b`. It agrees with the
+  SDK on every fact in the table. `elevenlabs/elevenlabs-js` at `cfba5ca` was read too
+  and added nothing: its wire tests hold placeholders, not recorded responses.
+
+The vendor's documentation site was not reachable and was not read.
+
+| Fact the connector relies on | File, under `elevenlabs/` in the package |
+|---|---|
+| The host, `https://api.elevenlabs.io` | `environment.py` (`PRODUCTION`) |
+| The key travels in the header `xi-api-key` | `core/client_wrapper.py` |
+| The environment variable `ELEVENLABS_API_KEY` | `base_client.py` |
+| The list is `GET v1/convai/conversations`; its parameters `cursor`, `call_start_after_unix` (seconds), `page_size` ("Can not exceed 100, defaults to 30"); its default order, newest first by start time | `conversational_ai/conversations/raw_client.py`, `list` |
+| The same path also takes a `POST`, and a conversation's path a `DELETE` — the pair **Must not** names | the same file |
+| A page is `conversations`, `next_cursor`, `has_more`; a row carries `conversation_id` and `start_time_unix_secs` | `types/get_conversations_page_response_model.py`, `types/conversation_summary_response_model.py` |
+| One conversation is `GET v1/convai/conversations/{conversation_id}`: `conversation_id`, `agent_id`, `version_id`, `status`, `metadata`, `transcript`, `analysis`; it has flags saying audio exists and no URL for it | the same `raw_client.py`, `get`; `types/get_conversation_response_model.py` |
+| The audio is a download at `…/{conversation_id}/audio` | `conversational_ai/conversations/audio/raw_client.py` |
+| `metadata`: `start_time_unix_secs`, `call_duration_secs`, `termination_reason` (a string, no listed values), `cost`, `cost_fiat` ("Total fiat cost of the conversation in USD"), `phone_call`; queue time is "excluded from call_duration_secs" | `types/conversation_history_metadata_common_model.py` |
+| `cost` is "in credits" | `types/conversation_summary_response_model.py` |
+| The telephone leg: `direction`, `phone_number_id`, `call_result` ∈ `answered`, `voicemail`, `busy`, `no_answer`, `failed` | `types/conversation_history_metadata_common_model_phone_call.py`, `types/call_result.py` |
+| A turn: `role` ∈ `user`, `agent`; `message`; `tool_calls`; `tool_results`; `time_in_call_secs` | `types/conversation_history_transcript_response_model.py`, `…_response_model_role.py` |
+| An invocation: `request_id`, `tool_name`, `params_as_json`. A result: `request_id`, `tool_name`, `result_value`, `is_error` | `types/conversation_history_transcript_tool_call_common_model_output.py`, `…_other_tools_result_common_model.py`, `…_system_tool_result_common_model_output.py` |
+| What a built-in tool did, in `result.result_type`: `end_call_success`, `voicemail_detection_success`, `transfer_to_number_…_success` (with `transfer_number`), `transfer_to_number_error`, and a hand-off between agents | `types/conversation_history_transcript_system_tool_result_common_model_output_result.py` |
+| The analysis: `call_successful` ∈ `success`, `failure`, `unknown`; `transcript_summary`; `data_collection_results` (name → `value`, `rationale`) | `types/conversation_history_analysis_common_model.py`, `types/data_collection_result_common_model.py`, `types/evaluation_success_result.py` |
+| The agents list, `GET v1/convai/agents`, `page_size` ≤ 100 → `agents` | `conversational_ai/agents/raw_client.py`, `types/get_agents_page_response_model.py` |
+
+**Files (as built):** `engine/src/sources/elevenlabs/client.rs` (new: the client, on
+`DATA_CONNECTORS`), `engine/src/sources/elevenlabs/record.rs` (new: the mapping),
+`engine/src/sources/elevenlabs/mod.rs` (new: the `Source`, its `KIND` and what it
+reports), `engine/src/sources/mod.rs` (the module, one more name on `PROVIDERS` and
+`KINDS`, one arm in `open_at`), `engine/tests/elevenlabs.rs` (new, 55 tests),
+`engine/tests/fixtures/elevenlabs_synthetic.json` (new, hand-written),
+`engine/tests/outbound.rs` (`DATA_CONNECTORS` gains the client; nothing removed),
+`engine/tests/vocabulary.rs` (a row, two registry exceptions), `engine/tests/reports.rs`
+(a sample), `engine/tests/positioning.rs` (`elevenlabs` leaves `PLANNED` for a new
+`UNPROVEN` list with a rule of its own), `engine/tests/catalog.rs` and
+`engine/tests/doctor.rs` (one test each had assumed two providers), `engine/Cargo.toml`
+(the description), `README.md`, `.claude/CLAUDE.md`, `docs/connectors.md`. No migration
+(none was needed; 0009 is not used), no dependency, and no change to `source.rs`,
+`sync.rs`, the brain or the UI.
+
+**As built.**
+
+- **Three requests, all GET.** The conversations list, one conversation, and the first
+  page of agents (only for "Test connection"). The key is in `xi-api-key`, marked
+  sensitive, and formatted into nothing. Redirects are not followed: unlike
+  `Authorization`, a header of the platform's own is carried along to wherever a
+  redirect points, so an answer that points elsewhere is an error instead. An error
+  names the verb, the path and the status, and for a request that never arrived the
+  transport's own cause with the address taken out. 429 and 5xx are retried with a
+  doubling pause, five times from 500 ms, as the first connector does; nothing else is.
+- **The walk.** `page_size` is the smaller of 100 and what is still wanted; `--last`
+  bounds the rows read and so the conversations asked for. The walk ends when the page
+  says there is no more, is empty, hands over no cursor, or hands back the cursor it was
+  asked with. `since` goes out as `call_start_after_unix` in whole seconds. Whether that
+  bound includes its own second is not said anywhere, so "strictly after" is decided
+  here, twice: on the list row, which saves the request, and on the conversation, which
+  is what is stored. Then one GET per new conversation, in turn. A conversation listed
+  twice is asked for once; an answer about some other conversation is refused; a
+  conversation that is refused fails the read rather than being skipped. Newest first,
+  at most `last`. An id is sent as one percent-encoded path segment, and `""`, `.` and
+  `..` are refused before anything is sent.
+- **The columns** (21 declared, each from a key in the table above): `id` ←
+  `conversation_id`; `created_at` and `started_at` ← `metadata.start_time_unix_secs`,
+  the only instant the platform gives and the one its list sorts by; `assistant_id` ←
+  `agent_id`; `assistant_version` ← `version_id`; `phone_number_id` and `call_type` ←
+  the telephone leg's `phone_number_id` and `direction`; `status`; `duration_s` ←
+  `call_duration_secs`; `ended_reason` ← `termination_reason`, verbatim, an empty one
+  being none; `success_eval` ← `call_successful`, verbatim; `summary` ←
+  `transcript_summary`; `structured` ← the collected values, by name, without the
+  model's rationale; `transcript` ← each `user` / `agent` turn that says something,
+  through `source::line`; `slim` ← the S-110 timeline, by allowlist; one `tool_calls`
+  row per invocation, beside the result with the same `request_id`.
+- **The group.** No reason, no group. With a reason: `customer` when the telephone leg
+  was `busy`, `no_answer` or `voicemail`, or the agent's voicemail detection is on
+  record as having fired; otherwise `assistant` when the agent's own end-of-call tool is
+  on record as having run; otherwise `other`.
+- **Transfers.** `transferred` is true when a transfer to a number is on record as
+  having succeeded, with the number as `transfer_destination`. It is never false: a
+  conversation can be handed on by means this does not read. A hand-off from one agent
+  to another is not a transfer.
+- **NULL, never 0.** No transcript is no tool count; invocations with no outcome among
+  them is no failure count; a number that is absent, or negative, is absent.
+- **Registration.** Provider `elevenlabs`, one secret of that name, the environment
+  variable above winning over the store, `catalog: false`, no per-turn reader.
+
+**Declared as never reported, and why** (22 columns; `graphify doctor` prints them, and
+the dashboard shows "—" with the reason): `ended_at` — a start plus a duration would
+ignore queue time, which is in neither; `recording_url` — there is no URL, only a
+download; `turns`, every `lat_*` column and both per-turn lists — a turn's metrics are a
+map whose keys the SDK does not name; the six parts of a cost — the charging block is
+typed and half of it is not described; the three token counts and `tts_characters` —
+typed per model with a default of 0, so a zero cannot be told from "not measured".
+
+**Breaks.** Each was made alone, the named tests run, and the file put back; the tree
+was compared byte for byte afterwards. All 66 went red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the client sends with a verb that is not GET | `a_connector_sends_only_what_its_role_allows` (outbound), `every_request_this_connector_makes_is_a_get` +31 |
+| 2 | the client file is taken off `DATA_CONNECTORS` | `only_a_named_connector_reaches_out` |
+| 3 | the `Source` file names the HTTP client | `only_a_named_connector_reaches_out` |
+| 4 | a conversation's recording is asked for | `only_the_list_a_conversation_and_the_agents_are_ever_asked_for` +11 |
+| 5 | the key is also put in the query string | `the_key_travels_in_its_own_header_and_nowhere_else` +3 |
+| 6 | a refusal's error names the key | `no_error_ever_holds_the_key`, `a_refused_key_is_reported_over_the_api_without_the_key` +1 |
+| 7 | a transport error keeps the address it was sent to | `no_error_ever_holds_the_key` |
+| 8 | redirects are followed | `a_redirect_is_not_followed_so_the_key_reaches_no_other_host` |
+| 9 | a 401 is retried like a 429 | `a_refused_key_is_an_error_said_once_and_without_the_key` +2 |
+| 10 | a 5xx is not retried | `a_429_and_a_5xx_are_retried_and_the_next_answer_counts` +2 |
+| 11 | the cursor is never sent | `the_list_is_walked_by_cursor_and_then_each_conversation_is_asked_for_once` +4 |
+| 12 | a page may be asked to be larger than the cap | `a_page_is_never_asked_to_be_larger_than_the_cap` +1 |
+| 13 | `has_more` is ignored | `a_list_that_says_it_is_done_is_believed` |
+| 14 | a cursor that repeats is followed | `a_page_that_promises_more_and_cannot_deliver_ends_the_walk` |
+| 15 | the ids `.` and `..` are sent | `an_id_that_is_not_a_segment_is_refused_without_a_request` |
+| 16 | `since` is not sent to the list | `since_is_sent_in_unix_seconds_and_applied_strictly_here` +2 |
+| 17 | `since` is applied as at-or-after | `since_is_sent_in_unix_seconds_and_applied_strictly_here`, the kit +5 |
+| 18 | the result is not sorted | `the_result_is_newest_first_and_holds_each_conversation_once` |
+| 19 | a conversation listed twice is asked for twice | `the_result_is_newest_first_and_holds_each_conversation_once` |
+| 20 | an answer about another conversation is stored | `an_answer_about_another_conversation_is_refused` |
+| 21 | the connection test retries | `a_check_that_fails_is_not_tried_again` |
+| 22 | a missing duration is 0 (`unwrap_or(0.0)`) | `each_number_is_null_when_missing_and_zero_only_when_zero_was_sent` +1 |
+| 23 | a missing cost is 0 credits | `each_number_is_null_when_missing_and_zero_only_when_zero_was_sent` +3 |
+| 24 | no transcript is 0 tool calls (`unwrap_or(0)`) | `the_tool_counts_say_what_is_known_and_nothing_more` +1 |
+| 25 | unknown tool outcomes are 0 failures | `the_tool_counts_say_what_is_known_and_nothing_more` +1 |
+| 26 | a tool row with no time is at second 0 | `the_tool_counts_say_what_is_known_and_nothing_more` |
+| 27 | credits are labelled dollars | `a_fiat_amount_is_dollars_and_credits_stay_credits` +2 |
+| 28 | credits are converted to dollars | `a_fiat_amount_is_dollars_and_credits_stay_credits` +2 |
+| 29 | a cost is handed over with no unit | `a_sync_stores_the_account_and_the_next_one_asks_only_for_what_is_newer` (S-144's refusal in `sync::store`) +2 |
+| 30 | a fiat amount is labelled credits | `a_fiat_amount_is_dollars_and_credits_stay_credits` +3 |
+| 31 | the fiat amount is ignored | `a_fiat_amount_is_dollars_and_credits_stay_credits` +3 |
+| 32 | no transfer on record is `transferred = false` | `a_transfer_is_true_only_when_one_is_on_record_as_having_succeeded` +1 |
+| 33 | a transfer that failed counts as one | `a_transfer_is_true_only_when_one_is_on_record_as_having_succeeded` |
+| 34 | a conversation with no reason still gets a group | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` +1 |
+| 35 | a call nobody answered is not the customer's | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` |
+| 36 | the agent's own hang-up is `other` | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` |
+| 37 | an end is worked out from start + duration | `no_source_fills_a_column_it_did_not_declare` (reports) +2 |
+| 38 | a declared column nothing fills | `every_column_a_source_declares_is_filled_on_its_fixture` (reports) +4 |
+| 39 | a filled column is left off the declaration | `no_source_fills_a_column_it_did_not_declare` (reports) +2 |
+| 40 | the provider has no sample behind its declaration | `every_provider_this_build_knows_has_a_fixture_behind_its_declaration` |
+| 41 | a tool answer is kept whole | `a_tool_result_is_kept_as_an_excerpt` |
+| 42 | a role nobody knows is given to the agent | `the_transcript_is_what_each_side_said_under_the_seams_labels` |
+| 43 | collected data keeps the model's rationale | `collected_data_is_one_object_of_values` |
+| 44 | nothing collected is an empty object | `collected_data_is_one_object_of_values` |
+| 45 | instants are written without milliseconds | `a_start_in_unix_seconds_becomes_a_fixed_width_utc_instant`, the kit +4 |
+| 46 | a tool with no result "did not fail" | `each_invocation_is_a_row_beside_the_result_that_answers_it` +2 |
+| 47 | an empty reason is a reason | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` +2 |
+| 48 | a negative amount is an amount | `each_number_is_null_when_missing_and_zero_only_when_zero_was_sent` |
+| 49 | the environment variable is not read | `the_environment_supplies_the_key_under_the_vendors_own_variable` +1 |
+| 50 | the fixture loses its "SYNTHETIC" label | `the_fixture_says_it_is_synthetic_and_was_never_seen_live` |
+| 51 | a word of this platform in `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files` |
+| 52 | the platform's name in `ui/src/api.ts` | `no_providers_word_is_outside_that_providers_files` |
+| 53 | a word of this platform in the brain | `no_providers_word_is_outside_that_providers_files`; brain: `test_no_providers_word_is_in_the_brain` |
+| 54 | the row is taken out of the vocabulary table | `the_table_covers_every_provider_this_build_knows` |
+| 55 | another platform's word in this connector's files | `no_providers_word_is_outside_that_providers_files` |
+| 56 | `elevenlabs` is put back on `PLANNED` | `an_unproven_connector_is_one_this_build_has` +2 |
+| 57 | the manifest does not name the source | `every_source_this_build_knows_is_named` |
+| 58 | the manifest names it without the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 59 | the README's row drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 60 | the guide's bullet drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 61 | `.claude/CLAUDE.md` drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 62 | a platform this build cannot read is listed as unproven | `an_unproven_connector_is_one_this_build_has` +2 |
+| 63 | the guide names a connector file that does not exist | `every_file_the_guide_names_exists` |
+| 64 | the registry has no arm for the provider | `the_registry_opens_it_with_the_orgs_stored_key` +5 |
+| 65 | `.claude/CLAUDE.md`'s first paragraph is left as it was | `every_source_this_build_knows_is_named` |
+| 66 | the README's row and paragraph are taken out | `every_source_this_build_knows_is_named` |
+
+**Verified (2026-12-28):** `cargo test -q` 737 passed, 0 failed, 46 suites; `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 149 passed over
+14 files; `uv run pytest -q` 315 passed.
+
+**Run, as far as honesty allows.** The built binary, on a scratch database: `graphify
+serve`, `POST /api/orgs` with provider `elevenlabs` → 201, a made-up key stored through
+`PUT /api/orgs/1/secrets/elevenlabs` (the answer shows `last4` only; the key is in no
+file of that directory in clear). The shipped binary has no way to aim a provider
+anywhere but its real host — which is as it should be — so the sync itself was run
+through the engine's library, with the one difference that the source was opened by
+`sources::open_at` against a local mock serving the fixture: `synced 5 new, 5 total,
+purged 0`, ten GETs and nothing else (the agents page, two list pages, five
+conversations; then, on a second sync, two list pages carrying
+`call_start_after_unix` and no conversation), `synced 0 new` the second time. Back on
+the binary: `graphify doctor` names the org, its provider, its key as present, 5 calls,
+and the 22 columns never reported; `GET /api/stats?org=1` gives `cost` 0.51 in dollars
+(0.09 + 0.42) and beside it `cost_other` of 800 credits over two calls, with every
+unreported figure `null`. **None of this is a run against the service.** It shows the
+connector agrees with the fixture, and the fixture was written by the same hand from
+the same reading of the SDK.
+
+**Learned:**
+- **Agreement between two published artifacts is still not a response.** The SDK and
+  the OpenAPI document agree on every key used here, and both are generated from the
+  same definition, so their agreement says the reading is right and nothing about the
+  service. What a real account will settle first: whether `call_start_after_unix`
+  includes its own second, what `termination_reason` actually says, and whether
+  `cost_fiat` is present on current conversations.
+- **The reason is free text, so the group came from somewhere else.** The published
+  types enumerate how a telephone leg was answered and what each built-in tool did, and
+  enumerate no reason. Mapping what is enumerated gives three honest groups; mapping
+  the wording would have given eleven invented ones.
+- **A key in a header of the platform's own follows a redirect.** The HTTP client drops
+  `Authorization` when a redirect leaves the origin and keeps every other header —
+  checked here with two local mocks. The first connector's bearer key was protected by
+  that default; this one is protected by following no redirect at all.
+- **"Strictly after" cannot be delegated to a bound nobody documents.** The filter is
+  sent to save pages and applied again here. The cost is one re-read of the newest list
+  page per sync and no conversation asked for twice.
+- **A positioning rule had to be added, not relaxed.** `elevenlabs` could not stay on
+  `PLANNED` ("not built" is now false) and taking it off would have let any sentence
+  call it supported. `UNPROVEN` holds it to the one true sentence instead.
+
+**Not done:**
+- **No read of a real account**, and so no recorded fixture. Until there is one,
+  `elevenlabs` stays on `UNPROVEN` and the sentence stays in every place that names it.
+- **No table from reasons to groups** (see 2 above), and nothing for `metadata.error`.
+- **Every invocation in a transcript is counted.** An invocation and its result each
+  carry a `tool_has_been_called` flag, and a result an `is_blocked` one; both are typed
+  and neither is described, so neither is read. Whether an invocation that was blocked
+  should be a row is a question for a real transcript.
+- **No catalog.** The agents list is read only to test a key, so assistants show by id,
+  without a name, a prompt or tools. The connection test counts the first page of
+  agents, at most 100, and needs that list to be readable by the key.
+- **No regional host.** The SDK lists four other hosts, one per region, three of them
+  named for data residency. Only the default is known here and there is nowhere to
+  choose another, so an account that lives on one of those cannot be read.
+- **A conversation is stored as it is first read and not read again** — the same as for
+  the first connector. One synced while still in progress or being processed keeps that
+  status and has no analysis.
+- **Two conversations that start in the same second, one on each side of a sync**: the
+  second is never asked for, because the cursor is a second.
+- **The UI says `elevenlabs`**, the provider's id, where it says "Vapi" for the first,
+  and has no notice that this connector is unproven: the vocabulary rule keeps the name
+  out of the UI, and `Kind` has no field for either. One field would do both; it is
+  shared with every other connector, so it was left for a step of its own.
+- `graphify sync --help` still says "Pull calls from Vapi" (S-160's leftover);
+  `docker-compose.yml` passes no `ELEVENLABS_API_KEY` through (the key can be stored in
+  Settings); `graphify doctor` prints "a elevenlabs source".
 
 ### S-121 — Twilio Voice (the telephony leg) ☐
 **Depends on:** S-101, S-103, S-108, probe. **Research:** verified from Twilio's OpenAPI.

@@ -1,0 +1,487 @@
+{
+  "_about": "SYNTHETIC. Hand-written for S-120; shape taken from SDK v2.86.0 (the vendor's Python package `elevenlabs` 2.86.0 on PyPI, types/*.py), never seen from the live API. No value here came from any account: every id, number, sentence, phone number and termination reason is made up, and the reasons are deliberately not real wording. Replace it with a scrubbed recording of one authorised read of a real account (the probe) when there is one.",
+  "pages": [
+    {
+      "conversations": [
+        {
+          "agent_id": "agent_synthetic_outbound",
+          "agent_name": "Reminders (synthetic)",
+          "conversation_id": "conv_synthetic_0005",
+          "start_time_unix_secs": 1798363200,
+          "call_duration_secs": 18,
+          "cost": 300,
+          "cost_fiat": 0.09,
+          "message_count": 1,
+          "status": "done",
+          "termination_reason": "synthetic reason E, not real wording",
+          "call_successful": "unknown",
+          "direction": "outbound"
+        },
+        {
+          "agent_id": "agent_synthetic_front_desk",
+          "agent_name": "Front desk (synthetic)",
+          "conversation_id": "conv_synthetic_0004",
+          "start_time_unix_secs": 1798362900,
+          "call_duration_secs": 95,
+          "cost": 1250,
+          "cost_fiat": 0.42,
+          "message_count": 5,
+          "status": "done",
+          "termination_reason": "synthetic reason D, not real wording",
+          "call_successful": "success",
+          "direction": "inbound"
+        },
+        {
+          "agent_id": "agent_synthetic_front_desk",
+          "agent_name": "Front desk (synthetic)",
+          "conversation_id": "conv_synthetic_0003",
+          "start_time_unix_secs": 1798362600,
+          "call_duration_secs": 41,
+          "cost": 800,
+          "cost_fiat": null,
+          "message_count": 3,
+          "status": "done",
+          "termination_reason": "synthetic reason C, not real wording",
+          "call_successful": "failure"
+        }
+      ],
+      "next_cursor": "synthetic-cursor-2",
+      "has_more": true
+    },
+    {
+      "conversations": [
+        {
+          "agent_id": "agent_synthetic_front_desk",
+          "conversation_id": "conv_synthetic_0002",
+          "start_time_unix_secs": 1798362300,
+          "call_duration_secs": 0,
+          "message_count": 0,
+          "status": "in-progress",
+          "call_successful": "unknown"
+        },
+        {
+          "agent_id": "agent_synthetic_outbound",
+          "agent_name": "Reminders (synthetic)",
+          "conversation_id": "conv_synthetic_0001",
+          "start_time_unix_secs": 1798362000,
+          "call_duration_secs": 0,
+          "cost": 0,
+          "cost_fiat": null,
+          "message_count": 0,
+          "status": "failed",
+          "termination_reason": "synthetic reason A, not real wording",
+          "call_successful": "unknown",
+          "direction": "outbound"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false
+    }
+  ],
+  "conversations": {
+    "conv_synthetic_0005": {
+      "agent_id": "agent_synthetic_outbound",
+      "agent_name": "Reminders (synthetic)",
+      "status": "done",
+      "version_id": "agtvrsn_synthetic_3",
+      "metadata": {
+        "start_time_unix_secs": 1798363200,
+        "accepted_time_unix_secs": 1798363204,
+        "call_duration_secs": 18,
+        "cost": 300,
+        "cost_fiat": 0.09,
+        "phone_call": {
+          "type": "sip_trunking",
+          "direction": "outbound",
+          "phone_number_id": "phnum_synthetic_2",
+          "agent_number": "+15550102",
+          "external_number": "+15550177",
+          "call_result": "voicemail",
+          "call_sid": "synthetic-call-sid-5"
+        },
+        "termination_reason": "synthetic reason E, not real wording",
+        "main_language": "en",
+        "text_only": false
+      },
+      "analysis": {
+        "call_successful": "unknown",
+        "transcript_summary": "The call was answered by a voicemail greeting and the agent left a short message."
+      },
+      "conversation_id": "conv_synthetic_0005",
+      "has_audio": true,
+      "has_user_audio": true,
+      "has_response_audio": true,
+      "has_auxiliary_audio": false,
+      "transcript": [
+        {
+          "role": "agent",
+          "message": "Hello, this is a reminder about tomorrow's appointment.",
+          "time_in_call_secs": 2,
+          "tool_calls": [
+            {
+              "type": "system",
+              "request_id": "req_synthetic_51",
+              "tool_name": "voicemail_detection",
+              "params_as_json": "{\"reason\": \"a greeting, then a beep\"}",
+              "tool_has_been_called": true
+            }
+          ],
+          "tool_results": [
+            {
+              "type": "system",
+              "request_id": "req_synthetic_51",
+              "tool_name": "voicemail_detection",
+              "result_value": "Voicemail detected.",
+              "is_error": false,
+              "tool_has_been_called": true,
+              "result": {
+                "result_type": "voicemail_detection_success",
+                "status": "success",
+                "voicemail_message": "Please call us back to confirm.",
+                "reason": "a greeting, then a beep"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "conv_synthetic_0004": {
+      "agent_id": "agent_synthetic_front_desk",
+      "agent_name": "Front desk (synthetic)",
+      "conversation_product": "agent",
+      "status": "done",
+      "user_id": "user_synthetic_1",
+      "version_id": "agtvrsn_synthetic_7",
+      "metadata": {
+        "start_time_unix_secs": 1798362900,
+        "accepted_time_unix_secs": 1798362901,
+        "call_duration_secs": 95,
+        "queue_wait_secs": 1.5,
+        "cost": 1250,
+        "cost_fiat": 0.42,
+        "charging": {
+          "dev_discount": false,
+          "is_burst": false,
+          "tier": "synthetic-tier",
+          "llm_usage": {
+            "initiated_generation": {
+              "model_usage": {
+                "synthetic-model": {
+                  "input": { "tokens": 2100, "price": 0.021 },
+                  "input_cache_read": { "tokens": 400, "price": 0.001 },
+                  "output_total": { "tokens": 310, "price": 0.03 }
+                }
+              }
+            }
+          },
+          "llm_price": 0.052,
+          "llm_charge": 150,
+          "call_charge": 1100,
+          "platform_charge": 1100,
+          "platform_price": 0.368,
+          "free_minutes_consumed": 0,
+          "free_llm_dollars_consumed": 0,
+          "tts_usage": {
+            "primary_tts_model": "synthetic-voice-model",
+            "total_audio_output_seconds": 44.5,
+            "total_characters": 640
+          }
+        },
+        "phone_call": {
+          "type": "twilio",
+          "direction": "inbound",
+          "phone_number_id": "phnum_synthetic_1",
+          "agent_number": "+15550101",
+          "external_number": "+15550123",
+          "call_result": "answered",
+          "stream_sid": "synthetic-stream-sid-4",
+          "call_sid": "synthetic-call-sid-4"
+        },
+        "termination_reason": "synthetic reason D, not real wording",
+        "main_language": "en",
+        "text_only": false
+      },
+      "analysis": {
+        "data_collection_results": {
+          "intent": {
+            "data_collection_id": "intent",
+            "value": "reschedule",
+            "rationale": "The caller asked to move the booking."
+          },
+          "party_size": {
+            "data_collection_id": "party_size",
+            "value": 4,
+            "rationale": "The caller said four people."
+          },
+          "callback_number": {
+            "data_collection_id": "callback_number",
+            "value": null,
+            "rationale": "No number was given."
+          }
+        },
+        "call_successful": "success",
+        "transcript_summary": "The caller asked to move a booking and was handed to a person.",
+        "call_summary_title": "Booking moved (synthetic)"
+      },
+      "user_message_count": 2,
+      "agent_message_count": 3,
+      "environment": "production",
+      "conversation_id": "conv_synthetic_0004",
+      "has_audio": true,
+      "has_user_audio": true,
+      "has_response_audio": true,
+      "has_auxiliary_audio": false,
+      "transcript": [
+        {
+          "role": "agent",
+          "message": "Thanks for calling. How can I help?",
+          "time_in_call_secs": 0,
+          "conversation_turn_metrics": {
+            "metrics": {
+              "synthetic_metric_name_not_from_the_sdk": { "elapsed_time": 0.41 }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "message": "I need to move my booking, and I would like to speak to a person.",
+          "time_in_call_secs": 6,
+          "source_medium": "audio"
+        },
+        {
+          "role": "agent",
+          "message": "Let me look that up.",
+          "time_in_call_secs": 14,
+          "tool_calls": [
+            {
+              "type": "webhook",
+              "request_id": "req_synthetic_41",
+              "tool_name": "lookup_booking",
+              "tool_id": "tool_synthetic_lookup",
+              "params_as_json": "{\"reference\": \"synthetic-booking-7\"}",
+              "tool_has_been_called": true
+            }
+          ],
+          "tool_results": [
+            {
+              "type": "webhook",
+              "request_id": "req_synthetic_41",
+              "tool_name": "lookup_booking",
+              "tool_id": "tool_synthetic_lookup",
+              "result_value": "{\"booking\": \"Friday 19:00, four people\"}",
+              "is_error": false,
+              "tool_has_been_called": true,
+              "tool_latency_secs": 0.8
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "message": "Yes, that one.",
+          "time_in_call_secs": 31
+        },
+        {
+          "role": "agent",
+          "message": "I will put you through now.",
+          "time_in_call_secs": 38,
+          "tool_calls": [
+            {
+              "type": "system",
+              "request_id": "req_synthetic_42",
+              "tool_name": "transfer_to_number",
+              "params_as_json": "{\"transfer_number\": \"+15550100\", \"reason\": \"asked for a person\"}",
+              "tool_has_been_called": true
+            }
+          ],
+          "tool_results": [
+            {
+              "type": "system",
+              "request_id": "req_synthetic_42",
+              "tool_name": "transfer_to_number",
+              "result_value": "Transferring the call.",
+              "is_error": false,
+              "tool_has_been_called": true,
+              "result": {
+                "result_type": "transfer_to_number_twilio_success",
+                "status": "success",
+                "transfer_number": "+15550100",
+                "reason": "asked for a person",
+                "agent_message": "I will put you through now.",
+                "conference_name": "synthetic-conference-4"
+              }
+            }
+          ]
+        }
+      ],
+      "tag_ids": []
+    },
+    "conv_synthetic_0003": {
+      "agent_id": "agent_synthetic_front_desk",
+      "agent_name": "Front desk (synthetic)",
+      "status": "done",
+      "version_id": "agtvrsn_synthetic_7",
+      "metadata": {
+        "start_time_unix_secs": 1798362600,
+        "call_duration_secs": 41,
+        "cost": 800,
+        "cost_fiat": null,
+        "termination_reason": "synthetic reason C, not real wording",
+        "main_language": "en",
+        "text_only": false
+      },
+      "analysis": {
+        "call_successful": "failure",
+        "transcript_summary": "The caller wanted to cancel; the cancellation tool failed and the agent ended the call."
+      },
+      "conversation_id": "conv_synthetic_0003",
+      "has_audio": false,
+      "has_user_audio": false,
+      "has_response_audio": false,
+      "has_auxiliary_audio": false,
+      "transcript": [
+        {
+          "role": "user",
+          "message": "Cancel my order, please.",
+          "time_in_call_secs": 3
+        },
+        {
+          "role": "agent",
+          "message": "One moment.",
+          "time_in_call_secs": 9,
+          "tool_calls": [
+            {
+              "type": "webhook",
+              "request_id": "req_synthetic_31",
+              "tool_name": "cancel_order",
+              "params_as_json": "{\"order\": \"synthetic-1\"}",
+              "tool_has_been_called": true
+            },
+            {
+              "type": "webhook",
+              "request_id": "req_synthetic_32",
+              "tool_name": "send_receipt",
+              "params_as_json": "{}",
+              "tool_has_been_called": false
+            }
+          ],
+          "tool_results": [
+            {
+              "type": "webhook",
+              "request_id": "req_synthetic_31",
+              "tool_name": "cancel_order",
+              "result_value": "error: the order service did not answer",
+              "is_error": true,
+              "tool_has_been_called": true
+            }
+          ]
+        },
+        {
+          "role": "agent",
+          "message": "I could not cancel it just now. Goodbye.",
+          "time_in_call_secs": 30,
+          "tool_calls": [
+            {
+              "type": "system",
+              "request_id": "req_synthetic_33",
+              "tool_name": "end_call",
+              "params_as_json": "{\"reason\": \"nothing more to do\"}",
+              "tool_has_been_called": true
+            }
+          ],
+          "tool_results": [
+            {
+              "type": "system",
+              "request_id": "req_synthetic_33",
+              "tool_name": "end_call",
+              "result_value": "Call ended.",
+              "is_error": false,
+              "tool_has_been_called": true,
+              "result": {
+                "result_type": "end_call_success",
+                "status": "success",
+                "reason": "nothing more to do"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "conv_synthetic_0002": {
+      "agent_id": "agent_synthetic_front_desk",
+      "status": "in-progress",
+      "metadata": {
+        "start_time_unix_secs": 1798362300,
+        "termination_reason": ""
+      },
+      "conversation_id": "conv_synthetic_0002",
+      "has_audio": false,
+      "has_user_audio": false,
+      "has_response_audio": false,
+      "has_auxiliary_audio": false
+    },
+    "conv_synthetic_0001": {
+      "agent_id": "agent_synthetic_outbound",
+      "agent_name": "Reminders (synthetic)",
+      "status": "failed",
+      "metadata": {
+        "start_time_unix_secs": 1798362000,
+        "call_duration_secs": 0,
+        "cost": 0,
+        "cost_fiat": null,
+        "phone_call": {
+          "type": "twilio",
+          "direction": "outbound",
+          "phone_number_id": "phnum_synthetic_2",
+          "agent_number": "+15550102",
+          "external_number": "+15550188",
+          "call_result": "no_answer",
+          "stream_sid": "synthetic-stream-sid-1",
+          "call_sid": "synthetic-call-sid-1"
+        },
+        "termination_reason": "synthetic reason A, not real wording",
+        "text_only": false
+      },
+      "analysis": null,
+      "conversation_id": "conv_synthetic_0001",
+      "has_audio": false,
+      "has_user_audio": false,
+      "has_response_audio": false,
+      "has_auxiliary_audio": false,
+      "transcript": []
+    }
+  },
+  "agents": {
+    "agents": [
+      {
+        "agent_id": "agent_synthetic_front_desk",
+        "name": "Front desk (synthetic)",
+        "voice_id": "voice_synthetic_1",
+        "tags": [],
+        "created_at_unix_secs": 1796112000,
+        "updated_at_unix_secs": 1796112000,
+        "access_info": {
+          "is_creator": true,
+          "creator_name": "Synthetic Owner",
+          "creator_email": "owner@example.invalid",
+          "role": "admin"
+        }
+      },
+      {
+        "agent_id": "agent_synthetic_outbound",
+        "name": "Reminders (synthetic)",
+        "voice_id": "voice_synthetic_2",
+        "tags": ["synthetic"],
+        "created_at_unix_secs": 1796112000,
+        "updated_at_unix_secs": 1796112000,
+        "access_info": {
+          "is_creator": true,
+          "creator_name": "Synthetic Owner",
+          "creator_email": "owner@example.invalid",
+          "role": "admin"
+        }
+      }
+    ],
+    "next_cursor": null,
+    "has_more": false
+  }
+}

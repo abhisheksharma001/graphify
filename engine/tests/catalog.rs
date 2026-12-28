@@ -43,7 +43,12 @@ async fn a_provider_with_no_catalog_lists_nothing() {
             max_calls: None,
             created_at: None,
         };
-        let source = sources::open(&db, &secrets, &org).unwrap();
+        // A provider that holds a key is opened with one. It is not a key, and the source
+        // is aimed at an address nothing listens on: the promise is that nothing is asked.
+        for name in kind.secrets {
+            secrets.set(&db, Some(org.id), name, "not-a-key").unwrap();
+        }
+        let source = sources::open_at(&db, &secrets, &org, Some("http://127.0.0.1:1")).unwrap();
         let catalog = source.catalog(1).await.unwrap();
         assert!(
             catalog.assistants.is_empty() && catalog.tools.is_empty(),

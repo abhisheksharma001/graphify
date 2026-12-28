@@ -5,7 +5,7 @@ connector PR is reviewed against, the template to start from, and the conformanc
 has to pass. It describes the repository as it is; what is planned and not built is in
 the last section, and nothing above that section depends on it.
 
-Two sources exist today, and both are worth reading before writing a third:
+These sources exist today. The first two are worth reading before writing another:
 
 - **Vapi**, a pull connector: `engine/src/vapi.rs` (the client), `engine/src/extract.rs`
   and `engine/src/ended_reason.rs` (the mapping), `engine/src/sources/vapi.rs` (the
@@ -13,6 +13,7 @@ Two sources exist today, and both are worth reading before writing a third:
 - **file**, the import: `engine/src/sources/file.rs` and `engine/src/import.rs`. It needs
   no connector at all — if somebody only wants their calls in, tell them about
   `graphify import` first.
+- **ElevenLabs Agents**, a pull connector in a directory of its own (S-120): `engine/src/sources/elevenlabs/client.rs` (the client), `engine/src/sources/elevenlabs/record.rs` (the mapping), `engine/src/sources/elevenlabs/mod.rs` (the `Source`), `engine/tests/elevenlabs.rs` (the tests). **It has never been run against the live service.** It was written from the vendor's published SDK without the probe below, and its fixture is hand-written. Read it for how the pieces are laid out, not as evidence about that platform, and not as the way to start a connector.
 
 The rules a connector inherits are in `docs/spec.md`: "Must never", "The source model"
 and "Must never, per provider". Where this page and the spec disagree, the spec wins.
@@ -24,6 +25,14 @@ been run by the repository owner and saved, scrubbed, as the connector's fixture
 `engine/tests/fixtures/`. Not a response copied from documentation, and not one written
 from memory: every key the connector reads has to have been seen in a real response.
 `engine/tests/fixtures/call_ended_transfer.json` is what one looks like.
+
+One connector here was built without one. ElevenLabs Agents (S-120) was written from the
+vendor's published SDK, because there was no account to read; its fixture,
+`engine/tests/fixtures/elevenlabs_synthetic.json`, is hand-written and says so in its first
+key. That is why every place that names that connector says that it
+has never been run against the live service. It is not a precedent: the rule above stands
+for the next connector, and it stands for this one until a recorded read replaces that
+fixture.
 
 A platform whose only way to list calls is not a GET cannot be a pull connector under the
 rules as they stand. That is not something a PR decides; it needs a numbered amendment in
@@ -167,5 +176,4 @@ things are:
   item.
 - **Connectors in their own directories (S-107).** The Vapi files are still at the top of
   `engine/src/`.
-- **Any second pull connector.** None exists. The order they are planned in, and what
-  each is blocked on, is workstream WS-B in the spec.
+- **A second pull connector proven on a real account.** None exists. ElevenLabs Agents is built (S-120) and has never been run against the live service; the order the others are planned in, and what each is blocked on, is workstream WS-B in the spec.

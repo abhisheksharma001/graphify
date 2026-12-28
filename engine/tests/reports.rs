@@ -20,8 +20,8 @@
 use graphify::db::Call;
 use graphify::extract::extract;
 use graphify::import;
-use graphify::source::{Field, Source};
-use graphify::sources::{self, file::File, vapi::Vapi};
+use graphify::source::{Field, Scope, Source};
+use graphify::sources::{self, elevenlabs, file::File, vapi::Vapi};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -95,8 +95,30 @@ fn file() -> Sample {
     Sample { provider: "file", reports: File.reports(), calls }
 }
 
+/// S-120. Unlike the two above, this fixture is not a recording and not graphify's own
+/// format: it was written by hand from the types in the vendor's SDK and has never been
+/// seen from the live service. It shows the declaration and the mapping agree with each
+/// other; it cannot show that either agrees with a real account.
+fn elevenlabs() -> Sample {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/elevenlabs_synthetic.json")).unwrap();
+    let transfer_tools = HashSet::new();
+    let scope = Scope { org_id: 1, transfer_tools: &transfer_tools };
+    let calls = fixture["conversations"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|raw| elevenlabs::record::record(raw, &scope).unwrap().call)
+        .collect();
+    Sample {
+        provider: elevenlabs::NAME,
+        reports: elevenlabs::ElevenLabs::at("http://unused.invalid", "k").reports(),
+        calls,
+    }
+}
+
 fn samples() -> Vec<Sample> {
-    vec![vapi(), file()]
+    vec![vapi(), file(), elevenlabs()]
 }
 
 fn names(fields: impl IntoIterator<Item = Field>) -> Vec<&'static str> {
