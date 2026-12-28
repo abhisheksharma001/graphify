@@ -148,6 +148,53 @@ what the source can report but no stored call has. It only reads: it makes no
 request to any provider (so it says a key is *present*, not that it works),
 changes nothing in the database, and never prints a key or any part of one.
 
+## From an MCP client
+
+    graphify mcp
+
+answers a Model Context Protocol client on standard input and output, so an
+assistant that speaks MCP can read the calls graphify has stored. Four tools, and
+every one only reads:
+
+| Tool | Answers |
+|---|---|
+| `list_orgs` | the orgs, which source each is on, how many calls each holds |
+| `list_calls` | calls, newest first — the newest 200 unless `last` says otherwise; no transcript |
+| `stats` | what the dashboard charts: totals, a time series, how calls ended, failures by tool, a row per assistant |
+| `pattern_counts` | an org's saved patterns and how many calls each matched, as last counted |
+
+The last three take the dashboard's filters (`org`, `provider`, `assistant_id`,
+`since`, `until`, `window`, `last`, `ended_group`, `call_id`, `tool_failed`,
+`transferred`, `pattern`), and a filter it does not know is refused rather than
+ignored.
+
+A client starts the server itself; it is not something you leave running. Most
+take a command, its arguments and an environment, written in their settings
+something like this, with both paths absolute:
+
+    {
+      "mcpServers": {
+        "graphify": {
+          "command": "/path/to/graphify",
+          "args": ["mcp"],
+          "env": { "GRAPHIFY_DB": "/path/to/data/graphify.db" }
+        }
+      }
+    }
+
+What it will not do, whatever it is asked: it opens the database read-only, so no
+tool can change, import, sync or delete anything, and it does not create or
+migrate a database either — if yours is behind this build, a tool says so and
+`graphify serve` brings it up to date. It makes no request to any provider and
+calls no model, so nothing it does costs anything. It never returns a key or any
+part of one. A value the source did not report comes back as `null`, never 0, and
+costs are summed in US dollars only: calls priced in another unit are listed
+apart under `cost_other`, one entry per unit, never added in.
+
+It listens on nothing. The transport is standard input and output only, so
+whoever can start it can already read the database file; the dashboard's
+password (`GRAPHIFY_PASSWORD`) is for the HTTP API and is not asked for here.
+
 ## Every morning
 
 One command prints the two ways a machine can run the daily sync — a crontab

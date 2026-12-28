@@ -1,8 +1,8 @@
 //! SQLite storage. Opens the file, runs migrations, and writes the two row
 //! shapes the sync path produces. No ORM: plain SQL, one statement per helper.
 
-use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use rusqlite_migration::{Migrations, M};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -287,6 +287,21 @@ fn org_row(r: &Row) -> rusqlite::Result<Org> {
     })
 }
 
+/// Every migration, in order. One list, so the connection that migrates and the one that
+/// only checks it is not behind (`open_read_only`) cannot disagree about what is latest.
+fn migrations() -> Migrations<'static> {
+    Migrations::new(vec![
+        M::up(INIT),
+        M::up(GLOBAL_SECRETS),
+        M::up(JOBS_ORG),
+        M::up(JOBS_NOTE),
+        M::up(CALL_ORG_KEY),
+        M::up(COST_PLATFORM),
+        M::up(TURN_LATENCIES_MS),
+        M::up(COST_CURRENCY),
+    ])
+}
+
 pub struct Db {
     conn: Connection,
     /// The file this connection was opened on. Kept because the engine spawns the brain
@@ -315,18 +330,49 @@ impl Db {
         // short transaction — so waiting is the whole fix.
         conn.busy_timeout(BUSY_TIMEOUT)
             .context("setting the busy timeout")?;
-        Migrations::new(vec![
-            M::up(INIT),
-            M::up(GLOBAL_SECRETS),
-            M::up(JOBS_ORG),
-            M::up(JOBS_NOTE),
-            M::up(CALL_ORG_KEY),
-            M::up(COST_PLATFORM),
-            M::up(TURN_LATENCIES_MS),
-            M::up(COST_CURRENCY),
-        ])
+        migrations()
             .to_latest(&mut conn)
             .context("running migrations")?;
+        Ok(Self {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Open a database that is already there, for reading only (S-170). Nothing is
+    /// created and nothing is migrated, and SQLite itself refuses every statement that
+    /// would change a row — so a caller holding this cannot write, whichever helper below
+    /// it reaches for. The price is that the file has to be at this build's schema
+    /// already: the readers in `queries` name today's columns, and bringing an older file
+    /// up to date is a write.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            bail!(
+                "there is no database at {} yet; `graphify demo`, `sync` or `import` makes one",
+                path.display()
+            );
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("opening {} read-only", path.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .context("setting the busy timeout")?;
+        let pending = migrations()
+            .pending_migrations(&conn)
+            .with_context(|| format!("reading the schema version of {}", path.display()))?;
+        if pending > 0 {
+            bail!(
+                "{} is {pending} migration(s) behind this build, and a read-only open does \
+                 not bring it up to date; run `graphify serve` once, which does",
+                path.display()
+            );
+        }
+        if pending < 0 {
+            bail!(
+                "{} was written by a newer graphify than this one",
+                path.display()
+            );
+        }
         Ok(Self {
             conn,
             path: path.to_path_buf(),
