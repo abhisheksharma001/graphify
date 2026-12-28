@@ -40,7 +40,7 @@ enum Col {
 /// The record keys that are one column each: the key, the column it is read from, and
 /// what it holds. The one place this file names a column, and the one row where key and
 /// column differ is the platform's own fee, whose column S-105 renames.
-const COLUMNS: [(&str, &str, Col); 27] = [
+const COLUMNS: [(&str, &str, Col); 28] = [
     ("id", "id", Col::Text),
     ("created_at", "created_at", Col::Text),
     ("started_at", "started_at", Col::Text),
@@ -60,6 +60,7 @@ const COLUMNS: [(&str, &str, Col); 27] = [
     ("cost_platform", "cost_platform", Col::Real),
     ("cost_transport", "cost_transport", Col::Real),
     ("cost_analysis", "cost_analysis", Col::Real),
+    ("cost_currency", "cost_currency", Col::Text),
     ("llm_prompt_tokens", "llm_prompt_tokens", Col::Whole),
     ("llm_completion_tokens", "llm_completion_tokens", Col::Whole),
     ("llm_cached_tokens", "llm_cached_tokens", Col::Whole),

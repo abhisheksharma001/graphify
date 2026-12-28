@@ -13,6 +13,7 @@
 
 use crate::db::Db;
 use crate::queries::{self, Filters};
+use crate::source::USD;
 use crate::sources;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -39,7 +40,8 @@ pub struct OrgSummary {
     /// figures, by its own rule.
     pub latency_p50: Option<f64>,
     pub latency_p95: Option<f64>,
-    /// Everything the window's calls were priced at.
+    /// Everything the window's calls were priced at, in US dollars. A call priced in
+    /// anything else is not in this, nor in the rate below: see `cost_other` (S-144).
     pub cost: Option<f64>,
     /// Cost per minute of call, over the calls that reported both a cost and a duration
     /// and over no others: a priced call of unknown length adds money and no minutes, and
@@ -48,6 +50,10 @@ pub struct OrgSummary {
     /// How many calls that rate was taken over, and how many minutes they ran.
     pub priced_calls: i64,
     pub priced_minutes: Option<f64>,
+    /// The same three figures for each unit that is not US dollars, one entry per unit,
+    /// each in its own unit. Never converted and never added to the dollar figures or to
+    /// each other: there is no rate here to convert with, and a euro is not a dollar.
+    pub cost_other: Vec<UnitCost>,
     /// Calls that were handed to somebody else, among the calls whose source could tell.
     pub transfers: Option<i64>,
     /// Calls that said either way. A call with NULL here is one whose source could not
@@ -65,6 +71,21 @@ pub struct OrgSummary {
     /// instants; an org whose axis is shorter simply has no entry for a bucket, and a
     /// count with no entry is none.
     pub per_bucket: Vec<CallsIn>,
+}
+
+/// What an org's calls cost in one unit that is not US dollars.
+#[derive(Debug, Serialize)]
+pub struct UnitCost {
+    /// An ISO 4217 code or `credits`. `None` is a cost stored with no unit.
+    pub currency: Option<String>,
+    /// Calls priced in this unit.
+    pub calls: i64,
+    /// Their cost, in this unit. `None` for the unit-less: they cannot be added.
+    pub cost: Option<f64>,
+    /// Cost per minute, in this unit per minute, over the calls that also had a duration.
+    pub cost_per_minute: Option<f64>,
+    pub priced_calls: i64,
+    pub priced_minutes: Option<f64>,
 }
 
 /// How many calls an org had in one bucket.
@@ -131,6 +152,7 @@ pub fn compare(db: &Db, f: &Filters) -> Result<Comparison> {
             cost_per_minute: rates.cost_per_minute(),
             priced_calls: rates.priced_calls,
             priced_minutes: rates.priced_seconds.map(|s| s / 60.0),
+            cost_other: other_units(db, &own, now)?,
             transfers: rates.transfers,
             transfer_known: rates.transfer_known,
             transfer_rate: rates.transfer_rate(),
@@ -186,14 +208,17 @@ impl Rates {
 
 fn rates(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Rates> {
     let (cte, params) = queries::selection_of(f, now)?;
+    // In dollars, with a duration: the calls the dollar rate is about.
+    let priced =
+        format!("cost IS NOT NULL AND duration_s IS NOT NULL AND cost_currency = '{USD}'");
     // SQLite's `sum` over no rows, or over nothing but NULLs, is NULL — which is the
     // answer wanted: no call said, so there is no total. `count(x)` counts the rows where
     // `x` is not NULL, so each rate's denominator is exactly the calls in its numerator.
     let sql = format!(
         "{cte} SELECT sum(transferred), count(transferred),
-                      sum(CASE WHEN cost IS NOT NULL AND duration_s IS NOT NULL THEN cost END),
-                      sum(CASE WHEN cost IS NOT NULL AND duration_s IS NOT NULL THEN duration_s END),
-                      count(CASE WHEN cost IS NOT NULL AND duration_s IS NOT NULL THEN 1 END)
+                      sum(CASE WHEN {priced} THEN cost END),
+                      sum(CASE WHEN {priced} THEN duration_s END),
+                      count(CASE WHEN {priced} THEN 1 END)
                  FROM sel"
     );
     let conn = db.conn();
@@ -206,4 +231,41 @@ fn rates(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Rates> {
             priced_calls: r.get(4)?,
         })
     })?)
+}
+
+/// The org's costs in every unit but dollars, each unit summed with itself only.
+fn other_units(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Vec<UnitCost>> {
+    let (cte, params) = queries::selection_of(f, now)?;
+    let sql = format!(
+        "{cte} SELECT cost_currency, count(*), sum(cost),
+                      sum(CASE WHEN duration_s IS NOT NULL THEN cost END),
+                      sum(duration_s), count(duration_s)
+                 FROM sel
+                WHERE cost IS NOT NULL AND cost_currency IS NOT '{USD}'
+                GROUP BY 1 ORDER BY 1"
+    );
+    let conn = db.conn();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), |r| {
+        let currency: Option<String> = r.get(0)?;
+        // Amounts with no unit are not known to share one, so they are counted and not
+        // summed — and a rate over a sum that cannot be taken is no rate.
+        let known = currency.is_some();
+        let cost: Option<f64> = r.get(2)?;
+        let timed_cost: Option<f64> = r.get(3)?;
+        let seconds: Option<f64> = r.get(4)?;
+        let per_minute = match (timed_cost, seconds) {
+            (Some(c), Some(s)) if known && s > 0.0 => Some(c / (s / 60.0)),
+            _ => None,
+        };
+        Ok(UnitCost {
+            calls: r.get(1)?,
+            cost: if known { cost } else { None },
+            cost_per_minute: per_minute,
+            priced_calls: r.get(5)?,
+            priced_minutes: seconds.map(|s| s / 60.0),
+            currency,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }

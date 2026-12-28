@@ -39,6 +39,7 @@ pub const REPORTS: &[Field] = &[
     Field::WhyEnded,
     Field::EndedGroup,
     Field::Cost,
+    Field::CostCurrency,
     Field::Transferred,
     Field::ToolCalls,
     Field::ToolFailures,
@@ -145,10 +146,15 @@ fn record(raw: &Value, scope: &Scope<'_>) -> Result<Record> {
         ended_at,
         ended_reason,
         ended_group,
-        // Dollars, because this platform says dollars. A platform that bills in credits
-        // or in another currency leaves `cost` as `None` rather than storing a number in
-        // the wrong unit.
+        // Dollars, because this platform says dollars — and the unit is written beside
+        // the amount, only when there is an amount. A platform that bills in euros or in
+        // credits stores what it charged with `EUR` or `credits` here; it never converts.
+        // A cost with no unit is refused when the record is stored.
         cost: raw.get("price_usd").and_then(Value::as_f64),
+        cost_currency: raw
+            .get("price_usd")
+            .and_then(Value::as_f64)
+            .map(|_| graphify::source::USD.to_string()),
         // `Some(false)` only when the platform positively says so.
         transferred: raw.get("handed_off").and_then(Value::as_bool),
         // Counts come from the list when there is one. No list is "not reported" (NULL);

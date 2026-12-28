@@ -60,7 +60,7 @@ pub fn kind(key: &str) -> Option<Kind> {
     Some(match key {
         "id" | "assistant_id" | "assistant_version" | "phone_number_id" | "call_type"
         | "status" | "ended_reason" | "ended_group" | "transfer_destination" | "summary"
-        | "transcript" | "recording_url" | "schema" => Kind::Text,
+        | "transcript" | "recording_url" | "schema" | "cost_currency" => Kind::Text,
         "created_at" | "started_at" | "ended_at" => Kind::Instant,
         "duration_s" => Kind::Number,
         "cost" | "cost_stt" | "cost_llm" | "cost_tts" | "cost_platform" | "cost_transport"

@@ -10,7 +10,8 @@
 import { useState } from 'react'
 import type { Call } from './api'
 import CallDrawer from './CallDrawer'
-import { DASH, full, money, seconds, tools, yesNo } from './format'
+import { DASH, full, seconds, tools, yesNo } from './format'
+import { amount } from './money'
 import { colour, display } from './groups'
 import { callsPdf } from './pdf'
 import type { Pair } from './pdf'
@@ -92,7 +93,7 @@ export default function CallTable({
                   </td>
                   <td>{tools(row.tool_calls, row.tool_failures)}</td>
                   <td>{yesNo(row.transferred)}</td>
-                  <td>{money(row.cost)}</td>
+                  <td>{amount(row.cost, row.cost_currency)}</td>
                 </tr>
               ))}
             </tbody>

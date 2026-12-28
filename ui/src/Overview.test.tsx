@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import Overview, { costAcross } from './Overview'
+import Overview, { costAcross, costs } from './Overview'
 import type { Org, OrgSummary, Source } from './api'
 import { rowsFor, slots } from './charts/OrgCalls'
 
@@ -36,6 +36,7 @@ const summary = (
   cost_per_minute: null,
   priced_calls: 0,
   priced_minutes: null,
+  cost_other: [],
   transfers: null,
   transfer_known: 0,
   transfer_rate: null,
@@ -141,7 +142,7 @@ test('the screen adds the counts, qualifies the cost, and leads into an org', as
   expect(await tile('Orgs')).toContain('4')
   expect(await tile('Calls, last 7d')).toContain('50')
   expect(await tile('Calls, last 7d')).toContain('3 of 4 orgs had calls')
-  const cost = await tile('Cost, last 7d')
+  const cost = await tile('Cost in US dollars, last 7d')
   expect(cost).toContain('$4.50')
   expect(cost).toContain('over 1 of 4 orgs.')
   expect(cost).toContain('east (beta does not report cost)')
@@ -155,4 +156,38 @@ test('the screen adds the counts, qualifies the cost, and leads into an org', as
 
   await user.click(screen.getByRole('button', { name: 'east' }))
   expect(opened).toEqual([3])
+})
+
+// --- S-144: money that can be compared --------------------------------------------------
+
+const euros = (cost: number, calls = 1) => ({
+  currency: 'EUR',
+  calls,
+  cost,
+  cost_per_minute: null,
+  priced_calls: 0,
+  priced_minutes: null,
+})
+
+test('an org charged in another unit is not in the dollar total, and is named with its own', () => {
+  const abroad = { ...summary(5, 'abroad', 'alpha', 9, null), cost_other: [euros(7.5, 9)] }
+  const c = costAcross([NORTH, abroad], SOURCES)
+
+  // 4.50 dollars and 7.50 euros are not 12 of anything.
+  expect(c.value).toBe(4.5)
+  expect(c.over).toBe(1)
+  expect(c.note).toBe('In another unit, so not added and not converted: abroad (7.50 EUR).')
+  // It was priced. Saying it was not would be a second wrong thing about one org.
+  expect(c.note).not.toContain('No priced call')
+})
+
+test('an org charged in two units shows both and adds neither to the other', () => {
+  const both = { cost: 2, cost_other: [euros(3), { ...euros(1200), currency: 'credits' }] }
+  expect(costs(both)).toEqual(['$2.00', '3.00 EUR', '1,200 credits'])
+  expect(costs({ cost: null, cost_other: [] })).toEqual([])
+})
+
+test('only euros anywhere is no dollar total at all', () => {
+  const abroad = { ...summary(5, 'abroad', 'alpha', 9, null), cost_other: [euros(7.5, 9)] }
+  expect(costAcross([abroad], SOURCES).value).toBeNull()
 })

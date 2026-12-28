@@ -6,7 +6,8 @@
 // dashboard refuses to make.
 
 import type { Call } from '../api'
-import { DASH, full, money, seconds, tools, yesNo } from '../format'
+import { DASH, full, seconds, tools, yesNo } from '../format'
+import { amount } from '../money'
 import { Doc, filename } from './doc'
 import type { Pair } from './doc'
 
@@ -30,7 +31,7 @@ const row = (c: Call): string[] => [
   c.ended_reason ?? c.ended_group ?? DASH,
   tools(c.tool_calls, c.tool_failures),
   yesNo(c.transferred),
-  money(c.cost),
+  amount(c.cost, c.cost_currency),
 ]
 
 export function callsPdf(selection: Pair[], rows: Call[]): void {

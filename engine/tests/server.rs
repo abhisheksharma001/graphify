@@ -895,6 +895,7 @@ async fn the_cost_breakdown_and_the_tokens_sum_across_the_selection() {
                 org_id: org,
                 created_at: Some(minutes_ago(5)),
                 cost: Some(0.30),
+                cost_currency: Some("USD".into()),
                 cost_stt: Some(0.01),
                 cost_llm: Some(0.02),
                 cost_tts: Some(0.03),

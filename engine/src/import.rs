@@ -28,7 +28,7 @@ use std::fmt;
 const RESULT_EXCERPT: usize = 500;
 
 /// Every key a record may carry. Anything else is refused by name.
-pub const KEYS: [&str; 34] = [
+pub const KEYS: [&str; 35] = [
     "id",
     "created_at",
     "started_at",
@@ -48,6 +48,7 @@ pub const KEYS: [&str; 34] = [
     "cost_platform",
     "cost_transport",
     "cost_analysis",
+    "cost_currency",
     "llm_prompt_tokens",
     "llm_completion_tokens",
     "llm_cached_tokens",
@@ -243,7 +244,16 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         ms.sort_by(f64::total_cmp);
     }
 
-    let call = Call {
+    let cost_currency = match r.text("cost_currency")? {
+        Some(unit) if crate::source::is_unit(&unit) => Some(unit),
+        Some(unit) => bail!(
+            "cost_currency is {unit:?}; it must be an ISO 4217 code in capitals, like USD \
+             or EUR, or the word credits"
+        ),
+        None => None,
+    };
+
+    let mut call = Call {
         id,
         org_id,
         assistant_id: r.text("assistant_id")?,
@@ -314,8 +324,17 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         }),
         transcript,
         recording_url,
+        cost_currency,
         ..Call::default()
     };
+    // The one key with a meaning when it is absent. `cost` in a call record is US dollars
+    // and always has been — that is the format, not a guess — so a record that gives an
+    // amount and no unit is in the format's unit, and the row says so in words instead of
+    // leaving a NULL for a reader to assume about. A record in anything else must say:
+    // nothing here converts, and nothing downstream adds two units together.
+    if call.cost_currency.is_none() && call.has_cost() {
+        call.cost_currency = Some(crate::source::USD.to_string());
+    }
 
     Ok(Record {
         call,

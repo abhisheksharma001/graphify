@@ -20,6 +20,7 @@ import type { Entry } from './entry'
 import Ranked from './Ranked'
 import type { Item } from './Ranked'
 import { count, millis, money, seconds, tokens } from '../format'
+import { otherNote } from '../money'
 
 /** Cost, bottom of the stack to top. Slots from the series palette in a fixed order, so a
  * selection with no analysis cost never repaints the slices that are there. */
@@ -163,7 +164,9 @@ export default function packEntries(
     card('cost', 'Cost', columns(...COST), (title, note) => (
       <Bucketed
         title={title}
-        note={note}
+        /* The chart is a dollar chart. Whatever these calls cost in another unit is said
+         * under it, in that unit, and is in none of the bars (S-144). */
+        note={[note, otherNote(stats.cost_other)].filter(Boolean).join(' ') || undefined}
         sub="What each bucket was billed for. The slices add up to its cost."
         buckets={buckets}
         bucketSize={size}
@@ -173,7 +176,13 @@ export default function packEntries(
         /* A selection can have a cost and no breakdown of it — the total is one field and
          * the slices are six others. Saying so is the difference between "this cost
          * nothing" and "the provider did not say what this was spent on". */
-        empty="No cost breakdown was reported for these calls."
+        empty={
+          /* Billed, but in another unit: "no breakdown was reported" would be untrue. The
+           * note under the plot says what they cost and in what. */
+          stats.cost_other.length > 0
+            ? 'None of these calls was billed in US dollars.'
+            : 'No cost breakdown was reported for these calls.'
+        }
       />
     )),
 

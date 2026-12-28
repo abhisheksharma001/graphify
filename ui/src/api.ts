@@ -15,6 +15,8 @@ import type { TimelineEvent } from './timeline'
  *
  * `dropped` is how many the engine could not keep. It is on the screen for the same reason
  * it is in the response: a bound that loses things quietly is the bug, not the fix. */
+import type { OtherCost } from './money'
+
 export type Notice = { at: string; text: string }
 export type Notices = { notices: Notice[]; dropped: number }
 
@@ -115,6 +117,10 @@ export type Stats = {
   success_eval_counts: Record<string, number>
   structured_fields: StructuredField[]
   totals: Totals
+  /** What the selection cost in anything but US dollars, one entry per unit. None of it
+   * is in `totals`, a bucket or an assistant's row: those are sums, and a sum has one
+   * unit. Empty when every priced call was in dollars. */
+  cost_other: OtherCost[]
 }
 
 /** One bucket of a numeric structured key, on the same axis as `per_bucket`. */
@@ -239,6 +245,8 @@ export type Call = {
   ended_reason: string | null
   ended_group: string | null
   cost: number | null
+  /** The unit `cost` is in: `USD`, another ISO 4217 code, or `credits`. Null with no cost. */
+  cost_currency: string | null
   transferred: boolean | null
   tool_calls: number | null
   tool_failures: number | null
@@ -283,6 +291,13 @@ export type CallDetail = Call & {
   timeline: TimelineEvent[]
 }
 
+/** One org's cost in one unit that is not US dollars, with its own rate (S-144). */
+export type UnitCost = OtherCost & {
+  cost_per_minute: number | null
+  priced_calls: number
+  priced_minutes: number | null
+}
+
 /** One org's calls over the compared window, summarised (S-141). Counts are counts;
  * everything measured is null until a call contributed to it, and each rate carries the
  * number of calls it was taken over. Nothing here is a figure across orgs. */
@@ -299,6 +314,9 @@ export type OrgSummary = {
   cost_per_minute: number | null
   priced_calls: number
   priced_minutes: number | null
+  /** The org's costs in each unit that is not US dollars, each in its own unit. `cost`
+   * and `cost_per_minute` above are dollars only and never include these. */
+  cost_other: UnitCost[]
   transfers: number | null
   /** Calls that said either way. The rate's denominator. */
   transfer_known: number

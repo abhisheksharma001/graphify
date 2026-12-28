@@ -70,7 +70,10 @@ A connector is not merged without every line.
 - [ ] Every field of `Record` the platform did not send is `None`.
 - [ ] One "missing is NULL" test per numeric column the connector maps, **seen failing**
       with an `unwrap_or(0)` in its place. A test that has never failed is not evidence.
-- [ ] A cost in a unit that is not US dollars does not go in `cost`.
+- [ ] Every cost has its unit beside it in `cost_currency`: an ISO 4217 code in capitals
+      (`USD`, `EUR`) or `credits`. The amount is stored as the platform charged it and is
+      never converted; a record with a cost and no unit is refused when it is stored.
+      No cost, no unit.
 - [ ] `transferred` is `Some(false)` only when the platform positively says so.
 
 **The normalised record** (the table in `docs/spec.md`, "The normalised call record")

@@ -55,6 +55,7 @@ const REPORTS: &[Field] = &[
     Field::Transcript,
     Field::RecordingUrl,
     Field::Slim,
+    Field::CostCurrency,
 ];
 
 pub struct File;

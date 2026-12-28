@@ -9664,10 +9664,100 @@ console error, no failed request.
 - **The cost total assumes one unit**, as the column did when this was built. S-144 is
   where an org in another unit leaves the sum.
 
-### S-144 — Money that can be compared `[Rust]` ☐
+### S-144 — Money that can be compared `[Rust]` ☑
 **Depends on:** S-141. `cost_currency` beside `cost`; non-USD and credits are shown in
 their own unit and excluded from cross-org sums with a note. **Must not:** convert
 currency (no rate source, no outbound request).
+
+**Files (as built):** `engine/migrations/0007_cost_currency.sql` (new),
+`engine/src/db.rs` (the column, `Call::has_cost`), `engine/src/source.rs`
+(`Field::CostCurrency`, `USD`, `CREDITS`, `is_unit`), `engine/src/sync.rs` (`store`
+refuses a cost with no unit), `engine/src/extract.rs`, `engine/src/import.rs`,
+`engine/src/csv.rs`, `engine/src/export.rs`, `engine/src/sources/file.rs`,
+`engine/src/queries.rs` (dollar sums, `cost_other`, the unit on a row),
+`engine/src/compare.rs` (`cost_other` per org), `engine/tests/money.rs` (new, 11 tests),
+`engine/tests/across.rs`, `engine/tests/server.rs`, `engine/tests/doctor.rs` (fixtures
+that wrote a cost now write its unit),
+`ui/src/money.ts` (new), `ui/src/money.test.ts` (new, 5 tests), `ui/src/Compare.tsx`,
+`ui/src/Overview.tsx`, `ui/src/charts/Pack.tsx`, `ui/src/CallTable.tsx`,
+`ui/src/CallDrawer.tsx`, `ui/src/pdf/calls.ts`, `ui/src/api.ts`, `docs/connectors.md`,
+`docs/templates/connector.rs`, `README.md`.
+
+**As built.** `calls.cost_currency` holds the unit of `cost` and its six parts: an ISO
+4217 code in capitals, or `credits`. The amount is stored as the source charged it.
+Every sum the engine sends — `totals`, each bucket, each assistant's row, an org's
+`cost` and `cost_per_minute` on `/api/compare` — is over the dollar calls only. What the
+selection cost in anything else comes back beside them as `cost_other`, one entry per
+unit, each unit added only to itself; on `/api/compare` each entry has its own rate. A
+call row carries its unit and is shown as given: `$0.42`, `0.42 EUR`, `1,200 credits`.
+The Cost card, the Compare cost chart and the All orgs cost tile are dollar figures that
+say so, and each names under itself what is not in it, in its own unit.
+
+**Where a unit comes from.** The first provider bills in dollars and its call object
+does not say so; its extractor writes `USD` beside any amount. A call record's `cost` is
+dollars unless the record carries `cost_currency`; a CSV map may send a column to it.
+Migration 0007 writes `USD` beside every cost already stored. A call with no cost has no
+unit. `sync::store`, the one way a call reaches the table, refuses a batch holding a
+cost with no unit or a unit that is not the shape above, before it writes any of it.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the bucket sums take every cost, whatever its unit | `a_total_is_in_one_unit_and_the_others_are_listed_beside_it` +2 |
+| 2 | `cost_other` selects with `!=` instead of `IS NOT` | `an_amount_with_no_unit_is_counted_and_never_summed` |
+| 3 | import leaves an amount with no unit as NULL | `a_record_with_a_cost_and_no_unit_is_in_the_formats_own_unit`, `an_export_keeps_the_unit` |
+| 4 | any three characters are a unit | `a_unit_that_is_not_a_code_is_refused_by_name` |
+| 5 | the org's dollar rate is over every priced call | `an_org_in_another_unit_has_no_dollar_figure_to_compare` +1 |
+| 6 | unit-less amounts are summed with each other | `an_amount_with_no_unit_is_counted_and_never_summed` |
+| 7 | the backfill needs a total (`AND` for `OR`) | `a_database_from_before_the_column_has_its_costs_in_dollars` |
+| 8 | the extractor writes `USD` on a call with no cost | `a_pulled_call_with_a_cost_is_in_dollars_and_one_without_has_no_unit` |
+| 9 | UI: an amount with no unit gets a `$` | `an amount with no unit is not given a dollar sign` |
+| 10 | UI: an org charged in euros is listed as unpriced | `an org charged in another unit is not in the dollar total, and is named with its own` |
+| 11 | UI: an org charged only in euros keeps a row on the dollar axis | `an org charged only in another unit has no bar on the dollar axis and is named under it` |
+
+**Verified:** `cargo test -q` 596 passed over 37 suites, clippy clean; `pnpm build`
+clean, `pnpm test` 104 passed over 11 files. Driven in a browser against a database made
+before the column (the migration ran on it: 173 stored costs became `USD`) with a fourth
+org imported in euros and credits: its dashboard, All orgs and Compare, light and dark,
+no console error and no failed request.
+
+**Learned:**
+- **The unit was always there; it was in the column's name for itself.** `cost` meant
+  dollars by contract ("a cost in a unit that is not US dollars does not go in `cost`"),
+  so writing `USD` beside the stored rows is recording the rule they were written under,
+  not guessing about them. The same reading is why a record with an amount and no
+  `cost_currency` is dollars: that is what the key has meant since S-102, and a file
+  written last month must still import as the same rows.
+- **NULL is not dollars, and `!=` thinks it is nothing.** `cost_currency != 'USD'` is
+  NULL for a NULL unit, so such a row would have been left out of the dollar sums and
+  out of the list of everything else — a cost on no chart and in no note. `IS NOT` keeps
+  it in the list, where it is counted and given no sum: two amounts with no stated unit
+  are not known to share one.
+- **Excluded from a sum is not the same as unpriced.** Three screens already had a
+  sentence for "no priced call"; an org charged in euros would have been handed it. It
+  gets its own: what it was charged, in its unit, and that it was neither added nor
+  converted.
+- **A shape, not a list.** `is_unit` takes three capitals or `credits`. A list of
+  currencies would be wrong the day a source bills in one that is not on it; no check at
+  all stores `usd`, `$` and `US dollars` as three units that never meet `USD`.
+- **The door found a caller on its first day.** `tests/doctor.rs` stored a cost with no
+  unit through `sync::store` and was refused by name. Fixtures that go around the door,
+  straight to `upsert_call`, still can: those rows are the unit-less ones the API counts
+  and does not sum.
+- **Credits per minute is a real figure and a strange one.** It is shown, because it is
+  the org's own rate in its own unit. It is on no axis, because the axis is dollars.
+
+**Not done:**
+- **No conversion, and no setting for a rate.** A typed-in rate is still an assumed one.
+- **No chart in another unit.** An org billed wholly in euros has an empty Cost chart
+  and a sentence saying what it cost. A chart per unit is a step of its own.
+- **The cost in the Calls-by-ended-group tooltip is dollars only and has no note of its
+  own.** The Cost card on the same screen carries it.
+- **Rules and the brain do not read cost**, so neither was touched.
+- **The table in "The normalised call record" still says `cost` is USD only.** It is
+  outside this step's entry; `docs/connectors.md` and the connector template carry the
+  new rule.
 
 ---
 

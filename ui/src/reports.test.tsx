@@ -98,6 +98,7 @@ const STATS: Stats = {
   by_assistant: [],
   success_eval_counts: {},
   structured_fields: [],
+  cost_other: [],
   totals: { ...NONE, calls: 3 },
 }
 

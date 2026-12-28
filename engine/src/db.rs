@@ -14,6 +14,7 @@ const JOBS_ORG: &str = include_str!("../migrations/0003_jobs_org.sql");
 const JOBS_NOTE: &str = include_str!("../migrations/0004_jobs_note.sql");
 const CALL_ORG_KEY: &str = include_str!("../migrations/0005_call_org_key.sql");
 const COST_PLATFORM: &str = include_str!("../migrations/0006_cost_platform.sql");
+const COST_CURRENCY: &str = include_str!("../migrations/0007_cost_currency.sql");
 
 /// How long an open connection waits for another one to let go before giving up. Long
 /// enough to cover any statement this file runs; short enough that a genuinely stuck
@@ -191,6 +192,29 @@ pub struct Call {
     pub recording_url: Option<String>,
     pub slim: Option<String>,
     pub synced_at: Option<String>,
+    /// The unit `cost` and its parts are in (S-144): an ISO 4217 code in capitals, or
+    /// `credits`. `None` on a call with no cost; never `None` beside one. Last, because
+    /// the column was added last and `source::Field` follows the table's order.
+    pub cost_currency: Option<String>,
+}
+
+impl Call {
+    /// Whether the row carries a cost of any kind — the total or any of its parts. What
+    /// decides whether it needs a unit: an amount with no unit cannot be added to
+    /// anything, and a unit with no amount is the unit of nothing.
+    pub fn has_cost(&self) -> bool {
+        [
+            self.cost,
+            self.cost_stt,
+            self.cost_llm,
+            self.cost_tts,
+            self.cost_platform,
+            self.cost_transport,
+            self.cost_analysis,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
 }
 
 /// One `tool_calls` row. The owning call id is passed separately to `replace_tool_calls`.
@@ -284,6 +308,7 @@ impl Db {
             M::up(JOBS_NOTE),
             M::up(CALL_ORG_KEY),
             M::up(COST_PLATFORM),
+            M::up(COST_CURRENCY),
         ])
             .to_latest(&mut conn)
             .context("running migrations")?;
@@ -343,7 +368,8 @@ impl Db {
                 transferred, transfer_destination, tool_calls, tool_failures, turns,
                 lat_turn_avg_ms, lat_turn_p50_ms, lat_turn_p95_ms, lat_model_avg_ms,
                 lat_voice_avg_ms, lat_transcriber_avg_ms, lat_endpointing_avg_ms, turn_latencies,
-                success_eval, summary, structured, transcript, recording_url, slim, synced_at
+                success_eval, summary, structured, transcript, recording_url, slim, synced_at,
+                cost_currency
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
@@ -352,7 +378,8 @@ impl Db {
                 ?25, ?26, ?27, ?28, ?29,
                 ?30, ?31, ?32, ?33,
                 ?34, ?35, ?36, ?37,
-                ?38, ?39, ?40, ?41, ?42, ?43, ?44
+                ?38, ?39, ?40, ?41, ?42, ?43, ?44,
+                ?45
             )",
             params![
                 c.id,
@@ -399,6 +426,7 @@ impl Db {
                 c.recording_url,
                 c.slim,
                 c.synced_at,
+                c.cost_currency,
             ],
         )?;
         Ok(())

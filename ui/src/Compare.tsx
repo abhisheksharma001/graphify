@@ -18,6 +18,7 @@ import type { OrgRow } from './charts/OrgBars'
 import OrgEnded from './charts/OrgEnded'
 import { providersOf } from './filters'
 import { count, DASH, millis, percent, perMinute } from './format'
+import { ratePerMinute, USD } from './money'
 import { absent, absentNote, unreported, sourceOf } from './reports'
 
 /** The spans a comparison is offered over. Longer than the dashboard's, because a rate
@@ -35,6 +36,36 @@ const PERCENTILES = [
   { key: 'p50', label: 'p50', colour: 'var(--s-6)' },
   { key: 'p95', label: 'p95', colour: 'var(--s-7)' },
 ]
+
+/** An org's cost per minute in every unit it was charged in, dollars first. Each is its
+ * own figure in its own unit; an org charged in two units has two, side by side and not
+ * added (S-144). Empty when no call was both priced and timed. */
+export function rates(o: OrgSummary): string[] {
+  return [
+    ...(o.cost_per_minute === null ? [] : [ratePerMinute(o.cost_per_minute, USD)]),
+    ...o.cost_other.map((u) =>
+      u.currency === null
+        ? `${u.calls} call${u.calls === 1 ? '' : 's'} priced with no unit stated`
+        : ratePerMinute(u.cost_per_minute, u.currency),
+    ),
+  ]
+}
+
+/** The orgs with a place on a dollar axis: every org but the ones charged only in
+ * something else. Those have no dollar rate, and no bar is not the same as a dollar rate
+ * nobody reported — so they are left off and named, with their own figures, underneath. */
+export const onDollarAxis = (orgs: OrgSummary[]) =>
+  orgs.filter((o) => o.cost_per_minute !== null || o.cost_other.length === 0)
+
+/** The sentence for costs that are not on the dollar axis, or '' when there are none. */
+export function otherUnits(orgs: OrgSummary[]): string {
+  const named = orgs
+    .filter((o) => o.cost_other.length > 0)
+    .map((o) => `${o.name} (${rates({ ...o, cost_per_minute: null }).join(', ')})`)
+  return named.length === 0
+    ? ''
+    : `In another unit, so not on this axis and not converted: ${named.join('; ')}.`
+}
 
 export default function Compare({
   orgs,
@@ -140,8 +171,8 @@ export default function Compare({
             />
             <OrgBars
               title="Cost per minute"
-              sub="Cost over minutes of call, for the calls that reported both."
-              rows={able(COST_RATE, 'each').map((o) =>
+              sub="Cost over minutes of call, for the calls that reported both. In US dollars."
+              rows={onDollarAxis(able(COST_RATE, 'each')).map((o) =>
                 row(
                   o,
                   { rate: o.cost_per_minute },
@@ -151,7 +182,11 @@ export default function Compare({
               series={[{ key: 'rate', label: 'cost per minute', colour: 'var(--s-1)' }]}
               format={perMinute}
               tick={(v) => (v === null ? DASH : `$${v.toFixed(2)}`)}
-              note={absentNote(not(COST_RATE, 'each'))}
+              note={
+                [otherUnits(able(COST_RATE, 'each')), absentNote(not(COST_RATE, 'each'))]
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
               stale={stale}
             />
             <OrgBars
@@ -224,7 +259,7 @@ function Summary({
                   <td>{o.calls}</td>
                   <td>{cell(o, ['lat_turn_p50_ms'], millis(o.latency_p50))}</td>
                   <td>{cell(o, ['lat_turn_p95_ms'], millis(o.latency_p95))}</td>
-                  <td>{cell(o, COST_RATE, perMinute(o.cost_per_minute), true)}</td>
+                  <td>{cell(o, COST_RATE, rates(o).join(' · ') || DASH, true)}</td>
                   <td>{cell(o, TRANSFER, percent(o.transfer_rate))}</td>
                 </tr>
               ))}

@@ -16,6 +16,7 @@ import OrgCalls from './charts/OrgCalls'
 import { SPANS } from './Compare'
 import { providersOf } from './filters'
 import { DASH, full, money } from './format'
+import { amount, USD } from './money'
 import { absent, absentNote, sourceOf, unreported } from './reports'
 
 const COST = ['cost']
@@ -26,6 +27,19 @@ const COST = ['cost']
  * (`absent`); it could have and none of these calls was priced; or it had no calls. Only
  * the first two are worth a word — an org with no calls spent nothing and that is not a
  * gap in the figure. */
+/** What an org was charged over the window, in every unit it was charged in, dollars
+ * first. Side by side, never added. Empty when nothing was priced. */
+export function costs(o: Pick<OrgSummary, 'cost' | 'cost_other'>): string[] {
+  return [
+    ...(o.cost === null ? [] : [amount(o.cost, USD)]),
+    ...o.cost_other.map((u) =>
+      u.currency === null
+        ? `${u.calls} call${u.calls === 1 ? '' : 's'} priced with no unit stated`
+        : amount(u.cost, u.currency),
+    ),
+  ]
+}
+
 export function costAcross(
   orgs: OrgSummary[],
   sources: Source[] | null,
@@ -34,8 +48,17 @@ export function costAcross(
   const cannot = new Set(out.map((a) => a.name))
   const able = orgs.filter((o) => !cannot.has(o.name))
   const priced = able.filter((o) => o.cost !== null)
-  const unpriced = able.filter((o) => o.cost === null && o.calls > 0).map((o) => o.name)
+  // Charged, but not in dollars: neither unpriced nor part of a dollar total (S-144).
+  const elsewhere = able.filter((o) => o.cost_other.length > 0)
+  const unpriced = able
+    .filter((o) => o.cost === null && o.calls > 0 && o.cost_other.length === 0)
+    .map((o) => o.name)
   const notes = [
+    elsewhere.length > 0
+      ? `In another unit, so not added and not converted: ${elsewhere
+          .map((o) => `${o.name} (${costs({ ...o, cost: null }).join(', ')})`)
+          .join('; ')}.`
+      : '',
     unpriced.length > 0 ? `No priced call in this window: ${unpriced.join(', ')}.` : '',
     absentNote(out),
   ].filter(Boolean)
@@ -134,7 +157,7 @@ export default function Overview({
               detail={`${active} of ${list.length} orgs had calls`}
             />
             <Tile
-              label={`Cost, last ${span}`}
+              label={`Cost in US dollars, last ${span}`}
               value={money(cost.value)}
               detail={[`over ${cost.over} of ${cost.of} orgs.`, cost.note].filter(Boolean).join(' ')}
             />
@@ -181,7 +204,7 @@ export default function Overview({
                         {unreported(COST, sourceOf(sources, o.provider)).length > 0 ? (
                           <span className="unreported">not reported</span>
                         ) : (
-                          money(o.cost)
+                          costs(o).join(' · ') || DASH
                         )}
                       </td>
                       <td>{o.newest_call ? full.format(new Date(o.newest_call)) : DASH}</td>

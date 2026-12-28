@@ -190,6 +190,7 @@ async fn each_org_is_summarised_over_its_own_calls() {
         ] {
             db.upsert_call(&Call {
                 cost,
+                cost_currency: cost.map(|_| "USD".into()),
                 duration_s: secs,
                 ended_group: Some(group.into()),
                 transferred,
@@ -271,6 +272,7 @@ async fn a_cost_over_no_minutes_is_not_a_rate() {
         let (pulled, _) = two_sources(db);
         db.upsert_call(&Call {
             cost: Some(0.20),
+            cost_currency: Some("USD".into()),
             duration_s: Some(0.0),
             ..call(pulled, "p-1", 5)
         })

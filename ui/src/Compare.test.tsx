@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import Compare from './Compare'
+import Compare, { onDollarAxis, otherUnits, rates } from './Compare'
 import type { Org, OrgSummary, Source } from './api'
 
 const SOURCES: Source[] = [
@@ -41,6 +41,7 @@ const NOTHING = {
   cost_per_minute: null,
   priced_calls: 0,
   priced_minutes: null,
+  cost_other: [],
   transfers: null,
   transfer_known: 0,
   transfer_rate: null,
@@ -190,4 +191,48 @@ test('the source and the window are what is asked for', async () => {
   await user.selectOptions(screen.getByLabelText('Source'), 'beta')
   await user.click(screen.getByRole('button', { name: '14d' }))
   await waitFor(() => expect(asked.at(-1)).toBe('/api/compare?window=14d&provider=beta'))
+})
+
+// --- S-144: money that can be compared --------------------------------------------------
+
+const ABROAD: OrgSummary = {
+  ...NOTHING,
+  org_id: 9,
+  name: 'abroad',
+  provider: 'alpha',
+  calls: 6,
+  by_ended_group: {},
+  cost_other: [
+    { currency: 'EUR', calls: 6, cost: 3.6, cost_per_minute: 0.6, priced_calls: 6, priced_minutes: 6 },
+  ],
+}
+
+test('a rate in another unit is given in that unit, beside the dollar one and not in it', () => {
+  expect(rates(SUMMARIES[0])).toEqual(['$0.125/min'])
+  expect(rates(ABROAD)).toEqual(['0.600 EUR/min'])
+  const both = { ...SUMMARIES[0], cost_other: ABROAD.cost_other }
+  expect(rates(both)).toEqual(['$0.125/min', '0.600 EUR/min'])
+  expect(rates({ ...ABROAD, cost_other: [] })).toEqual([])
+})
+
+test('an org charged only in another unit has no bar on the dollar axis and is named under it', () => {
+  const unpriced: OrgSummary = { ...ABROAD, org_id: 8, name: 'quiet', cost_other: [] }
+  const on = onDollarAxis([SUMMARIES[0], ABROAD, unpriced]).map((o) => o.name)
+
+  // The unpriced org stays: "no value in this window" is the axis's own sentence for it.
+  expect(on).toEqual(['north', 'quiet'])
+  expect(otherUnits([SUMMARIES[0], ABROAD, unpriced])).toBe(
+    'In another unit, so not on this axis and not converted: abroad (0.600 EUR/min).',
+  )
+  expect(otherUnits([SUMMARIES[0]])).toBe('')
+})
+
+test('an amount with no unit is counted and given no figure', () => {
+  const unsaid = {
+    ...ABROAD,
+    cost_other: [
+      { currency: null, calls: 2, cost: null, cost_per_minute: null, priced_calls: 2, priced_minutes: 2 },
+    ],
+  }
+  expect(rates(unsaid)).toEqual(['2 calls priced with no unit stated'])
 })

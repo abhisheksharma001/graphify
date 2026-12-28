@@ -8,6 +8,7 @@
 //! wrong chart nobody could spot.
 
 use crate::db::Db;
+use crate::source::USD;
 use crate::sources;
 use crate::timeline;
 use anyhow::{bail, Context, Result};
@@ -364,6 +365,9 @@ pub struct CallRow {
     pub ended_reason: Option<String>,
     pub ended_group: Option<String>,
     pub cost: Option<f64>,
+    /// The unit `cost` is in (S-144): an ISO 4217 code or `credits`. A row is one call,
+    /// so its amount is shown as it was given, in its own unit, whatever that is.
+    pub cost_currency: Option<String>,
     pub transferred: Option<bool>,
     pub tool_calls: Option<i64>,
     pub tool_failures: Option<i64>,
@@ -384,9 +388,9 @@ pub struct CallRow {
 const CALL_COLUMNS: &str = "sel.id, sel.org_id, sel.assistant_id, a.name, sel.created_at,
     sel.duration_s, sel.ended_reason, sel.ended_group, sel.cost, sel.transferred,
     sel.tool_calls, sel.tool_failures, sel.turns, sel.lat_turn_p50_ms, sel.lat_turn_p95_ms,
-    sel.success_eval, sel.summary";
+    sel.success_eval, sel.summary, sel.cost_currency";
 
-/// The seventeen columns of `CALL_COLUMNS`, in order. `evidence` is not among them — it
+/// The eighteen columns of `CALL_COLUMNS`, in order. `evidence` is not among them — it
 /// is not a column of `calls` at all — so it is left empty here and filled in by the one
 /// caller that selects it. Nor is `provider`, which is the org's: see `providers`.
 fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
@@ -401,6 +405,7 @@ fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
         ended_reason: r.get(6)?,
         ended_group: r.get(7)?,
         cost: r.get(8)?,
+        cost_currency: r.get(17)?,
         transferred: r.get(9)?,
         tool_calls: r.get(10)?,
         tool_failures: r.get(11)?,
@@ -438,7 +443,7 @@ pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let conn = db.conn();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |r| {
-        Ok(CallRow { evidence: r.get(17)?, ..call_row(r)? })
+        Ok(CallRow { evidence: r.get(18)?, ..call_row(r)? })
     })?;
     let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let by_org = providers(db)?;
@@ -590,24 +595,24 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
             ),
             rusqlite::params![org_id, id],
             |r| {
-                let slim: Option<String> = r.get(32)?;
+                let slim: Option<String> = r.get(33)?;
                 Ok((slim, CallDetail {
                     row: call_row(r)?,
-                    status: r.get(17)?,
-                    call_type: r.get(18)?,
-                    started_at: r.get(19)?,
-                    ended_at: r.get(20)?,
-                    transfer_destination: r.get(21)?,
-                    cost_stt: r.get(22)?,
-                    cost_llm: r.get(23)?,
-                    cost_tts: r.get(24)?,
-                    cost_platform: r.get(25)?,
-                    cost_transport: r.get(26)?,
-                    cost_analysis: r.get(27)?,
-                    lat_turn_avg_ms: r.get(28)?,
-                    transcript: r.get(29)?,
-                    recording_url: r.get(30)?,
-                    structured: json_column(r.get::<_, Option<String>>(31)?),
+                    status: r.get(18)?,
+                    call_type: r.get(19)?,
+                    started_at: r.get(20)?,
+                    ended_at: r.get(21)?,
+                    transfer_destination: r.get(22)?,
+                    cost_stt: r.get(23)?,
+                    cost_llm: r.get(24)?,
+                    cost_tts: r.get(25)?,
+                    cost_platform: r.get(26)?,
+                    cost_transport: r.get(27)?,
+                    cost_analysis: r.get(28)?,
+                    lat_turn_avg_ms: r.get(29)?,
+                    transcript: r.get(30)?,
+                    recording_url: r.get(31)?,
+                    structured: json_column(r.get::<_, Option<String>>(32)?),
                     timeline: Vec::new(),
                     tool_call_rows: Vec::new(),
                 }))
@@ -777,6 +782,53 @@ pub struct Stats {
     /// the charts drawn from them.
     pub structured_fields: Vec<StructuredField>,
     pub totals: Totals,
+    /// What the selection cost in anything but US dollars, one entry per unit (S-144).
+    /// None of it is in `totals`, in a bucket or in `by_assistant`: every cost figure
+    /// above is a sum, and a sum has one unit. Empty when every priced call was in
+    /// dollars, which is the ordinary case.
+    pub cost_other: Vec<OtherCost>,
+}
+
+/// The cost of the calls priced in one unit that is not US dollars.
+#[derive(Debug, Serialize)]
+pub struct OtherCost {
+    /// An ISO 4217 code or `credits`. `None` is a cost stored with no unit at all — a
+    /// row some writer got wrong, since every source is held to naming one.
+    pub currency: Option<String>,
+    /// Calls priced in this unit.
+    pub calls: i64,
+    /// What they cost, in this unit: amounts in one unit may be added to each other.
+    /// `None` for the unit-less ones, which cannot be — two of them need not be the same
+    /// unit, and a sum of unknowns is not a figure.
+    pub cost: Option<f64>,
+}
+
+/// The selection's costs that are not in US dollars, by unit, in unit order.
+///
+/// `IS NOT`, not `!=`: a NULL unit beside a cost is not dollars either, and `!=` would
+/// drop it from this list while the dollar sums also left it out — a cost on no chart
+/// and in no note.
+pub(crate) fn other_costs(
+    conn: &rusqlite::Connection,
+    cte: &str,
+    params: &[Sql],
+) -> Result<Vec<OtherCost>> {
+    let sql = format!(
+        "{cte} SELECT cost_currency, count(*), sum(cost) FROM sel
+          WHERE cost IS NOT NULL AND cost_currency IS NOT '{USD}'
+          GROUP BY 1 ORDER BY 1"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params.iter().cloned()), |r| {
+        let currency: Option<String> = r.get(0)?;
+        let cost: Option<f64> = r.get(2)?;
+        Ok(OtherCost {
+            cost: currency.as_ref().and(cost),
+            calls: r.get(1)?,
+            currency,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// One structured key, and the only chart it can honestly carry.
@@ -1005,7 +1057,9 @@ pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats
     let by_assistant = {
         let sql = format!(
             "{cte} SELECT sel.assistant_id, a.name, count(*), sum(sel.tool_failures),
-                          sum(sel.transferred), sum(sel.cost), avg(sel.duration_s)
+                          sum(sel.transferred),
+                          sum(CASE WHEN sel.cost_currency = '{USD}' THEN sel.cost END),
+                          avg(sel.duration_s)
                FROM sel LEFT JOIN assistants a ON a.id = sel.assistant_id
               GROUP BY 1, 2 ORDER BY 3 DESC"
         );
@@ -1032,9 +1086,17 @@ pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats
     };
 
     let points = {
+        // Every cost a chart sums is a dollar cost (S-144). A call priced in anything
+        // else reaches the sums as NULL — not priced *in dollars* — and is counted, in
+        // its own unit, in `cost_other`.
+        let usd = |column: &str| format!("CASE WHEN cost_currency = '{USD}' THEN {column} END");
+        let (usd_cost, usd_stt, usd_llm, usd_tts) =
+            (usd("cost"), usd("cost_stt"), usd("cost_llm"), usd("cost_tts"));
+        let (usd_platform, usd_transport, usd_analysis) =
+            (usd("cost_platform"), usd("cost_transport"), usd("cost_analysis"));
         let sql = format!(
-            "{cte} SELECT created_at, duration_s, cost, cost_stt, cost_llm, cost_tts,
-                          cost_platform, cost_transport, cost_analysis, llm_prompt_tokens,
+            "{cte} SELECT created_at, duration_s, {usd_cost}, {usd_stt}, {usd_llm}, {usd_tts},
+                          {usd_platform}, {usd_transport}, {usd_analysis}, llm_prompt_tokens,
                           llm_completion_tokens, llm_cached_tokens, tool_failures,
                           transferred, lat_turn_avg_ms, lat_model_avg_ms, lat_voice_avg_ms,
                           lat_transcriber_avg_ms, lat_endpointing_avg_ms,
@@ -1108,7 +1170,10 @@ pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats
             .collect()
     };
 
+    let cost_other = other_costs(conn, &cte, &params)?;
+
     Ok(Stats {
+        cost_other,
         by_ended_group,
         by_ended_reason,
         per_bucket,

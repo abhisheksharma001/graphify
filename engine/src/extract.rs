@@ -52,7 +52,7 @@ pub fn extract(
         .unwrap_or_default();
     turn_ms.sort_by(f64::total_cmp);
 
-    let call = Call {
+    let mut call = Call {
         id,
         org_id,
         assistant_id: str_at(raw, &["assistantId"]),
@@ -114,7 +114,14 @@ pub fn extract(
         // say the call was looked at and nothing happened on it.
         slim: messages.map(|m| timeline::slim(timeline(m, &tools))),
         synced_at: None,
+        cost_currency: None,
     };
+    // This platform bills in US dollars, and says so nowhere on the call: the unit is a
+    // fact about the platform, written here because this is the platform's file. Only
+    // beside an amount — a call it did not price has no unit either.
+    if call.has_cost() {
+        call.cost_currency = Some(crate::source::USD.to_string());
+    }
 
     Ok((call, tools))
 }

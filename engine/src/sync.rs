@@ -116,7 +116,27 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
 
 /// Write what a source handed over, stamped with one reading of the clock. The one way a
 /// call reaches the database, whichever source it came from.
+///
+/// And so the one place the unit of a cost is checked (S-144). An amount with no unit, or
+/// with a unit spelled some way of its own, could not be added to anything afterwards and
+/// would be on no chart; it is a fault in the source, and it is refused here, before any
+/// row of the batch is written, rather than stored and wondered about.
 pub fn store(db: &mut Db, records: Vec<Record>) -> Result<()> {
+    for Record { call, .. } in &records {
+        match call.cost_currency.as_deref() {
+            Some(unit) if !crate::source::is_unit(unit) => anyhow::bail!(
+                "call {}: cost_currency is {unit:?}; it must be an ISO 4217 code in \
+                 capitals or the word credits",
+                call.id
+            ),
+            None if call.has_cost() => anyhow::bail!(
+                "call {} has a cost and no cost_currency; a source says what unit its \
+                 costs are in",
+                call.id
+            ),
+            _ => {}
+        }
+    }
     let synced_at = now();
     for Record { mut call, tools } in records {
         call.synced_at = Some(synced_at.clone());

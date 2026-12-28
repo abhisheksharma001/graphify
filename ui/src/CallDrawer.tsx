@@ -15,7 +15,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
-import { DASH, count, full, millis, money, seconds } from './format'
+import { DASH, count, full, millis, seconds } from './format'
+import { amount } from './money'
 import { colour, display } from './groups'
 import { SPEAKER, invocations, lines } from './timeline'
 
@@ -119,7 +120,7 @@ function Body({ call }: { call: api.CallDetail }) {
         <Fact k="Turns" v={count(call.turns)} />
         <Fact k="Turn latency" v={millis(call.lat_turn_avg_ms)} />
         <Fact k="p50 / p95" v={`${millis(call.lat_turn_p50_ms)} / ${millis(call.lat_turn_p95_ms)}`} />
-        <Fact k="Cost" v={money(call.cost)} />
+        <Fact k="Cost" v={amount(call.cost, call.cost_currency)} />
         <Fact
           k="Ended"
           v={
