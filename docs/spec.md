@@ -10062,12 +10062,6 @@ honoured; one `GET /v2/calls/{id}` per call only if the list rows turn out not t
 the transcript. `reports` lists what the probe's responses carry and nothing else.
 **Must not:** name `POST /v2/calls`, or any `POST`, `PUT` or `DELETE`; fetch a recording.
 
-### S-125 — LiveKit Cloud sessions ☐
-**Depends on:** S-101, S-103, probe, **and a research step first**: it is not
-verified beyond a search result. It starts by reading the vendor's reference from a
-machine that can reach it, recording URL + date here, and only then gets a full step.
-LiveKit additionally waits on the Cloud API leaving beta or the owner accepting the risk.
-
 ### S-125 — LiveKit Cloud sessions ☐ (built from the vendor's published CLI and green; never run against the live service; the probe has not been run)
 **Depends on:** S-101, S-103, probe. **Research:** read in the vendor's published
 command-line client (below) on 2026-12-28; nothing was seen in a response. **Change:**
@@ -10078,15 +10072,20 @@ last page. A session that is still being written is left for the next sync. **Mu
 not:** ask for a recording (`…/recording-url` signs a download); name any of the same
 API's writes; sign, mint or renew a token.
 
-**This block is S-125's entry.** The heading above it still lists S-125 beside S-123 and
-S-124 and says none of the three is verified beyond a search result. That line is shared
-with two steps other hands may be on, so it was left exactly as it was; for S-125 it is
-superseded by what follows.
+**The step as it was written**, kept so that what follows can be read against it. It was
+one line for S-123, S-124 and S-125 together ("none of the three is verified beyond a
+search result. Each starts by reading the vendor's reference…"), and when the other two
+took headings of their own it stood under this one as: "**Depends on:** S-101, S-103,
+probe, **and a research step first**: it is not verified beyond a search result. It
+starts by reading the vendor's reference from a machine that can reach it, recording
+URL + date here, and only then gets a full step. LiveKit additionally waits on the Cloud
+API leaving beta or the owner accepting the risk." For S-125 it is superseded by what
+follows.
 
 **Why the box is still empty.** The connector is built, registered and green, and **it
 has never been run against the live service**: there was no token on the build machine,
-none was asked for, and no request was made to the vendor's API. Three things the shared
-line asks for are not met as it is written, and each is the owner's to accept or send
+none was asked for, and no request was made to the vendor's API. Three things the step
+as it was written asks for are not met, and each is the owner's to accept or send
 back:
 
 1. **The probe.** The step depends on one recorded read of a real project. There is
@@ -10462,7 +10461,14 @@ and each is the owner's to overrule:
 13. **The UI was not touched.** The vocabulary rule keeps a provider's name out of
     `ui/`, so the source is listed as `livekit`, its fields as `livekit key` and
     `livekit_project key`, and "Test connection" answers "livekit returned 0
-    assistants."
+    assistants." *On the base this was merged onto, two things differ.* S-121 stopped
+    that button counting assistants for a source with no catalog, so by the code
+    (`passed` in `ui/src/Settings.tsx`; not seen in a browser) it answers "livekit
+    accepted the credentials." And S-123 and S-121 each gave their source a display
+    label in `ui/src/Settings.tsx`, with an exception beside it in
+    `engine/tests/vocabulary.rs`, as the first provider has always had. This step
+    added none, so the id and the two field names above are still what is shown; a
+    label for it is a line in each of those two files.
 14. **The box stays empty**, as S-120's did, until a real project has been read.
 
 **Learned:**
@@ -10531,14 +10537,17 @@ and each is the owner's to overrule:
   as a call with no id does for the first connector.
 - **One request per session, in turn**, each with a 30-second limit. The API's rate
   limits are not stated in the source; a 429 is retried and then fails the sync.
-- **`graphify doctor` knows one secret per provider.** It says the key is present when
-  the token is stored and the project id is not; the sync then says which is missing.
+- **`graphify doctor` knew one secret per provider** when this was built, and said the
+  key was present with the token stored and the project id not. That is no longer open:
+  S-121 taught it pairs. Run on the merged tree (2026-12-28, made-up values, no request),
+  it says "missing — set LIVEKIT_PROJECT_ID, or add one on the Settings page" until both
+  are stored.
 - **Self-hosted LiveKit is not covered.** This is LiveKit Cloud's API. A deployment
   that runs its own server has no such list; S-134 is the way in for it.
-- **The UI says `livekit`**, the provider's id, has no notice that the connector is
-  unproven, and counts "assistants" for a source that has none; `graphify sync --help`
-  still says "Pull calls from Vapi" (S-160's leftover); `docker-compose.yml` passes
-  neither variable through.
+- **The UI says `livekit`**, the provider's id, and has no notice that the connector is
+  unproven (its connection test no longer counts "assistants" for a source that has
+  none: S-121, see choice 13); `graphify sync --help` still says "Pull calls from Vapi"
+  (S-160's leftover); `docker-compose.yml` passes neither variable through.
 
 ---
 
