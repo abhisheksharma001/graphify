@@ -100,7 +100,27 @@ const PROVIDERS: &[Provider] = &[Provider {
         Word::Exact("scheduled-call-deleted"),
         // words:end vapi
     ],
-}, ELEVENLABS];
+}, ELEVENLABS, Provider {
+    name: "bland",
+    files: &["engine/src/bland.rs", "engine/src/sources/bland.rs"],
+    words: &[
+        // words:begin bland
+        Word::AnyCase("bland"),
+        // The keys of a call that are this provider's own spelling, as `sources/bland.rs`
+        // reads them (S-123). Keys any platform might use — `status`, `price`, `summary` —
+        // are not here: a word on this list is one no other file may say.
+        Word::Exact("call_length"),
+        Word::Exact("corrected_duration"),
+        Word::Exact("call_ended_by"),
+        Word::Exact("transferred_to"),
+        Word::Exact("concatenated_transcript"),
+        Word::Exact("pathway_id"),
+        Word::Exact("pathway_version"),
+        // One of the four kinds a row of its transcript has.
+        Word::Exact("agent-action"),
+        // words:end bland
+    ],
+}];
 
 /// S-120. The words were read in the vendor's SDK and have never been seen in a response;
 /// they are the ones no other platform would spell this way. Left out on purpose are the
@@ -185,6 +205,23 @@ const EXCEPTIONS: &[Exception] = &[
         reason: "the same registry declaring the module it then names",
     },
     Exception {
+        file: "engine/src/lib.rs",
+        fragment: "pub mod bland;",
+        reason: "a module is declared where the crate's modules are declared; the line \
+                 names the file and says nothing in its vocabulary",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "bland::",
+        reason: "the registry: `sources/mod.rs` is the one place a provider's name becomes \
+                 a source (D-14), and it does so by naming that provider's module",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "pub mod bland;",
+        reason: "the same registry declaring the module it then names",
+    },
+    Exception {
         file: "engine/src/cli.rs",
         fragment: "Vapi",
         reason: "two lines of `--help` text describing the product as it was; S-160 \
@@ -193,6 +230,12 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         file: "ui/src/Settings.tsx",
         fragment: "vapi: 'Vapi',",
+        reason: "the connector's display label: the one place a person is shown a \
+                 provider's name, keyed by the provider id the engine sent",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "bland: 'Bland',",
         reason: "the connector's display label: the one place a person is shown a \
                  provider's name, keyed by the provider id the engine sent",
     },

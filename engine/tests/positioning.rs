@@ -24,7 +24,7 @@ const NOT_BUILT: &str = "not built";
 /// is true of them; anything that reads as "works" is not known, so each may appear only
 /// in a paragraph that also says [`NEVER_RUN`]. A name leaves this list when a recorded
 /// read of a real account (the probe in `docs/connectors.md`) is its fixture, not before.
-const UNPROVEN: [&str; 1] = ["elevenlabs"];
+const UNPROVEN: [&str; 2] = ["elevenlabs", "bland"];
 
 /// The words a paragraph naming an unproven connector must carry.
 const NEVER_RUN: &str = "never been run against the live service";
@@ -32,8 +32,7 @@ const NEVER_RUN: &str = "never been run against the live service";
 /// Platforms and products the research table marks search-level: a search engine quoted a
 /// page nobody here opened. Nothing user-facing makes a claim about any of them, and the
 /// only way to be sure of that is for none of them to be named.
-const SEARCH_LEVEL: [&str; 14] = [
-    "bland",
+const SEARCH_LEVEL: [&str; 13] = [
     "synthflow",
     "livekit",
     "pipecat",

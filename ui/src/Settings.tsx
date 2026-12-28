@@ -27,6 +27,7 @@ const MAX_KEEP_DAYS = 14
 /** Provider names as people write them, not as the API spells them. */
 const LABELS: Record<string, string> = {
   vapi: 'Vapi',
+  bland: 'Bland',
   file: 'File import',
   anthropic: 'Anthropic',
   openai: 'OpenAI',

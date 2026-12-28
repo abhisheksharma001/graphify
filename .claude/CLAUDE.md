@@ -1,8 +1,9 @@
 # graphify — project conventions
 
 Open-source call analytics for voice agents (D-14). Calls come in from a source — today a
-Vapi key or an ElevenLabs Agents key (`graphify sync`; the ElevenLabs connector, S-120, was
-written from the vendor's SDK and has never been run against the live service) or a file
+Vapi key, an ElevenLabs Agents key or a Bland key (`graphify sync`; the ElevenLabs and Bland
+connectors, S-120 and S-123, were written from the vendors' published SDKs and reference and
+have never been run against the live service) or a file
 of call records (`graphify import`); other platforms are planned in the spec's "Expansion"
 and not built. See every chart, define patterns in plain English through a wizard,
 re-count them daily for free.

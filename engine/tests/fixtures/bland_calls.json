@@ -1,0 +1,204 @@
+{
+  "synthetic": true,
+  "about": "Hand-written. NOT a recorded response: this connector has never run against Bland's live API, and no probe has been saved. The shape and the key names follow Bland's published API reference; every value is made up and is about no real call, person or phone number (the numbers are in the 555-01xx range reserved for fiction). What Bland puts in a row whose `user` is `robot` or `agent-action` is not described by the reference, so the text of those two rows is a placeholder, not an imitation.",
+  "drawn_from": [
+    "github.com/CINTELLILABS/docs @ 42a82fc75c973381ef29b62ebb28bff54629a55f (last commit 2026-12-23): api-v1/get/calls.mdx for `list`, api-v1/get/calls-id.mdx for `details`",
+    "npm bland-cli 0.10.1: dist/types/api.d.ts (Call, CallListResponse, CallDetail, TranscriptEntry)",
+    "npm @blandsdk/n8n-nodes-bland 0.3.0: dist/nodes/Bland/resources/call/getAll.js"
+  ],
+  "list": {
+    "total_count": 3,
+    "count": 3,
+    "calls": [
+      {
+        "call_id": "00000000-0000-4000-8000-000000000003",
+        "created_at": "2026-12-27T10:03:18.025251+00:00",
+        "call_length": 1.5,
+        "to": "+15555550101",
+        "from": "+15555550100",
+        "completed": true,
+        "queue_status": "complete",
+        "error_message": null,
+        "answered_by": "human",
+        "batch_id": null,
+        "inbound": false
+      },
+      {
+        "call_id": "00000000-0000-4000-8000-000000000002",
+        "created_at": "2026-12-27T09:40:02.118904+00:00",
+        "call_length": null,
+        "to": "+15555550102",
+        "from": "+15555550100",
+        "completed": false,
+        "queue_status": "started",
+        "error_message": null,
+        "answered_by": null,
+        "batch_id": null,
+        "inbound": false
+      },
+      {
+        "call_id": "00000000-0000-4000-8000-000000000001",
+        "created_at": "2026-12-27T09:12:44.500000+00:00",
+        "call_length": 0,
+        "to": "+15555550103",
+        "from": "+15555550100",
+        "completed": true,
+        "queue_status": "complete",
+        "error_message": null,
+        "answered_by": "no-answer",
+        "batch_id": null,
+        "inbound": false
+      }
+    ]
+  },
+  "details": [
+    {
+      "call_id": "00000000-0000-4000-8000-000000000003",
+      "call_length": 1.5,
+      "batch_id": null,
+      "external_id": null,
+      "to": "+15555550101",
+      "from": "+15555550100",
+      "request_data": {
+        "phone_number": "+15555550101",
+        "wait": true,
+        "language": "ENG"
+      },
+      "completed": true,
+      "created_at": "2026-12-27T10:03:18.025251+00:00",
+      "inbound": false,
+      "queue_status": "complete",
+      "endpoint_url": "api.prod.bland.ai",
+      "max_duration": 30,
+      "error_message": null,
+      "variables": {
+        "short_from": "5555550100",
+        "short_to": "5555550101",
+        "from": "+15555550100",
+        "to": "+15555550101",
+        "call_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "answered_by": "human",
+      "record": true,
+      "recording_url": "https://recordings.example.invalid/00000000-0000-4000-8000-000000000003.mp3",
+      "c_id": "00000000-0000-4000-8000-000000000003",
+      "metadata": {},
+      "summary": "The caller asked to move a booking and then asked for a person. The agent handed the call to the front desk.",
+      "price": 0.135,
+      "started_at": "2026-12-27T10:03:25+00:00",
+      "local_dialing": false,
+      "call_ended_by": "ASSISTANT",
+      "pathway_id": "00000000-0000-4000-8000-0000000000aa",
+      "pathway_logs": null,
+      "pathway_version": 3,
+      "analysis": {
+        "intent": "reschedule",
+        "asked_for_a_person": true
+      },
+      "concatenated_transcript": "assistant: Thanks for calling. How can I help? \n user: I need to move my booking, and I would like to speak to a person. \n assistant: Of course. I am transferring you to the front desk now.",
+      "transcripts": [
+        {
+          "id": 9000001,
+          "created_at": "2026-12-27T10:03:27.250000+00:00",
+          "text": "Thanks for calling. How can I help?",
+          "user": "assistant",
+          "c_id": "00000000-0000-4000-8000-000000000003",
+          "status": null,
+          "transcript_id": "00000000-0000-4000-8000-00000000f001"
+        },
+        {
+          "id": 9000002,
+          "created_at": "2026-12-27T10:03:31.500000+00:00",
+          "text": "I need to move my booking, and I would like to speak to a person.",
+          "user": "user",
+          "c_id": "00000000-0000-4000-8000-000000000003",
+          "status": null,
+          "transcript_id": null
+        },
+        {
+          "id": 9000003,
+          "created_at": "2026-12-27T10:03:33.000000+00:00",
+          "text": "synthetic placeholder: a row the agent's own action left behind",
+          "user": "agent-action",
+          "c_id": "00000000-0000-4000-8000-000000000003",
+          "status": null,
+          "transcript_id": null
+        },
+        {
+          "id": 9000004,
+          "created_at": "2026-12-27T10:03:34.750000+00:00",
+          "text": "Of course. I am transferring you to the front desk now.",
+          "user": "assistant",
+          "c_id": "00000000-0000-4000-8000-000000000003",
+          "status": null,
+          "transcript_id": "00000000-0000-4000-8000-00000000f002"
+        },
+        {
+          "id": 9000005,
+          "created_at": "2026-12-27T10:03:36.000000+00:00",
+          "text": "synthetic placeholder: a row that is neither side speaking",
+          "user": "robot",
+          "c_id": "00000000-0000-4000-8000-000000000003",
+          "status": null,
+          "transcript_id": null
+        }
+      ],
+      "status": "completed",
+      "corrected_duration": "88",
+      "end_at": "2026-12-27T10:33:25.000Z",
+      "transferred_to": "+15555550199",
+      "transferred_at": "2026-12-27T10:04:50+00:00",
+      "citations": null,
+      "voice_id": "00000000-0000-4000-8000-0000000000bb",
+      "warm_transfer_call": null,
+      "is_proxy_agent_call": false,
+      "is_canary": false
+    },
+    {
+      "call_id": "00000000-0000-4000-8000-000000000002",
+      "created_at": "2026-12-27T09:40:02.118904+00:00"
+    },
+    {
+      "call_id": "00000000-0000-4000-8000-000000000001",
+      "call_length": 0,
+      "batch_id": null,
+      "external_id": null,
+      "to": "+15555550103",
+      "from": "+15555550100",
+      "request_data": {
+        "phone_number": "+15555550103"
+      },
+      "completed": true,
+      "created_at": "2026-12-27T09:12:44.500000+00:00",
+      "inbound": false,
+      "queue_status": "complete",
+      "endpoint_url": "api.prod.bland.ai",
+      "max_duration": 30,
+      "error_message": null,
+      "variables": {},
+      "answered_by": "no-answer",
+      "record": false,
+      "recording_url": null,
+      "metadata": {},
+      "summary": null,
+      "price": 0,
+      "started_at": null,
+      "local_dialing": false,
+      "call_ended_by": null,
+      "pathway_id": null,
+      "pathway_logs": null,
+      "pathway_version": null,
+      "analysis": null,
+      "concatenated_transcript": "",
+      "transcripts": [],
+      "status": "no-answer",
+      "corrected_duration": null,
+      "end_at": null,
+      "transferred_to": null,
+      "transferred_at": null,
+      "warm_transfer_call": null,
+      "is_proxy_agent_call": false,
+      "is_canary": false
+    }
+  ]
+}

@@ -117,8 +117,28 @@ fn elevenlabs() -> Sample {
     }
 }
 
+const BLAND_CALLS: &str = include_str!("fixtures/bland_calls.json");
+
+/// The calls of the fixture S-123 was built on. It is hand-written from the provider's
+/// published reference, not recorded — the file says so itself — so what this holds is the
+/// declaration and the mapping to each other, not either of them to the live service.
+fn bland() -> Sample {
+    let fixture: Value = serde_json::from_str(BLAND_CALLS).unwrap();
+    let calls = fixture["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|raw| sources::bland::record(raw, 1).unwrap().call)
+        .collect();
+    Sample {
+        provider: "bland",
+        reports: sources::bland::Bland::at("http://unused.invalid", "k").reports(),
+        calls,
+    }
+}
+
 fn samples() -> Vec<Sample> {
-    vec![vapi(), file(), elevenlabs()]
+    vec![vapi(), file(), elevenlabs(), bland()]
 }
 
 fn names(fields: impl IntoIterator<Item = Field>) -> Vec<&'static str> {

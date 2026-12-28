@@ -304,8 +304,11 @@ fn an_org_on_a_provider_this_build_does_not_know_is_said_so() {
     assert!(orgs[1].known);
 
     let text = said(&mut graphify(&f.path));
-    let knows = format!("not one this build knows ({})", sources::PROVIDERS.join(", "));
-    assert!(text.contains(&knows), "{text}");
+    // Whatever the build knows, in the registry's own order: a connector that lands is
+    // listed here without this line being told.
+    let known = format!("not one this build knows ({})", sources::PROVIDERS.join(", "));
+    assert!(known.contains("(vapi, file"), "{known}");
+    assert!(text.contains(&known), "{text}");
 }
 
 // ---------------------------------------------------------------------------

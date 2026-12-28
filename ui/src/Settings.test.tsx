@@ -47,6 +47,7 @@ beforeEach(() => {
       if (url === '/api/secrets') return answer([])
       if (url === '/api/orgs/1/secrets') return answer([{ name: 'vapi', set: false, last4: null }])
       if (url === '/api/orgs/2/secrets') return answer([])
+      if (url === '/api/orgs/4/secrets') return answer([{ name: 'bland', set: false, last4: null }])
       if (url === '/api/orgs' && method === 'POST') return answer(org(3, 'imports', 'file'))
       if (url === '/api/orgs/2/import')
         return {
@@ -99,6 +100,17 @@ test('the picker is built from the engine, and the provider goes up with the nam
   expect(writes).toEqual([
     { method: 'POST', url: '/api/orgs', body: { name: 'imports', provider: 'file' } },
   ])
+})
+
+/** S-123. The engine sends a provider's id; a person is shown its name. An id the page has
+ * no name for is shown as it came, which is what this would read without the label. */
+test('an org on Bland is shown under that name, with its one key and a test', async () => {
+  show([org(4, 'outbound', 'bland')])
+
+  await screen.findByLabelText('Bland key')
+  expect(screen.getByText('Source: Bland')).toBeTruthy()
+  expect(screen.queryByText('Source: bland')).toBeNull()
+  expect(screen.getAllByRole('button', { name: 'Test connection' })).toHaveLength(1)
 })
 
 // --- S-131: a file of calls, from the Settings page ------------------------------------
