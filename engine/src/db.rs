@@ -324,6 +324,64 @@ fn migrations() -> Migrations<'static> {
     ])
 }
 
+/// How many links a database path may lead through before it reaches a file. The
+/// operating system gives up at forty; nobody's `data/graphify.db` is behind more than
+/// one or two, and a path that is still a link after this many is going round in a circle.
+const MAX_LINKS: usize = 16;
+
+/// Make the database file, if there is none, readable and writable by its owner and by
+/// nobody else (S-186), before SQLite opens it. SQLite would make it 0644 less the umask
+/// — readable by every account on an ordinary machine — and it holds every transcript of
+/// every org. The journal SQLite keeps beside it takes the database's mode, so this is
+/// the one place the mode of either is decided.
+///
+/// At creation and not by `chmod` afterwards, for the reason `.secret` is: whoever opens
+/// a file in the instant it is readable keeps what they opened.
+///
+/// And only ever by *creating*. `create_new` makes a file that was not there or touches
+/// nothing; it never opens one that is. That matters more than it looks: closing any
+/// descriptor on a file gives up every lock this process holds on that file, SQLite's
+/// included, so opening a live database "just to look" and letting the handle go is how
+/// a database is corrupted. A file that is already there is left exactly as it is — its
+/// mode too, which was somebody's choice or an earlier graphify's, and is not this
+/// function's to change in passing.
+fn create_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    // Names SQLite does not take for a file on disk: nothing to make, and making one
+    // would leave a file called `:memory:` behind.
+    let name = path.as_os_str().to_string_lossy();
+    if name.is_empty() || name == ":memory:" || name.starts_with("file:") {
+        return Ok(());
+    }
+
+    let mut at = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&at) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("creating {}", at.display())),
+        }
+        // Something has this name already. A file, or a link that reaches one: nothing
+        // to make.
+        if at.exists() {
+            return Ok(());
+        }
+        // A link that reaches nothing yet. SQLite follows it and makes the file at the
+        // far end, so that is the file to make first: one step along, and round again.
+        let next = std::fs::read_link(&at)
+            .with_context(|| format!("reading where {} leads", at.display()))?;
+        at = match at.parent() {
+            Some(dir) => dir.join(next),
+            None => next,
+        };
+    }
+    bail!(
+        "{} leads through more than {MAX_LINKS} links without reaching a file",
+        path.display()
+    )
+}
+
 pub struct Db {
     conn: Connection,
     /// The file this connection was opened on. Kept because the engine spawns the brain
@@ -334,7 +392,8 @@ pub struct Db {
 
 impl Db {
     /// Open (creating parent dirs and the file if needed) and migrate to the latest schema.
-    /// Safe to call on an existing file: migrations are tracked in `user_version`.
+    /// Safe to call on an existing file: migrations are tracked in `user_version`. A file
+    /// made here is mode 0600 (S-186); one that is already there keeps its mode.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(dir) = path.parent() {
@@ -343,6 +402,7 @@ impl Db {
                     .with_context(|| format!("creating {}", dir.display()))?;
             }
         }
+        create_private(path)?;
         let mut conn =
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         // Two processes share this file the moment anything schedules a sync: the server

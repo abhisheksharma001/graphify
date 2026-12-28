@@ -75,6 +75,12 @@ anything, that come from it:
 Started on an address other machines can reach with no `GRAPHIFY_PASSWORD`,
 `graphify serve` says so on standard error, and serves.
 
+Everything graphify knows is in one file, `data/graphify.db` (or wherever
+`GRAPHIFY_DB` says). graphify makes that file readable and writable by your account
+alone (mode 0600), like the key file beside it. A database made by an earlier version
+is 0644 — readable by the machine's other accounts — and is left as it is:
+`chmod 600 data/graphify.db` closes it.
+
 ## See it with no key
 
     graphify demo

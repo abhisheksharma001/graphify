@@ -11899,3 +11899,146 @@ none changed; these are release decisions):
 
 **Not done.** S-162's own entry above still says "two more jobs and two conditions"; it
 is not this step's entry to edit. It is three.
+
+### S-186 — A new database file is its owner's alone `[Rust]` ☑
+**Depends on:** S-5 (`Db::open`), S-11 (the `.secret` file, which is already made this
+way). **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 11, info; the file
+mode **confirmed** by running it, and each of the finding's other notes confirmed the
+same way and listed below). **Change:** a database file that does not exist yet is
+created mode 0600 before SQLite opens it. **Must not:** change the mode of a file that is
+already there, or build anything for the review's other notes — they are written up here
+as open questions.
+
+**Files (as built):** `engine/src/db.rs` (`create_private`, `MAX_LINKS`, one line in
+`Db::open`), `engine/tests/private.rs` (new, 11 tests), `README.md`,
+`docs/backlog/bugs.md`. **No migration.** Nothing in the brain: it opens the database
+`mode=rw` or `mode=ro` and never makes one.
+
+**What was wrong.** `Db::open` let SQLite make the file, and SQLite makes a file 0644
+less the umask. On an ordinary machine (umask 022) that is 0644: every account on it can
+read every transcript, summary and recording link of every org. The key file beside it
+has been 0600 since S-11. A database path that is a link to a file not there yet got the
+same 0644 where the link leads.
+
+**As built.** `create_private` runs before `Connection::open`:
+- **It makes the file, 0600, if and only if there is none** (`create_new`, which is
+  atomic: it makes a file that was not there or touches nothing). An empty file is an
+  empty database to SQLite, which then opens it and leaves its mode alone. The umask can
+  only take bits away, so the file is 0600 under any umask.
+- **At creation, not by `chmod` afterwards** — S-11's reason: whoever opens a file in the
+  instant it is readable keeps what they opened.
+- **It never opens a file that is already there.** Closing any descriptor on a file gives
+  up every lock the process holds on that file, SQLite's included. A handle opened on a
+  live database "just to look" and dropped is how a database is corrupted, and the
+  obvious way to write this function (`create(true)`) does exactly that. A test holds it,
+  with the kernel's own list of locks as the witness.
+- **A link that leads nowhere yet is followed**, one step at a time, at most 16, and the
+  file is made where it leads — where SQLite would have made it. A link in a circle is an
+  error naming the path.
+- **If the file cannot be made this way, that is the error.** It does not step aside and
+  let SQLite make it its own way.
+- **The journal follows.** SQLite gives the rollback journal it keeps beside the database
+  the database's own mode; a test watches one being written at 0600.
+- **A file that is already there keeps the mode it has**, whatever it is. See Choices.
+- Three names SQLite does not take for a file at that path — `:memory:`, the empty name,
+  and a `file:` address — are passed through untouched, as before. See Open for the third.
+
+**Breaks.** Sixteen, every one red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the file not made first (the code as it was) | `a_new_database_is_its_owners_alone`, `the_command_makes_it_private_whatever_the_umask`, `the_journal_sqlite_keeps_beside_it_is_private_too`, `a_link_to_a_file_not_there_yet_…`, `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 2–5 | made 0644; 0640; 0660; 0700 | the first four of those, each time |
+| 6 | a file that is there is opened too (`create`, not `create_new`) | `opening_it_again_gives_up_no_lock_this_process_holds_on_it` |
+| 7 | a file that is there is an error | `a_file_that_is_already_there_keeps_the_mode_it_has` (+3) |
+| 8 | a file that cannot be made is left to SQLite | `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 9 | a link is not followed | `a_link_to_a_file_not_there_yet_gets_a_private_file_where_it_leads` |
+| 10 | a relative link read from the wrong folder | the same |
+| 11–12 | no link may be followed; only one | the same |
+| 13–16 | the three odd names made as files: all; `:memory:`; the empty name; a `file:` address | `a_name_sqlite_does_not_take_for_a_file_leaves_nothing_new_behind` |
+
+**Verified.** Red first: with eight tests written and `Db::open` as it was, four failed —
+a new database was 644, the command's under umask 022 was 644, the journal was 644, the
+file a link leads to was 644 — and four passed (the ones that say what is not changed).
+Green: 8 passed. Three more tests were added after the fix (the lock, the odd names, the
+file that cannot be made) and were seen red by breaking the code: rows 6, 8 and 13–16.
+Engine suite 769 passed, 0 failed, 51 suites; clippy clean. Against real binaries, on
+scratch folders (`graphify demo`, then `stat`):
+
+| | before | after |
+|---|---|---|
+| umask 022 | 644 | 600 |
+| umask 000 | 644 | 600 |
+| umask 077 | 600 | 600 |
+| a file already there at 640 | 640 | 640 |
+| a link to a file not there yet | the file it leads to: 644 | 600; the link is still a link |
+| the database made | — | 240 calls, schema version 8 |
+
+One thing run as root and so not shown: another account failing to read the file. The
+scratch folder is closed to other accounts higher up, so it would have proved nothing.
+The test of a folder that cannot be written to returns early when run as root, as here;
+it runs on a machine where the tests are not root.
+
+**Learned.**
+- The file that holds the conversations had a looser mode than the file that holds the
+  key to the stored API keys. Whatever makes a file decides who can read it; letting a
+  library make it is letting the library decide.
+- "Make it if it is not there" has a wrong way to be written that passes every obvious
+  test and can lose a database: opening the file to see whether it is there. On this
+  machine, with a write in progress, opening and closing one more descriptor on the file
+  left the kernel's list of this process's locks on it empty.
+
+**Choices made for the owner.**
+- **0600, the key file's mode.** The dashboard, the brain and the MCP server all run as
+  the account that owns the file.
+- **A file that is already there is not touched.** Every database made before today is
+  0644 and stays 0644 until its owner runs `chmod 600` on it — the README now says so.
+  Tightening it from here would be a change to a file graphify did not make, could break
+  an arrangement somebody set up on purpose (a backup account, a container's other user),
+  and S-11 chose to refuse and not repair for the key file. Whether to do more is the
+  first open question below. The owner's own database was not opened or looked at.
+- **In a container nothing changes for the documented setup:** the volume is Docker's own
+  and already closed to the host's ordinary accounts. A `/data` bind-mounted from the
+  host by someone whose account is not uid 10001 could read a new database before
+  (0644) and cannot now.
+- **The folder is left as `create_dir_all` makes it** (0755 under the usual umask): the
+  names in it can be listed, the files cannot be read.
+
+**Open, for the owner.** The first two are what this step leaves; the rest are the
+review's other notes, each confirmed on a scratch database with this build and **none
+built**.
+- **Databases that already exist.** Three ways: say so at start and in `graphify doctor`
+  when the file has any group or other bit (cheap, changes nothing); tighten it to 0600
+  on open and say that it was done; or refuse to start, as `.secret` does. The first is
+  the one that cannot break anything.
+- **A database named by a `file:` address** (`GRAPHIFY_DB=file:x.db`) is still made by
+  SQLite, 0644: the address is SQLite's to parse, not ours. Nothing documents that form,
+  and it only half works — the brain and the read-only open take the same text as a
+  plain path and do not find the file. Refusing a `file:` name in `Db::open`, or opening
+  without SQLite's URI flag so that the name is a plain path everywhere, would close it;
+  both change what an undocumented setting does.
+- **Retention runs only inside `sync` and `import`** (`purge_calls` has those two
+  callers). A scratch database holding a call dated 20 days ago, in an org that keeps 14:
+  `GET /api/calls` listed it and `GET /api/calls/old` returned its transcript; `graphify
+  export` left it out and said so; the next import purged it. An install that only
+  serves keeps serving such calls. D-5 calls 14 days a hard cap: is that a promise about
+  what is stored, or about what is shown? If stored, `serve` has to purge (at start and
+  once a day); if shown, the readers have to filter by age the way `export` does. With
+  S-180 the purge is at least sure to reach every row when it does run.
+- **`/api/login` has no throttle.** 200 wrong passwords were answered 401 in 1.3 s, and
+  the right one was accepted straight after. One password covers every org (D-9). A
+  delay after a failure, or a count per address, is small; which, and what a locked-out
+  owner does, is a decision.
+- **Job and pattern ids are not scoped to an org in the API** (`/api/jobs/{id}`,
+  `PUT /api/patterns/{id}`): consistent with one password for everything, and it stops
+  being so the day there are two.
+- **`structured` holds whatever the file put there.** A record with a megabyte of base64
+  under `structured.audio` was imported and stored (1,000,012 bytes). "No audio download"
+  is held for what graphify fetches; nothing stops a file from carrying audio in. A
+  size for `structured`, or for a record (S-184's open item), would.
+- **A duration of −5 seconds and a cost of 1e300 USD import without complaint** and are
+  charted as they are. Missing is "—"; whether impossible is refused, or shown, is a
+  rule to add to the record format.
+
+**Not done.** Nothing for the seven items above. No directory mode. No Windows: the crate
+already builds for Unix only (`secrets.rs`).

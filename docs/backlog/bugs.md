@@ -336,3 +336,16 @@ lines beside what GitHub documents `github.ref` to be for a `workflow_dispatch` 
 branch or tag the run was started from). · Found by the security review of 2026-12-28
 (finding 8, Low). · Fixed by S-185: both gates also require
 `github.event_name == 'push'`, and the test requires it of every job that can publish.
+
+2026-12-28 · `engine/src/db.rs` (`Db::open`) · The database file is made by SQLite's own
+`open`, at SQLite's default mode: 0644 less the umask, so 0644 on an ordinary machine.
+It holds every transcript, summary and recording link of every org, and the encrypted
+API keys; the file beside it that holds the key to those, `.secret`, is made 0600 on
+purpose (S-11). Any other account on the machine can read the calls. A database path
+that is a link to a file not there yet gets the same 0644 where the link leads.
+· Reproduce: `GRAPHIFY_DB=/tmp/x/data/graphify.db graphify demo; stat -c %a
+/tmp/x/data/graphify.db` → `644` (under umask 022, and under umask 000; `600` only when
+the umask is already 077). · Found by the security review of 2026-12-28 (finding 11,
+info). · Fixed by S-186 for a file graphify makes from then on: it is made 0600 before
+SQLite opens it. A file that is already there keeps the mode it has; what to do about
+those is written up there as open, with the review's other notes.
