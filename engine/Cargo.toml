@@ -2,7 +2,7 @@
 name = "graphify"
 version = "0.1.0"
 edition = "2021"
-description = "Open-source Vapi call analytics: sync, store, chart, and re-count patterns"
+description = "Open-source call analytics for voice agents: pull calls from Vapi or import a file of them, chart them, and re-count plain-English patterns for free"
 license = "MIT"
 
 [dependencies]

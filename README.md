@@ -1,8 +1,8 @@
 # graphify
 
-See how your Vapi voice agent is really doing. Paste an API key, pull your last
-250 calls, get charts for how calls ended, which tool calls failed, where
-transfers broke, and how latency moves over time.
+Open-source, self-hosted call analytics for voice agents. Point it at your calls
+and get charts for how calls ended, which tool calls failed, where transfers
+broke, and how latency and cost move over time.
 
 Then describe what you care about in plain English — "calls where the caller
 asked for a human", "calls where someone tried to book but couldn't" — and
@@ -10,9 +10,67 @@ graphify learns a rule from your calls once, then counts it every day for free.
 
 Status: pre-alpha. Spec and step register in `docs/spec.md`.
 
-## Calls from somewhere else
+## Where calls come from
 
-No Vapi key? Any calls will do. Write one JSON object per call — a JSON array or
+Two sources are built today, and they fill the same dashboard:
+
+| Source | How | Needs |
+|---|---|---|
+| **Vapi** | `graphify sync --org NAME` pulls your calls over Vapi's API, with GET requests only | a Vapi API key |
+| **A file of calls** | `graphify import --org NAME --file PATH` reads call records you already have | nothing: no key, no network |
+
+Whatever the source, every chart reads the same normalised columns, and a value
+the source did not report shows as "—", never as 0.
+
+**Planned, not built.** None of the following exists in this repository yet; each
+is a step in `docs/spec.md` under "Expansion", and until it ships a file import is
+the way in for calls from any other platform:
+
+- pull connectors for ElevenLabs Agents and Twilio Voice — not built, and neither
+  starts until a read against a real account has been recorded as its fixture;
+- a pull connector for Retell — not built, and blocked on a decision the owner has
+  not made (amendment A-3 in the spec);
+- a webhook receiver, browser upload of a file, and charts that compare
+  sources — not built.
+- release downloads and a published container image — not built: the release
+  workflow (`.github/workflows/release.yml`) is written and has never run, and
+  nothing has been tagged or published. Today graphify is built from source or
+  with `docker compose`.
+
+Writing a connector for a platform yourself: `docs/connectors.md` has the
+checklist, a template and the conformance kit a connector has to pass.
+
+## Run it from source
+
+The dashboard is compiled into the engine binary, so it is built first:
+
+    cd ui && pnpm i && pnpm build
+    cd ../engine && cargo run --release -- serve
+
+That serves the dashboard on `http://127.0.0.1:3737` and opens it. Add an org and
+its Vapi key on the Settings page, then `graphify sync --org NAME`; or skip the
+key and import a file, below. Charts, sync, import and rules need nothing else.
+Creating a pattern from plain English also needs the Python brain
+(`cd brain && uv sync && uv run baml-cli generate`, with `graphify-brain` on your
+`PATH` or named by `GRAPHIFY_BRAIN`) and a model key, and always shows a cost and
+waits for a go before it calls a model.
+
+## See it with no key
+
+    graphify demo
+    graphify serve
+
+`graphify demo` fills an org called `demo` with 240 **synthetic** calls: made up by
+graphify, about no real call and no real person, every id starting `synthetic-`.
+It makes no network request and calls no model. Some values are left out on
+purpose — one of the two made-up assistants reports no cost, latency or tool
+calls — so you can see how a value nobody reported reads: "—", never 0. The calls
+age out under the same 14-day retention as real ones; run it again to refresh
+them. It refuses to write into a `demo` org that holds calls it did not make.
+
+## Import a file of calls
+
+No Vapi key, or calls from somewhere else? Any calls will do. Write one JSON object per call — a JSON array or
 JSON Lines — and import the file:
 
     graphify import --org my-agent --create --file calls.jsonl
@@ -59,9 +117,20 @@ standard error rather than approximated, and calls past the org's retention are
 not exported. A file on your disk is yours to keep or delete: graphify's 14-day
 retention does not follow it.
 
-Running Pipecat, LiveKit Agents or the OpenAI Realtime API yourself? Those keep no
-call log to pull from. `docs/emit/` has one small file per framework to paste into
-your app, so each call is written as a line `graphify import` reads.
+Running a voice framework yourself, with no platform call log to pull from?
+`docs/emit/` has one small file per framework to paste into your app, so each call
+is written as a line `graphify import` reads. They were checked against the
+frameworks' published packages, not on a live call.
+
+## When a chart is empty
+
+    graphify doctor
+
+prints, for every org: its provider, whether a key for it is present, how many
+calls are stored and when the last ones arrived, and which columns are empty on
+every stored call — the ones whose charts read "—". It only reads: it makes no
+request to any provider (so it says a key is *present*, not that it works),
+changes nothing in the database, and never prints a key or any part of one.
 
 ## Every morning
 

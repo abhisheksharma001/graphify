@@ -1,0 +1,173 @@
+name: release
+
+# Builds what a release is made of: the engine binary per platform, each with the
+# dashboard compiled in, and the container image. Whether any of it is *published* is a
+# separate question with two answers that both have to be yes:
+#
+#   1. the run was started by a `v*` tag, and
+#   2. the repository variable RELEASE_PUBLISH is exactly `true`.
+#
+# Until an owner sets that variable (Settings → Secrets and variables → Actions →
+# Variables), pushing a tag is a dry run: everything is built and attached to the workflow
+# run as artifacts, nothing is pushed to a registry and no GitHub release is created. The
+# "Run workflow" button is always a dry run, tag or no tag.
+#
+# `engine/tests/release.rs` reads this file and fails if a job that can publish is not
+# behind both conditions.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# Read-only unless a job below says otherwise, and only the two publishing jobs do.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check the tag against the manifest
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      # On a tag: the tag has to be `v` + the version in engine/Cargo.toml, or the run
+      # stops here. By hand, from a branch: there is no tag, so the manifest's version is
+      # checked against itself, which only proves the manifest and lockfile agree.
+      - id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then tag="${GITHUB_REF_NAME}"; else
+            tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' engine/Cargo.toml | head -n 1)"; fi
+          echo "version=$(scripts/release-check.sh "$tag")" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: ${{ matrix.target }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Built on the arm runner for the other architecture; the binary cannot be run
+          # there, so its smoke step is skipped below.
+          - { target: x86_64-apple-darwin, os: macos-latest, cross: true }
+    steps:
+      - uses: actions/checkout@v5
+
+      # The dashboard first, because the engine eats it: `engine/build.rs` embeds
+      # `ui/dist` at compile time, and without it the build still succeeds.
+      - uses: pnpm/action-setup@v4.2.0
+        with:
+          package_json_file: ui/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: ui
+      - run: pnpm build
+        working-directory: ui
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+          key: release-${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+        working-directory: engine
+
+      # Refuses a binary that does not contain this build of the dashboard.
+      - run: scripts/package.sh ${{ matrix.target }}
+
+      # The archive, unpacked, has to answer with the version it is named for.
+      - if: ${{ !matrix.cross }}
+        run: |
+          mkdir smoke && tar -xzf dist/graphify-*.tar.gz -C smoke
+          test "$(smoke/graphify-*/graphify version)" = "graphify ${{ needs.check.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphify-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  image:
+    name: container image (built, not pushed)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      # Built on every run so a Dockerfile that no longer builds is found before the day
+      # of a release. `push: false`: this job has no credentials and no way to publish.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          tags: graphify:${{ needs.check.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-image:
+    name: publish the container image
+    needs: [check, binaries, image]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Lower-cased, because a registry path may not carry an owner's capitals.
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ needs.check.outputs.version }}
+            ${{ steps.name.outputs.image }}:latest
+          cache-from: type=gha
+
+  publish-release:
+    name: publish the GitHub release
+    needs: [check, binaries, image]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: graphify-*
+          merge-multiple: true
+      # A draft: the archives and their checksums are attached, and a person reads the
+      # notes and presses publish. Nothing here marks a release as final.
+      - run: >
+          gh release create "${GITHUB_REF_NAME}" dist/*
+          --repo "${GITHUB_REPOSITORY}"
+          --title "graphify ${{ needs.check.outputs.version }}"
+          --generate-notes --draft --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -9044,17 +9044,390 @@ accepting synonyms.
 
 ## WS-F — Packaging and docs
 
-### S-160 — Say what it is now ☐
+### S-160 — Say what it is now ☑
 README, `Cargo.toml` description, CLI `about`, `.claude/CLAUDE.md` first paragraph.
-### S-161 — How to write a connector ☐
+
+**Files (as built):** `README.md` (new opening, "Where calls come from", "Run it from
+source"; the import section retitled), `engine/Cargo.toml` (description),
+`engine/src/cli.rs` (a comment; the `about` was already the manifest's), `.claude/CLAUDE.md`
+(first paragraph only), `engine/tests/positioning.rs` (new, 4 tests).
+
+**What it says now:** open-source, self-hosted call analytics for voice agents; two
+sources built (Vapi pull, file import); ElevenLabs Agents, Twilio Voice, Retell, CSV
+import, the webhook receiver and cross-source charts each named as **planned, not built**.
+No platform or product the research table marks search-level is named anywhere.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | README gains "Works with Vapi, Retell and LiveKit." | `nothing_claims_a_platform_this_build_cannot_read` |
+| 2 | the manifest's description put back to the Vapi-only sentence | `every_source_this_build_knows_is_named` |
+| 3 | `about = "Vapi call analytics"` on `Cli` | `help_says_what_the_manifest_says` |
+| 4 | the rule stops requiring "not built" beside a planned name | `the_rule_catches_what_it_is_for` |
+| 5 | a doc comment put back on `Cli` | **nothing** — see (a) |
+
+**Verified:** `cargo test -q` 442 passed over 25 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched.
+
+**Learned:**
+- **(a) The CLI's `about` never said what the doc comment said.** `#[command(about)]`
+  with no value is the manifest's description, and a doc comment on the struct loses to
+  it. So `--help` has been printing `Cargo.toml`'s sentence since S-3 and "pulls Vapi
+  calls" was read by nobody. Two of the step's four places were already one place; the
+  test pins that instead of pretending to have made it so.
+- **(b) Prose is the one thing in the repo nothing compiles**, so the README could claim
+  a connector the day before it exists and stay green. The guard is two-directional: a
+  name on `sources::PROVIDERS` must be in all three texts, and a planned platform may be
+  named only in a paragraph that says "not built". The second half is crude — it reads
+  paragraphs, not meaning — and that is stated rather than hidden.
+- **(c) Not naming the search-level platforms is the only checkable form of "make no
+  claim about them".** The old README's reasons to import ("a framework with no call
+  log") were claims about products nobody here had opened a page of.
+
+**Not done:**
+- `.claude/CLAUDE.md`'s "Hard rules" still reads "Vapi is GET-only. A unit test greps
+  `engine/src/vapi.rs`", which S-49/S-72 made untrue in detail; the step names the first
+  paragraph only. `brain/pyproject.toml`'s description still says Vapi. The `sync`
+  subcommand's help still says "Pull calls from Vapi" (true for a `vapi` org, silent
+  about a `file` one). `engine/src/cli.rs`'s other help text is WS-A's and WS-C's to move.
+- The README's "Run it from source" was written from the Dockerfile's build order and
+  the CLI's own help, and the release build it names was run (S-162); the Settings-page
+  sentence was not clicked through in a browser for this step.
+### S-161 — How to write a connector ☑
 `docs/connectors.md`: the checklist in WS-B, a template file, the conformance kit.
-### S-162 — Releases ☐
+
+**Files (as built):** `docs/connectors.md` (new), `docs/templates/connector.rs` (new),
+`engine/tests/kit/mod.rs` (new — the kit), `engine/tests/conformance.rs` (new, 21 tests),
+`engine/tests/positioning.rs` (the guide joins the prose it reads), `README.md` (one
+pointer). No `engine/src` change, no dependency.
+
+**What was built, and what "the conformance kit" turned out to mean.** WS-B says each
+connector carries "the conformance tests of S-108", and S-108 is not built. The kit here
+is the half that needs no capability list: `kit::check(&source, &window, &scope)` returns
+every way a source's output breaks the seam's *shape* — id, org, `created_at` present,
+fixed-width UTC instants, no `synced_at` / `fetched_at`, group one of the eleven and never
+a reason without one, `recording_url` a URL, amounts finite and not negative, tool counts
+equal to tool rows, JSON columns that parse, and the window honoured (`last`, strictly
+after `since`, newest first). S-108 adds "fills only what it declares" to the same file.
+The template is the `Source` half of a connector for a platform called "Example" that
+does not exist, with made-up keys, and it is **compiled and run through the kit by the
+suite** (`#[path]` from `engine/tests/conformance.rs`), so it cannot rot.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the template defaults a missing price to `0.0` | `what_the_template_was_not_told_is_null_and_never_zero` |
+| 2 | the template says `false` for a transfer nobody mentioned | same |
+| 3 | the template ignores `window.since` | **nothing**, first time — see (b); then `the_template_conforms` |
+| 4 | the template ignores `window.last` | `the_template_conforms` |
+| 5 | the template names `reqwest` | `the_template_makes_no_request` |
+| 6 | the kit stops checking `synced_at` | `the_kit_catches_a_source_that_reads_the_clock` |
+| 7 | the kit stops checking `window.since` | `the_kit_catches_a_window_that_was_ignored` |
+| 8 | the Vapi source stamps `synced_at` itself | `the_vapi_source_conforms_on_its_probe_fixtures` |
+| 9 | the guide names `engine/src/sources/elsewhere.rs` | `every_file_the_guide_names_exists` |
+| 10 | the guide gains "Works for LiveKit too." | `nothing_claims_a_platform_this_build_cannot_read` |
+
+**Verified:** `cargo test -q` 463 passed over 26 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched.
+
+**Learned:**
+- **(a) The kit's own test found a hole in the kit before any source did.** The instant
+  check was "24 characters, ends in `Z`, a `.` at 19, parses as RFC 3339" — and
+  `2026-12-01 12:00:00.000Z`, with a space, passed all four: chrono's RFC 3339 parser
+  takes a space for the `T`. Such a string sorts before every `T` string regardless of
+  time, which is the exact property the check exists for. The `T` is now checked by hand.
+  The same list of bad instants would have been "obviously covered" by reading.
+- **(b) `last: 1` after a sort hides a `since` that was never applied.** Break 3 stayed
+  green because the test narrowed both ends of the window at once and the newest call
+  survived either way. The two are now asserted apart, with a call created *at* `since`
+  so that "strictly after" is what is being tested. Same family as S-101 (b): a break
+  green for the wrong reason.
+- **(c) A check with only conforming sources to read has never failed.** Every kit check
+  has a record made to break it, and `one_fault` asserts *exactly one* fault — so a
+  spoiled record that trips a second check by accident is also a red test.
+- **(d) Vapi's source passes the kit only because Vapi's own timestamps happen to be the
+  seam's shape.** `extract.rs` stores `createdAt` verbatim; nothing normalises it. True
+  on the probe fixture, and the kit now says so on every run — but it is the platform's
+  property, not the connector's.
+- **(e) "A row with no `created_at` is never purged" is a seam rule nobody had written at
+  the seam.** S-102 found it for imports. The kit applies it to every source, and the
+  template refuses a call with no time rather than storing one retention cannot see.
+
+**Not done:**
+- **S-108's half of conformance** (declared columns), and so the WS-B line "the
+  conformance tests of S-108" is still not fully satisfiable.
+- **The kit names `cost_vapi`** (as `cost_platform` in its messages). S-105's rename is a
+  one-word edit in `engine/tests/kit/mod.rs`.
+- **The guide's checklist item on keys** ("a sentinel key absent from every error") is
+  not something the kit can run; it is a review line.
+- **No connector was written with the guide.** It has been read against the two sources
+  that exist; the first real third one will find what it left out.
+### S-162 — Releases ☐ (configured and dry-run on one platform; never run in CI; publishing waits on the owner)
 Tagged builds: binaries per platform and a container image, from CI.
-### S-163 — `graphify demo` `[Rust]` ☐
+
+**Why it is still open.** Nothing has been tagged, published or released, and nothing
+here may be: the step is done when a tag has produced archives and an image, and that is
+the owner's to start. What exists is the configuration and one local dry run.
+
+**Files (as built so far):** `.github/workflows/release.yml` (new),
+`scripts/release-check.sh` (new), `scripts/package.sh` (new), `engine/tests/release.rs`
+(new, 8 tests), `.gitignore` (`dist/`), `README.md` (one line under "Planned, not
+built"). No `engine/src` change, no dependency, `Dockerfile` and `ci.yml` unedited.
+
+**What is configured.**
+- **`release.yml`** runs on a `v*` tag or by hand. `check` refuses a tag that is not `v` +
+  the version in `engine/Cargo.toml`. `binaries` builds the dashboard, then the engine
+  `--release --locked`, for four targets — `x86_64-` and `aarch64-unknown-linux-gnu`,
+  `aarch64-` and `x86_64-apple-darwin` — packs each with `scripts/package.sh`, runs the
+  packed binary's `version` where the runner can, and attaches archive + `.sha256` to the
+  run. `image` builds the existing `Dockerfile` for `linux/amd64` with `push: false`.
+- **Publishing is two more jobs and two conditions.** `publish-image` (to
+  `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`) and `publish-release` (a
+  **draft** GitHub release with the archives) run only when the ref is a `v*` tag **and**
+  the repository variable `RELEASE_PUBLISH` is exactly `true`. Until an owner sets it, a
+  tag is a dry run. The top-level token is `contents: read`; only those two jobs ask for
+  more.
+- **`scripts/package.sh <target>`** refuses a binary that does not contain the name of
+  the script the built `ui/dist/index.html` loads — i.e. one compiled without the
+  dashboard, or against an older build of it — and leaves nothing in `dist/` when it
+  refuses. The archive is the engine and the README.
+
+**Dry run (2026-12-28, this machine, linux x86_64 only).** `scripts/release-check.sh
+v0.1.0` → `0.1.0`; `pnpm install --frozen-lockfile && pnpm build`; `cargo build --release
+--locked --target x86_64-unknown-linux-gnu` (1m 20s); `scripts/package.sh
+x86_64-unknown-linux-gnu` → `dist/graphify-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
+(5.2 MB; the binary is 14.6 MB) and its `.sha256`, which `sha256sum -c` accepts. Unpacked
+elsewhere: `graphify version` → `graphify 0.1.0`; `graphify demo` wrote 240 calls;
+`graphify serve --no-open` returned the built `index.html` at `/` and the 632 KB script
+it names with a 200. The workflow file parses as YAML with the five jobs and the two
+gates where they are meant to be. `dist/` was then deleted.
+
+**Not run, and why.**
+- **The workflow itself.** There is no way to run GitHub Actions from here, so the runner
+  labels (`ubuntu-24.04-arm`; `macos-latest` building for `x86_64-apple-darwin`), the
+  action versions not already used by `ci.yml`, the artifact hand-off between jobs and
+  `gh release create` are **unexecuted**. The first "Run workflow" from a branch is the
+  real test, and it publishes nothing.
+- **The three other targets.** Only linux x86_64 was built.
+- **The container image.** A Docker daemon was started and the base image pulled, but
+  `docker build` stops at the first `pnpm install` with `SELF_SIGNED_CERT_IN_CHAIN`: this
+  machine's egress proxy re-signs TLS and a container does not trust it. Getting past
+  that means installing the machine's CA in every build stage — a different Dockerfile
+  from the one that ships — so it was not done. The Dockerfile is unchanged since S-32.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `publish-image` gated on the tag alone | `the_release_workflow_cannot_publish_without_a_tag_and_the_owners_switch` |
+| 2 | the dry-run `image` job set to `push: true` | same |
+| 3 | the top-level token given `contents: write` | same |
+| 4 | `publish-release`'s gate joined with `\|\|` | same |
+| 5 | `release-check.sh` stops comparing tag and version | `a_tag_that_is_not_the_manifests_version_is_refused` |
+| 6 | `package.sh` stops looking inside the binary | `a_binary_compiled_without_the_dashboard_is_not_packed` |
+| 7 | `package.sh` stops requiring `ui/dist` | same |
+
+**Verified:** `cargo test -q` 495 passed over 29 suites; `cargo clippy --all-targets --
+-D warnings` clean.
+
+**Learned so far:**
+- **(a) "The dashboard is in the binary" can be checked on a binary that cannot be run.**
+  Vite names its script by content hash and `build.rs` embeds `index.html` whole, so the
+  script's name is in the binary as bytes. `grep -a -F` for it proves the binary was
+  compiled against *this* `ui/dist`, on a cross-compiled target as well as a native one —
+  which matters because a build without the dashboard succeeds and serves a page saying
+  so.
+- **(b) A tag is a poor only gate while the questions below are open.** A workflow that
+  publishes on any `v*` tag is one `git push --tags` from a public release under a licence
+  file that does not exist. The second condition is a variable only an owner can set, and
+  the test refuses a publishing job that lacks either half or joins them with `||`.
+- **(c) The workflow rule reads indentation, not YAML**, because the engine has no YAML
+  parser and should not gain one for a test. It is therefore run against made-up
+  workflows as well as the real one, including a gate put on a step instead of on the job
+  that holds the write token.
+
+**Questions for the owner (each is a default in the files today, and none is decided):**
+- **R-1 Registry and name.** `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`.
+- **R-2 Platforms.** Four targets, glibc Linux and macOS. No Windows (the scheduler is
+  cron/launchd only), no musl (static Linux). The image is `linux/amd64` only; arm64
+  needs either emulation (a slow Rust build) or a second runner and a manifest merge.
+- **R-3 Licence text.** `engine/Cargo.toml` says MIT and there is **no `LICENSE` file**
+  in the repository, so an archive would ship without one. It needs the copyright line.
+- **R-4 The brain.** The archive is the engine only. Charts, sync, import and rules work
+  from it; creating a pattern from plain English needs `graphify-brain`, which today is
+  installed from source. Publishing it is a second target and is not configured.
+- **R-5 The first tag.** The manifest says `0.1.0` and the README says pre-alpha.
+- **R-6 Signing and provenance.** A `.sha256` per archive and nothing more.
+- **R-7 Draft or final.** `publish-release` creates a draft for a person to publish.
+- **To switch it on:** answer the above, set the repository variable `RELEASE_PUBLISH`
+  to `true`, push `v<version>`.
+### S-163 — `graphify demo` `[Rust]` ☑
 **Depends on:** S-102. A synthetic, clearly labelled dataset imported into a `demo` org,
 so the dashboard can be seen with no key.
-### S-164 — `graphify doctor` `[Rust]` ☐
+
+**Files (as built):** `engine/src/demo.rs` (new), `engine/src/lib.rs` (one line),
+`engine/src/cli.rs` (the `Demo` variant and a four-line arm), `engine/tests/demo.rs` (new,
+12 tests), `README.md` ("See it with no key"). No dependency, no migration, no UI change.
+
+**What it does.** `graphify demo` builds 240 call records v1 in memory and hands them to
+`import::run` — the same door a real file uses — into a `file` org called `demo`, created
+if absent. It owns no way of writing a row, so it inherits the import's refusals: no
+request, no key, no model, all-or-nothing, the same retention, rules re-run for free.
+- **Labelled four ways**, because any one can be the only thing on screen: ids
+  `synthetic-0001…`, assistants `synthetic-front-desk` / `synthetic-after-hours`, every
+  summary opening "Synthetic call (graphify demo):", and `structured.synthetic = true`.
+  The command's own output says "synthetic … about no real call and no real person".
+- **Deliberately incomplete.** About a third of the calls belong to an assistant that
+  reports when a call was, how it ended and what was said, and nothing else; one full call
+  in eight has no cost; a few have no ended reason. Each of those is a key left out of the
+  record — never a 0, a `null` or an empty string. The one zero is an empty `tool_calls`
+  list, which is a statement.
+- **No recording URL at all.** A made-up link is a link to something.
+- **Dated back from the clock** over 12 days, newest 30 minutes ago, so the import that
+  writes it purges none of it. It then ages out like anything else; re-running replaces
+  all 240 (same ids) with calls dated from now.
+- **Deterministic**: a fixed sequence, no randomness. Same clock, same calls.
+- **Never among real calls.** An existing `demo` org holding any call whose id does not
+  start `synthetic-` is refused, with nothing written. The ended reasons are this file's
+  own words (`caller_hung_up`, `transfer_failed` …), not any platform's.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the thin assistant writes `"cost": 0.0` | `no_number_in_the_demo_is_a_zero_standing_in_for_nothing`, `the_stored_demo_has_nulls_where_nothing_was_reported_and_no_zeros` |
+| 2 | a missing value written as `null` instead of left out | `no_number_in_the_demo_is_a_zero_standing_in_for_nothing` |
+| 3 | the foreign-calls refusal removed | `an_org_called_demo_that_holds_other_calls_is_left_alone` |
+| 4 | the span set to 20 days | `the_demo_lands_in_a_file_org_of_its_own_and_survives_retention` (+3) |
+| 5 | the summary not labelled | `every_call_says_it_is_synthetic` |
+| 6 | the ids not labelled | `every_call_says_it_is_synthetic` (+3) |
+| 7 | the command's output does not say synthetic | `the_command_says_so_too` |
+| 8 | a recording URL invented | `every_call_says_it_is_synthetic`, `the_stored_demo_has_nulls…` |
+| 9 | `demo.rs` names an HTTP client | `only_a_named_connector_reaches_out` (the existing guard, unedited) |
+
+**Verified:** `cargo test -q` 475 passed over 27 suites; `cargo clippy --all-targets --
+-D warnings` clean. By hand: `graphify demo` into an empty database, then `graphify serve
+--no-open` — `GET /api/orgs` lists `demo` as a `file` org and `GET /api/stats?org=1`
+returns its calls in seven ended groups and twelve daily buckets, with `cost_analysis`,
+`cached_tokens` and the four component latencies `null`, not 0. Brain and UI untouched.
+
+**Learned:**
+- **(a) A demo is the place a zero is most tempting**, because a chart with a hole in it
+  looks broken and a demo wants to look finished. The dataset is built the other way
+  round: the hole is the thing being demonstrated, and two tests — one over the records,
+  one over the stored rows — would go red on the first `0.0` put there to tidy it up.
+- **(b) Going through the import was worth more than the lines it saved.** Every refusal
+  the import has is one this step did not have to write or test again, and
+  `every_demo_record_is_a_valid_call_record` means the demo doubles as 240 examples of
+  the format that cannot fall out of date with it.
+- **(c) "Clearly labelled" has to survive being looked at one field at a time.** The call
+  table shows an id, a chart shows an assistant, the drawer shows a summary. A label in
+  one of them is a label most views do not show.
+- **(d) The first draft's days were flat** — nineteen to twenty-three calls a day, a line
+  chart of nothing. Gaps now come in busy and quiet stretches (13 to 28 a day).
+
+**Not done:**
+- **The UI does not know the org is synthetic.** There is no banner; the label is in the
+  data and in the org's name. A banner needs the API to say so, which is a column on
+  `orgs` — WS-A's table.
+- **No assistants or tools rows** are written for the demo org (the import writes
+  none), so charts keyed on assistant show the `synthetic-…` ids rather than names.
+- **No demo patterns.** The transcripts are written so a rule over "speak to a person" or
+  a failed `bookAppointment` would match, but no pattern is created: that takes the brain.
+- **`--org`, `--calls`, a seed**: none. One org, one size, one dataset.
+- The dashboard was not opened in a browser for this step; the API was read with curl.
+### S-164 — `graphify doctor` `[Rust]` ☑
 Per org: provider, key present, last sync, rows, what the source cannot report.
+
+**Files (as built):** `engine/src/doctor.rs` (new), `engine/src/lib.rs` (one line),
+`engine/src/cli.rs` (the `Doctor` variant and a three-line arm), `engine/tests/doctor.rs`
+(new, 12 tests), `README.md` ("When a chart is empty"). No dependency, no migration.
+
+**What it prints**, per org, by name: the provider (and, for one not on
+`sources::PROVIDERS`, that this build cannot sync it); the key as one of *not needed* /
+*present, from the environment (VARIABLE)* / *present, in the encrypted store (not
+decrypted or tested here)* / *missing — set VARIABLE…*; the number of calls and the newest
+one's `created_at`; `last sync` (`last import` for a `file` org) as the newest
+`synced_at`, or `never`; and **not reported**: the columns of `calls` that are NULL on
+every one of that org's stored calls.
+
+**One line of the step was not buildable as written, and what was built instead.** "What
+the source cannot report" is a *declaration*, and S-108 — the capability list a source
+declares — is not built. What `doctor` prints is the *measurement*: read off the rows,
+per org, and labelled as that in its own output ("read off the calls stored … not a list
+the source declares"). With no calls stored it says nothing can be said, rather than
+listing every column. When S-108 lands the declared list goes beside the measured one;
+the two disagreeing is exactly what a doctor is for.
+
+**Three refusals, each with a guard of its own:**
+- **No request.** `doctor.rs` names no client and opens no source (text guard, plus the
+  existing `outbound.rs` walk), and `doctor_sends_nothing_to_anyone` runs the binary with
+  a key present and every proxy variable pointed at a mock that accepts anything, then
+  asserts the mock saw nothing.
+- **No key, nor any part of one.** Presence is "the variable is set and not blank" and
+  `SELECT 1 FROM secrets …`. The ciphertext and `last4` are never selected and the secret
+  store is never opened, so there is nothing in the process to print. Two tests put a
+  sentinel key in the store and in the environment and look for every four-character
+  window of it in stdout and stderr.
+- **No write.** The database is opened `SQLITE_OPEN_READ_ONLY`, not through `Db::open`:
+  it is not created, not migrated, and no `.secret` is made beside it. A test compares
+  every file in the directory byte for byte, before and after.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `last4` selected and printed | `a_stored_key_is_reported_present_and_no_part_of_it_is_printed`, `the_doctor_never_has_a_key_in_its_hands` |
+| 2 | the environment variable's value printed beside its name | `a_key_in_the_environment_is_reported_present_and_no_part_of_it_is_printed` |
+| 3 | the database opened through `Db::open` | `doctor_does_not_create_a_database_to_examine`, `doctor_does_not_migrate` |
+| 4 | the CLI arm makes one `GET /tool` after the report (in `cli.rs`, where the text guard does not look) | `doctor_sends_nothing_to_anyone` |
+| 5 | "not reported" read across every org | `what_is_not_reported_is_counted_per_org`, `it_reports_each_org_as_stored` |
+| 6 | an org with no calls lists every column | `an_org_with_no_calls_says_nothing_about_what_is_reported` |
+| 7 | a stored 0 counted as not reported | `it_reports_each_org_as_stored` |
+| 8 | a `file` org asked for a key | `it_reports_each_org_as_stored` |
+
+**Verified:** `cargo test -q` 487 passed over 28 suites; `cargo clippy --all-targets --
+-D warnings` clean. By hand: `graphify doctor` over the demo database, and over a path
+with no database (prints "not there yet", creates nothing). Brain and UI untouched.
+
+**Learned:**
+- **(a) "Never print a key" is weaker than "never hold one", and only the second can be
+  checked by reading the file.** The Settings page shows a key's last four characters, on
+  purpose (S-11). For `doctor` those four are a part of the key, so it cannot reuse
+  `Secrets::status`, which returns them. It asks the table whether a row exists and
+  nothing else.
+- **(b) Break 4 reached for the network for real.** While the CLI arm carried a
+  `GET /tool`, every *other* doctor test ran that binary with the machine's own proxy
+  settings, and eight connections to the provider's host were attempted from this build
+  machine. All eight were refused by the machine's egress proxy before a connection
+  opened, each would have been a GET with a placeholder key, and the break was reverted —
+  but a break that makes a request should be run with the one test that contains it, not
+  the whole file. Recorded rather than left out.
+- **(c) A read-only open is the only honest "changes nothing".** `Db::open` on a current
+  database writes no row, and a byte comparison alone stayed green with it in place
+  (break 3). What caught it was the two cases where it *does* write: a database that is
+  not there, and one that is behind.
+- **(d) The column list comes from the table, not from this file.** `pragma_table_info`
+  means S-105's rename and any column a later migration adds are reported under their
+  own names with no edit here; `cost_vapi` is shown as `cost_platform` until then.
+- **(e) A 0 is reported.** `count(col)` counts non-NULL, so a stored zero is a value the
+  source gave. The reverse mistake — treating 0 as absent — is the Must-never read
+  backwards, and has a test.
+
+**Not done:**
+- **Declared capabilities** (S-108), as above.
+- **Whether a stored key decrypts** under the current `GRAPHIFY_SECRET` — the failure the
+  README's scheduling section warns about. Checking it means opening the secret store,
+  which is the thing (a) rules out; it would need a way to test a ciphertext without
+  returning the plaintext.
+- **Whether a key works.** That is a request, and "test connection" is S-109's.
+- **The install-wide keys** (model providers, the decision provider), the brain binary,
+  the schedule, the daily cap: the step says "per org" and this stops there.
+- **Exit status** is 0 whenever the database could be read, including with a key
+  missing. Whether `doctor` should fail a script on a finding is the owner's call.
+- **`--org NAME` / `--json`**: none.
 
 ---
 
