@@ -22,6 +22,7 @@ pub const KIND: super::Kind = super::Kind {
     secrets: &[NAME],
     reports: REPORTS,
     catalog: true,
+    per_turn: Some(crate::extract::per_turn),
     env: &[(NAME, "VAPI_API_KEY")],
 };
 

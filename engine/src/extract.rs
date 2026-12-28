@@ -236,6 +236,27 @@ fn analysis_cost(raw: &Value) -> Option<f64> {
     )
 }
 
+/// The per-turn latencies as `turn_latencies` stores them — the array this file wrote
+/// there, in this provider's spelling — in the normalised shape (S-173).
+///
+/// A key a turn does not carry, or carries as something that is not a number, is `None`
+/// on that turn. A 0 the provider wrote is a 0: it said that part took no time. `None`
+/// for the whole list when what is stored is not an array of objects.
+pub fn per_turn(stored: &str) -> Option<Vec<crate::latency::Turn>> {
+    let list: Vec<Value> = serde_json::from_str(stored).ok()?;
+    list.iter()
+        .map(|t| {
+            t.is_object().then(|| crate::latency::Turn {
+                turn_ms: f64_at(t, &["turnLatency"]),
+                transcriber_ms: f64_at(t, &["transcriberLatency"]),
+                endpointing_ms: f64_at(t, &["endpointingLatency"]),
+                model_ms: f64_at(t, &["modelLatency"]),
+                voice_ms: f64_at(t, &["voiceLatency"]),
+            })
+        })
+        .collect()
+}
+
 /// Nearest-rank percentile: the p95 of two turns is the slower turn, not a blend of both.
 fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     if sorted.is_empty() {

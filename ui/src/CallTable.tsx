@@ -8,7 +8,7 @@
 // everything the table had to leave out lives.
 
 import { useState } from 'react'
-import type { Call } from './api'
+import type { Call, Source } from './api'
 import CallDrawer from './CallDrawer'
 import { DASH, full, seconds, tools, yesNo } from './format'
 import { amount } from './money'
@@ -20,10 +20,13 @@ import PdfButton from './pdf/Button'
 export default function CallTable({
   rows,
   selection,
+  sources,
   stale,
   onError,
 }: {
   rows: Call[]
+  /** What each source declared (S-108), handed on to the drawer. */
+  sources: Source[] | null
   /** What this table is a table of, for the header of the downloaded copy. The table
    * itself never shows it — the filter bar above is already saying it — but a file that
    * leaves the page has to carry it. */
@@ -109,6 +112,7 @@ export default function CallTable({
           key={`${open.org}:${open.id}`}
           org={open.org}
           id={open.id}
+          sources={sources}
           onClose={() => setOpen(null)}
           onError={onError}
         />

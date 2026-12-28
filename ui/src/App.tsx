@@ -266,6 +266,7 @@ export default function App() {
               <CallTable
                 rows={chart.data.rows}
                 selection={selection}
+                sources={sources}
                 stale={stale}
                 onError={fail}
               />

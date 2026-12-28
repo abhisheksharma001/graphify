@@ -8,6 +8,7 @@
 // origin it knows, and the engine is the only thing that ever calls one.
 
 import type { TimelineEvent } from './timeline'
+import type { TurnLatency } from './waterfall'
 
 /** Something that went wrong where nobody would have seen it. The engine keeps these in
  * memory for the life of the process, because both of the things that raise one are the
@@ -316,6 +317,10 @@ export type CallDetail = Call & {
    * and its tool calls from. Never null — a call nothing was reported about has an empty
    * one. */
   timeline: TimelineEvent[]
+  /** What each turn waited on (S-173), one entry per turn the source listed. Null when
+   * no per-turn latency was reported for this call — which is not an empty list, and
+   * not a call whose turns took no time. */
+  turn_latency: TurnLatency[] | null
 }
 
 /** One org's cost in one unit that is not US dollars, with its own rate (S-144). */

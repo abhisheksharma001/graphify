@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, csv, db, demo, doctor, export, import, jobs, mcp, rules, schedule, secrets, server, sources, sync};
+use graphify::{assistants, auth, csv, db, demo, doctor, export, import, jobs, mcp, regression, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -66,6 +66,12 @@ pub enum Command {
         /// The org to export, by name.
         #[arg(long)]
         org: String,
+        /// Write the calls this pattern matched instead, as test cases for a simulator:
+        /// what the caller said, in order, and what the agent did. A pattern's name, or
+        /// `#12` for the one with that id; it must be this org's. Still only a file: a
+        /// case is not a call record and `import` refuses it. See `docs/spec.md`, S-172.
+        #[arg(long)]
+        pattern: Option<String>,
     },
     /// Fill an org called `demo` with synthetic calls — made up, about nobody — so the
     /// dashboard can be seen with no key and no file. Makes no request and calls no model.
@@ -211,12 +217,15 @@ impl Cli {
                 }
                 Ok(())
             }
-            Command::Export { org } => {
+            Command::Export { org, pattern } => {
                 let db = db::Db::open(db::default_path())?;
-                let report = export::run(&db, &org, &mut std::io::stdout().lock())?;
+                let out = &mut std::io::stdout().lock();
                 // The records are the output. What was and was not written goes beside
                 // them, where a `> calls.jsonl` does not catch it.
-                eprintln!("{report}");
+                match pattern {
+                    Some(pattern) => eprintln!("{}", regression::run(&db, &org, &pattern, out)?),
+                    None => eprintln!("{}", export::run(&db, &org, out)?),
+                }
                 Ok(())
             }
             Command::Demo => {

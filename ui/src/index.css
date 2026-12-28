@@ -1563,3 +1563,216 @@ thead th {
 .overview-orgs {
   margin-top: 16px;
 }
+
+/* The per-turn latency waterfall in the call drawer (S-173). One row per turn on one
+   axis from zero; the row, not the segment, is the hover and focus target. */
+.wf-sub {
+  margin: 0 0 8px;
+  line-height: 1.45;
+}
+
+.waterfall {
+  /* The plot's own box: a column for the turn number, the plot, and room past the
+     longest bar for its number. The grid and the axis use the same two insets. */
+  --wf-n: 26px;
+  --wf-end: 76px;
+  position: relative;
+  padding-bottom: 20px;
+}
+
+.waterfall ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  /* Positioned, so the bars paint over the grid and the tip is placed against the rows. */
+  position: relative;
+}
+
+.waterfall ol > li {
+  display: grid;
+  grid-template-columns: var(--wf-n) 1fr;
+  align-items: center;
+  height: 24px;
+  border-radius: 4px;
+  outline: none;
+}
+
+.waterfall ol > li:hover,
+.waterfall ol > li:focus-visible {
+  background: var(--wash);
+}
+
+.wf-n {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  padding-left: 4px;
+}
+
+.wf-track {
+  display: flex;
+  align-items: center;
+  padding-right: var(--wf-end);
+  min-width: 0;
+}
+
+/* 2px of surface between touching segments; the data-end is rounded and the baseline
+   end is square. */
+.wf-bar {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  min-width: 2px;
+  border-radius: 0 4px 4px 0;
+  overflow: hidden;
+}
+
+.wf-bar i {
+  flex-basis: 0;
+  min-width: 0;
+}
+
+.wf-total {
+  flex: none;
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wf-grid,
+.wf-axis {
+  position: absolute;
+  left: var(--wf-n);
+  right: var(--wf-end);
+}
+
+.wf-grid {
+  top: 0;
+  bottom: 20px;
+}
+
+.wf-grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--grid);
+}
+
+.wf-axis {
+  bottom: 0;
+  height: 16px;
+  border-top: 1px solid var(--axis);
+}
+
+.wf-axis span {
+  position: absolute;
+  top: 3px;
+  transform: translateX(-50%);
+  font-size: 10px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wf-axis span:first-child {
+  transform: none;
+}
+
+.wf-tip {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  /* Under the whole plot, not under its own row: a tip that opened over the rows below
+     would hide the very bars it is being compared with. */
+  top: calc(100% + 22px);
+  left: var(--wf-n);
+  min-width: 190px;
+  max-width: 340px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  font-size: 12px;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.waterfall ol > li:hover .wf-tip,
+.waterfall ol > li:focus-visible .wf-tip {
+  display: block;
+}
+
+.wf-tip p {
+  margin: 0;
+}
+
+.wf-tip-head b {
+  color: var(--ink);
+  font-size: 13px;
+  margin-right: 6px;
+}
+
+.wf-tip ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.wf-tip ul li {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.wf-tip ul i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.wf-tip ul b {
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-tip-said {
+  margin-top: 6px !important;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.wf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin-top: 6px;
+}
+
+.wf-table th,
+.wf-table td {
+  text-align: right;
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--hairline);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wf-table th {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.wf-table .name {
+  text-align: left;
+  white-space: normal;
+  min-width: 130px;
+}

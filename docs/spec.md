@@ -10818,8 +10818,211 @@ scratch config before it would check).
   the one named.
 ### S-171 — Monitors ☐ (blocked on A-5)
 A threshold on a chart or a pattern count, evaluated at sync; notification per A-5.
-### S-172 — Matched calls as a regression set `[Rust]` ☐
+### S-172 — Matched calls as a regression set `[Rust]` ☑
 **Depends on:** S-136. Export the calls a pattern matched as test cases (JSONL) for the
 simulators the research found. A file; nothing is sent.
-### S-173 — Per-turn latency waterfall ☐
+
+**Files (as built):** `engine/src/regression.rs` (new), `engine/tests/regression.rs` (new,
+9 tests), `engine/src/cli.rs` (`export --pattern`), `engine/src/export.rs` (`tool` made
+visible to the crate, nothing else), `engine/src/lib.rs`, `README.md`. No migration, no
+new dependency, no route, no UI; `engine/tests/outbound.rs` unedited and green.
+
+**As built.** `graphify export --org NAME --pattern PATTERN > cases.jsonl`. The pattern is
+its name, or `#12` for the one with that id. Cases go to standard output, oldest first,
+one per line; the report goes to standard error. A line is graphify's own shape,
+`graphify.case/v1`, and names no simulator:
+
+```json
+{"schema":"graphify.case/v1","org":"demo",
+ "pattern":{"id":1,"name":"Asked for a human","criterion":"…"},
+ "call_id":"…","created_at":"…","keep_until":"…","matched_by":["rule"],
+ "assistant_id":"…","assistant_version":"…",
+ "turns":[{"role":"user","text":"…","at_s":7.2}],
+ "tool_calls":[{"name":"…","failed":true,"arguments":"…","result":"…"}],
+ "observed":{"ended_reason":"…","ended_group":"…","transferred":false,"duration_s":42.5}}
+```
+
+`turns` is the speech on the call's stored timeline (S-110) — `user`, `agent`, `system`,
+with `at_s` where the source gave a time — or the transcript's turns for a row with no
+timeline. `tool_calls` is spelled exactly as a call record spells it, by the same
+function. `matched_by` is `rule`, `llm` or both. A NULL is a key the line does not have:
+a call with no transcript has no `turns` (and the report counts it), no tool data is no
+`tool_calls`, `[]` is "made none".
+
+**The two rules the owner set, and what holds each.**
+- *A set never leaves the org it was made in.* The pattern is looked up among the named
+  org's patterns only, so another org's pattern is "no pattern" under its name and under
+  its id. A match row is read only beside a call of that org, joined on `(org_id,
+  call_id)`. Every line names its org and its pattern. And a case is not a call record,
+  so `graphify import` refuses the file — a set cannot be read back in as another org's
+  calls. What cannot be held: the file is a file, and a person can carry it anywhere.
+- *A set never outlives retention silently.* A matched call older than the org's
+  `keep_days` is not written whether or not the purge has run, and the report names it:
+  `not exported: 2 matched calls (older than the 14 days this org keeps): id, id` (ten
+  ids, then "and N more"). A match whose call is no longer stored is counted (`no longer
+  stored`); one with no `created_at` is not exported and counted. Every line carries
+  `keep_until` — `created_at` plus what the org keeps — so the file says, case by case,
+  when each should be gone. The README says the copy on disk is the reader's to delete.
+
+**Breaks:** eight, each on the working file, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | aged-out calls are written | `a_matched_call_past_retention_is_named_and_not_exported` |
+| 2 | the calls query forgets the org | `a_set_holds_one_orgs_calls_and_only_its_own_patterns` |
+| 3 | a match is joined on call id alone | the same — only after the test gained a second stray row; the first draft of the test did not catch it |
+| 4 | a pattern is found in any org | the same |
+| 5 | no turns is written as `[]` | `what_a_call_did_not_report_is_not_in_its_case` |
+| 6 | gone matches are not counted | `a_match_whose_call_is_gone_is_counted` (+1) |
+| 7 | `keep_until` ignores the org's window | `a_matched_call_is_a_case_and_an_unmatched_one_is_not` |
+| 8 | the report is written among the cases | eight of the nine |
+
+**Verified:** `cargo test -q` 658 passed, 0 failed; `cargo clippy --all-targets -- -D
+warnings` clean. By hand on a `graphify demo` database with a pattern added: the command
+wrote the matched calls and `import` refused the file. Brain and UI untouched by this step.
+
+**Learned:**
+- **There is no format to conform to.** The research found simulators that turn failures
+  into test cases; it did not find a published, shared file format for one, and a vendor's
+  shape would be a vendor's vocabulary outside a vendor's file. So the case is ours, small
+  and flat, and a ten-line script maps it onto whatever a given simulator reads.
+- **"Observed", not "expected".** A matched call is in the set because something about it
+  was worth catching. Writing how it ended under `expected` would turn the failure into
+  the assertion.
+- **The import re-runs the rules.** A test that imported one more call to prove the
+  export does not re-count found the import had already counted it. The proof is a rule
+  edited after the last count: the export still writes the old matches.
+- **A purge takes the evidence with it.** `pattern_matches` is a child of `calls`, so a
+  call purged this morning leaves no match to report. "Aged out" can only name what is
+  past retention and not yet purged; what a purge already removed was said by that sync.
+
+**Choices made for the owner:**
+- **A flag on `export`, not a new command or a route.** S-136 said "no filter … that is
+  S-172"; this is that filter. No download button: a browser download has no standard
+  error, and the aged-out report is the half that must not be lost.
+- **Our own schema** (above), with `keep_until` on every line.
+- **`matched_by` includes a model's matches.** A hybrid pattern's confirmed calls are the
+  better test cases; nothing is called to export them.
+- **Tool arguments and result excerpts are included**, as stored (the 500-character
+  excerpt): a simulator that mocks a tool needs what it answered.
+- **Not in a case:** cost, summary, the provider's analysis, the recording URL, latency.
+  A caller's words are in it by necessity — the file holds what the transcript holds.
+
+**Not done:**
+- **No re-count before export**: the set is the matches as last applied. `graphify apply`
+  first, for a free pattern edited since.
+- **No adapter for any named simulator**, no `--since`, no sampling, no cap on the size.
+- **Calls the pattern did *not* match are not exported** as negative cases.
+### S-173 — Per-turn latency waterfall ☑
 **Depends on:** S-110, S-142. For sources that report component latency per turn.
+
+**Files (as built):** `engine/src/latency.rs` (new: `Turn`, `Reader`, `turns`),
+`engine/src/extract.rs` (`per_turn`), `engine/src/sources/mod.rs` (`Kind.per_turn`),
+`engine/src/sources/{vapi,file}.rs` (one line each), `engine/src/queries.rs`
+(`CallDetail.turn_latency`), `engine/src/lib.rs`, `engine/tests/latency.rs` (new, 7
+tests); `ui/src/waterfall.ts` (new), `ui/src/TurnWaterfall.tsx` (new),
+`ui/src/waterfall.test.tsx` (new, 13 tests), `ui/src/CallDrawer.tsx`, `ui/src/CallTable.tsx`,
+`ui/src/App.tsx` and `ui/src/patterns/Patterns.tsx` (the declared sources reach the
+drawer), `ui/src/api.ts`, `ui/src/charts/Pack.tsx` (`LATENCY` exported), `ui/src/index.css`.
+**No migration** (0009 is unused), no new dependency, no new route.
+
+**As built.**
+- **The engine normalises, per call, at read time.** `GET /api/calls/{id}` gains
+  `turn_latency`: one `{turn_ms, transcriber_ms, endpointing_ms, model_ms, voice_ms}` per
+  turn the source listed, all five keys always there, `null` where the source said
+  nothing. `null` for the whole field is "no per-turn latency was reported for this
+  call"; `[]` is a list that arrived empty. It is read from `turn_latencies_ms` (S-139)
+  when the call's source declares that column — totals only — or from `turn_latencies`
+  through the provider's own reader when the source declares that one. A part is passed
+  on only if the source also declares that part's column. Nothing is added up and nothing
+  is split: a total is the source's total or `null`.
+- **`turn_latencies` has its first reader, and it is in the provider's file.** The column
+  holds one provider's objects in its spelling; `extract::per_turn` reads them and
+  `Kind.per_turn` is how `latency.rs` reaches it without learning the shape.
+- **The drawer draws it** as "Latency per turn", under the facts: one row per turn on one
+  axis from zero, the reported parts end to end in pipeline order in the dashboard
+  latency chart's colours, the turn's own total at the tip, and — where there are parts
+  and a total larger than them — a grey "rest of the turn". A source that reports only
+  totals gets one plain bar per turn and the sentence saying which four parts it does not
+  report. Hover or focus on a row opens the numbers under the plot; "Show table" is the
+  same numbers as text.
+- **What is not drawn.** A part a turn did not carry: no segment, "—" in the table. A turn
+  with no total: bars from its parts, "—" at the tip. A call with no per-turn data: "— No
+  per-turn latency was reported for this call." A source that declares neither per-turn
+  column: "Not reported by this source … That is not a zero". A part reported as 0 has no
+  width and is still said as "0 ms" where a number can be.
+- **Turns are named from the timeline only when the counts agree.** A list of *n*
+  latencies is matched, by position, to the *n* agent lines that answer the caller, or
+  else to all *n* agent lines; with neither count equal to *n* nothing is matched. When
+  it is, the drawer says it was done by position and that the source did not say so.
+
+**Breaks:** thirteen, each restored.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an undeclared part is passed on | `nothing_a_source_does_not_declare_is_served` |
+| 2 | a key a turn lacks is 0 | `a_key_a_turn_does_not_carry_is_null_on_that_turn` |
+| 3 | the list is read whatever the source declares | `nothing_a_source_does_not_declare_is_served` |
+| 4 | the provider's column is read whatever the source declares | the same |
+| 5 | no per-turn data is `[]` | `a_call_with_no_per_turn_latency_is_null_and_an_empty_list_is_empty` (+1) |
+| 6 | a list entry that is not a number is skipped | `a_list_that_is_not_numbers_is_not_read` |
+| 7 | a missing total becomes 0 in the reader | `a_key_a_turn_does_not_carry_is_null_on_that_turn` |
+| 8 | (UI) a part not reported is a segment of 0 | `a part a turn did not report is not a segment…` (+1) |
+| 9 | (UI) a missing total is the parts added up | `a total is never the parts added up…` (+2) |
+| 10 | (UI) a missing total is drawn as 0 | `a turn with nothing reported has no bar and a dash, not a zero` |
+| 11 | (UI) no data always reads "not reported by this source" | `no per-turn data: the declaration decides which sentence…` |
+| 12 | (UI) the declaration is ignored | the same (+1) |
+| 13 | (UI) turns are matched whatever the counts | `turns are matched to agent lines only when the counts agree exactly` |
+
+**Verified:** `cargo test -q` 665 passed, 0 failed; clippy clean; `pnpm build` clean,
+`pnpm test` 149 passed over 14 files; `uv run pytest -q` 315 passed. **In a browser**
+(Chromium through Playwright, light and dark, 1280 px and 390 px) against `graphify serve`
+on a scratch database: `graphify demo`, a four-call import carrying `turn_latencies_ms`,
+and one pulled-shaped call written into the scratch file by hand with per-turn parts —
+no provider was asked for anything. Six drawers per scheme opened, hovered, focused and
+tabled; no console error, no failed request, no 4xx.
+
+**Learned:**
+- **The first clippy run was the one that failed.** `Option<fn(&str) -> Option<Vec<…>>>`
+  on `Kind` is "a very complex type" to it; the reader got a name (`latency::Reader`).
+  The tests had passed for an hour by then, which is why the verify line is two commands.
+- **A provider's zero is not our zero.** The fixture's second turn says model, voice and
+  endpointing took 0 ms. Those are passed on as 0 — the provider wrote them — and drawn
+  as nothing, since nothing is what 0 ms is wide. The NULL rule is about what *we* write
+  when nobody said anything.
+- **The parts do not add up to the turn, so the difference has to be something.** 5,987
+  ms of parts in a 6,030 ms turn; 2,313 in 3,077. Stretching the parts to fill the bar
+  would misstate each one, and ending the bar at their sum would misstate the turn. The
+  remainder is drawn in the neutral grey, named, and is never a fifth part.
+- **A tooltip that opens under its own row hides the rows it is being compared with.**
+  Seen in the first screenshot; it opens under the whole plot now.
+- **The driver clicked a stale row once.** A one-call filter leaves one row on screen
+  while the next one-call filter loads, so "one row is showing" was true of the wrong
+  call. The page already dims a stale table; the script now waits for that to clear.
+- **"Not reported by this source" cannot be seen with today's two providers**: `vapi`
+  declares one per-turn column and `file` the other. The sentence is held by a unit test
+  on a made-up telephony source, the way S-108's acceptance was.
+
+**Choices made for the owner:**
+- **Totals-only sources get a waterfall too.** The step says "for sources that report
+  component latency per turn"; a `file` org reports a per-turn list with no parts
+  (S-139), and the owner's rule names that list. It is drawn as what it is — one bar per
+  turn — with the reason there is nothing inside it.
+- **In the call drawer, not on the dashboard.** A waterfall is one call's turns; the
+  dashboard's latency chart already carries the averages.
+- **Normalised at read time; nothing stored, no migration.** A pulled call synced before
+  this step already has its per-turn objects and is drawn without a re-sync. The export
+  is unchanged: a pulled call still exports no per-turn list (S-139's choice stands).
+- **Parts in pipeline order** — transcriber, endpointing, model, voice — the order and
+  colours the dashboard chart uses; a test holds the two lists together.
+- **The transcript match is by count and is said to be**, rather than left out or
+  guessed (above).
+
+**Not done:**
+- **Imports still cannot carry parts**: record v1 has no key for them, so only a pulled
+  call has segments. A key for per-turn parts is a format change and its own step.
+- **No waterfall across calls**, no percentile overlay, no per-turn time axis: a
+  transcript has no times for most sources, and where it has, the latency list does not
+  say which line a turn is.
+- **The drawer's two lists (tool calls, transcript) are still two lists** (S-110, Not done).
+- **No PDF of the waterfall.**
