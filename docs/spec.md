@@ -8421,7 +8421,7 @@ every connector that will ever be written, including ones nobody here reviews.
 - **`cargo fmt --check` is not clean on `main`** and is not in CI; new files follow the
   surrounding style but were not machine-formatted.
 
-### S-103 — An org says which provider it is `[Rust]` ☐
+### S-103 — An org says which provider it is `[Rust]` ☑
 **PR:** one. **Depends on:** S-101. **Files:** `engine/src/server.rs`,
 `engine/src/secrets.rs`, `engine/src/db.rs`, `ui/src/Settings.tsx`.
 **Today:** `POST /api/orgs` takes a name; every org is `vapi` by column default;
@@ -8432,6 +8432,49 @@ own provider's key; Settings shows a provider picker and only that provider's ke
 **Acceptance:** WHEN an org is created with an unknown provider THEN 400 naming the known
 ones; WHEN a `file` org is PUT a `vapi` secret THEN 400. **Must not:** let a provider
 change on an org that holds calls; return a key.
+
+**Files (as built):** `engine/src/sources/mod.rs` (`Kind`, `KINDS`, `kind`,
+`secret_names`), `engine/src/sources/vapi.rs` and `sources/file.rs` (one `KIND` each),
+`engine/src/secrets.rs` (`ORG_NAMES` → `org_names(provider)`; `status` reads the org's
+provider), `engine/src/server.rs` (`provider` on `POST /api/orgs`, `GET /api/sources`,
+the refusal on `PUT /api/orgs/{id}`, the guard on "test connection"),
+`engine/tests/server.rs` (+4 tests), `engine/tests/secrets.rs` (two call sites),
+`ui/src/api.ts`, `ui/src/Settings.tsx`, `ui/src/Settings.test.tsx` (new, 2 tests).
+`engine/src/db.rs` did not need a change: `create_org_as` arrived with S-102.
+
+**Breaks:** each restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `secret_names` answers Vapi's names for every provider | `a_file_org_holds_no_key_and_borrows_none` |
+| 2 | the provider check on create switched off | `an_org_is_created_on_a_provider_this_build_knows_or_not_at_all` |
+
+**Verified:** `cargo test -q` 443 passed over 24 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 61 passed over 5 files.
+
+**Learned:**
+- **A `file` org could borrow a key from the environment.** `VAPI_API_KEY` is read for the
+  *name* `vapi`, not for an org, so with it set every org's status said "set" and "test
+  connection" on an imported org would have made a live request with a key that belongs
+  to no org at all. Deriving the names from the org's provider closes both: the status
+  list of a `file` org is empty whatever the environment says, and the test is refused.
+- **"Immutable" is stricter than the Must-not, deliberately.** The step forbids changing
+  the provider of an org *that holds calls*; there is now no route that changes it at
+  all, and a `PUT` that carries a different `provider` is a 400 rather than a 200 that
+  ignored it. An empty org on the wrong provider is deleted and remade — except that
+  there is no delete either, which is the gap this leaves.
+- **Absent means the first provider.** `POST /api/orgs` with no `provider` still creates a
+  `vapi` org: every existing client and script sends only a name, and the column default
+  has said the same since S-5.
+- **The order of two refusals moved.** `PUT /api/orgs/77/secrets/stripe` used to be a 400
+  (bad name) and is now a 404 (no such org), because which names are allowed depends on
+  the org. No test held the old order.
+
+**Not done:**
+- **"Test connection" still names the provider in `server.rs`** and still answers
+  `assistants: n` (S-109). The UI prints the org's provider label around it.
+- **No way to delete an org**, so a mis-created one stays. Not in any step.
+- **`secrets::env_var` still spells `"vapi" => "VAPI_API_KEY"`** (S-106).
 
 ### S-104 — A call id belongs to its org `[Rust]` ☐
 **PR:** one. **Depends on:** S-101. **Files:** `engine/migrations/0005_*.sql`,

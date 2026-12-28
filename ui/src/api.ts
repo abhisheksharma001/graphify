@@ -22,10 +22,19 @@ export class Unauthorized extends Error {}
 export type Org = {
   id: number
   name: string
+  /** Where this org's calls come from. Said once, when the org is made, and fixed. */
+  provider: string | null
   /** Retention. `keep_days` is capped at 14 by the engine; `max_calls` is null for no
    * limit at all, which is a real setting and not a missing one. */
   keep_days: number | null
   max_calls: number | null
+}
+
+/** A provider this engine can read, and the names of the keys an org on it holds. A
+ * provider with no account to read — a file — holds none. */
+export type Source = {
+  provider: string
+  secrets: string[]
 }
 
 /** What the settings screen is allowed to know about a key: that there is one, and its
@@ -174,14 +183,20 @@ export const orgs = () => get<Org[]>('/api/orgs')
 
 export const notices = () => get<Notices>('/api/notices')
 
-export const createOrg = (name: string) => send<Org>('POST', '/api/orgs', { name })
+/** The providers the engine knows. The picker and the key fields are built from this, so
+ * a provider is never a word the browser has to have been told about separately. */
+export const sources = () => get<Source[]>('/api/sources')
+
+export const createOrg = (name: string, provider: string) =>
+  send<Org>('POST', '/api/orgs', { name, provider })
 
 /** Both limits go every time. They are both nullable, so "leave this one alone" and
  * "clear this one" would otherwise be the same request. */
 export const saveLimits = (org: number, keep_days: number | null, max_calls: number | null) =>
   send<Org>('PUT', `/api/orgs/${org}`, { keep_days, max_calls })
 
-/** The org's own keys — the Vapi key. The response is the new status, never the value. */
+/** The org's own keys — its provider's, and none for a provider that has none. The
+ * response is the new status, never the value. */
 export const secrets = (org: number) => get<SecretStatus[]>(`/api/orgs/${org}/secrets`)
 
 export const setSecret = (org: number, name: string, value: string) =>

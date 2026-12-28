@@ -11,6 +11,29 @@ use anyhow::{bail, Result};
 /// What `orgs.provider` may hold.
 pub const PROVIDERS: [&str; 2] = [vapi::NAME, file::NAME];
 
+/// What there is to know about a provider before any org uses it: the word for it, and
+/// the names of the secrets an org on it holds (S-103). A provider with no key has none,
+/// and an org on it can therefore be handed none.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct Kind {
+    pub provider: &'static str,
+    pub secrets: &'static [&'static str],
+}
+
+/// One per entry of [`PROVIDERS`], in the same order; a test holds the two together.
+pub const KINDS: [Kind; 2] = [vapi::KIND, file::KIND];
+
+/// The provider's description, or `None` for a word this build does not know.
+pub fn kind(provider: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.provider == provider)
+}
+
+/// The secrets an org on this provider may hold. Empty for a provider this build does not
+/// know: an org it cannot read is not one it should be storing keys for.
+pub fn secret_names(provider: &str) -> &'static [&'static str] {
+    kind(provider).map_or(&[], |k| k.secrets)
+}
+
 /// The provider an org row means. The column defaults to the first provider there ever
 /// was, and a NULL in it predates the column meaning anything.
 pub fn provider_of(org: &Org) -> &str {

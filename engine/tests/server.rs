@@ -471,6 +471,146 @@ async fn testing_an_org_with_no_key_says_so() {
     assert!(body["error"].as_str().unwrap().contains("no Vapi key"));
 }
 
+// --- an org says which provider it is (S-103) -----------------------------------------
+
+async fn send_json(http: &reqwest::Client, verb: Method, url: &str, body: Value) -> (u16, Value) {
+    let res = http.request(verb, url).json(&body).send().await.unwrap();
+    let status = res.status().as_u16();
+    (status, res.json().await.unwrap_or(Value::Null))
+}
+
+/// The provider is said when the org is made and checked against what this build can read.
+/// A word it does not know is refused by name, with the words it does know, and no org is
+/// left behind by the attempt.
+#[tokio::test]
+async fn an_org_is_created_on_a_provider_this_build_knows_or_not_at_all() {
+    let s = plain(|_, _| {}).await;
+    let http = reqwest::Client::new();
+    let orgs = s.url("/api/orgs");
+
+    let (status, body) = send_json(
+        &http,
+        Method::POST,
+        &orgs,
+        json!({ "name": "pigeons", "provider": "carrier-pigeon" }),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let why = body["error"].as_str().unwrap();
+    assert!(why.contains("carrier-pigeon"), "{why}");
+    for known in graphify::sources::PROVIDERS {
+        assert!(why.contains(known), "the refusal names {known}: {why}");
+    }
+    let (_, listed) = get(&orgs).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "nothing was created");
+
+    let (status, made) =
+        send_json(&http, Method::POST, &orgs, json!({ "name": "imports", "provider": "file" })).await;
+    assert_eq!(status, 201);
+    assert_eq!(made["provider"], "file");
+
+    // A client that predates the field says nothing, and gets what the column always said.
+    let (status, made) = send_json(&http, Method::POST, &orgs, json!({ "name": "legacy" })).await;
+    assert_eq!(status, 201);
+    assert_eq!(made["provider"], "vapi");
+}
+
+/// An org holds its own provider's key and no other. A `file` org has no key at all: it
+/// lists none, takes none, and has no connection to test — not even with a provider key
+/// sitting in the environment for some other org's benefit.
+#[tokio::test]
+async fn a_file_org_holds_no_key_and_borrows_none() {
+    let _guard = env_lock().await;
+    clear_env();
+    let s = plain(|db, _| {
+        db.create_org_as("imports", "file").unwrap();
+    })
+    .await;
+    let http = reqwest::Client::new();
+
+    let (status, listed) = get(&s.url("/api/orgs/2/secrets")).await;
+    assert_eq!((status, listed), (200, json!([])));
+
+    let (status, body) = send_json(
+        &http,
+        Method::PUT,
+        &s.url("/api/orgs/2/secrets/vapi"),
+        json!({ "value": "sk-whatever-0001" }),
+    )
+    .await;
+    assert_eq!(status, 400, "a file org was handed a provider key");
+    assert!(body["error"].as_str().unwrap().contains("takes no key"), "{body}");
+
+    // The same name on the org whose provider it is, is still welcome.
+    let (status, _) = send_json(
+        &http,
+        Method::PUT,
+        &s.url("/api/orgs/1/secrets/vapi"),
+        json!({ "value": "sk-whatever-0001" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    std::env::set_var("VAPI_API_KEY", "sk-from-the-environment-0002");
+    let (status, body) = post_empty(&http, &s.url("/api/orgs/2/test")).await;
+    let (_, listed) = get(&s.url("/api/orgs/2/secrets")).await;
+    clear_env();
+    assert_eq!(status, 400, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("no connection to test"), "{body}");
+    assert_eq!(listed, json!([]), "an environment key is not this org's either");
+}
+
+/// There is no route that changes a provider, and a request that tries is told so rather
+/// than answered with a 200 that ignored it. Saying the provider the org already has is
+/// not a change.
+#[tokio::test]
+async fn a_provider_is_fixed_once_the_org_exists() {
+    let s = plain(ten_calls).await;
+    let http = reqwest::Client::new();
+    let org = s.url("/api/orgs/1");
+
+    let (status, body) = send_json(
+        &http,
+        Method::PUT,
+        &org,
+        json!({ "keep_days": 7, "max_calls": null, "provider": "file" }),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(body["error"].as_str().unwrap().contains("fixed"), "{body}");
+    let (_, listed) = get(&s.url("/api/orgs")).await;
+    assert_eq!(listed[0]["provider"], "vapi");
+    assert_eq!(listed[0]["keep_days"], 14, "and the rest of the refused request did not land");
+
+    let (status, saved) = send_json(
+        &http,
+        Method::PUT,
+        &org,
+        json!({ "keep_days": 7, "max_calls": null, "provider": "vapi" }),
+    )
+    .await;
+    assert_eq!((status, &saved["keep_days"]), (200, &json!(7)));
+}
+
+/// What the settings screen builds its picker from: every provider, and the secrets an org
+/// on it holds. Names only — there is nothing here a key could ride on.
+#[tokio::test]
+async fn the_sources_are_listed_with_the_secrets_each_one_needs() {
+    let s = plain(|_, _| {}).await;
+
+    let (status, body) = get(&s.url("/api/sources")).await;
+
+    assert_eq!(status, 200);
+    let listed: Vec<&str> =
+        body.as_array().unwrap().iter().map(|k| k["provider"].as_str().unwrap()).collect();
+    assert_eq!(listed, graphify::sources::PROVIDERS);
+    let secrets = |p: &str| {
+        body.as_array().unwrap().iter().find(|k| k["provider"] == p).unwrap()["secrets"].clone()
+    };
+    assert_eq!(secrets("vapi"), json!(["vapi"]));
+    assert_eq!(secrets("file"), json!([]));
+}
+
 async fn post_empty(http: &reqwest::Client, url: &str) -> (u16, Value) {
     let res = http.post(url).send().await.unwrap();
     let status = res.status().as_u16();

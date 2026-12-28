@@ -11,12 +11,13 @@
 
 use crate::ask;
 use crate::auth::{self, Auth};
-use crate::db::Db;
+use crate::db::{Db, Org};
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
 use crate::queries::{self, Filters};
 use crate::rules;
 use crate::secrets::{self, Secrets};
+use crate::sources;
 use crate::ui;
 use crate::sync;
 use crate::vapi::{self, Retry};
@@ -211,6 +212,7 @@ pub fn router(app: App) -> Router {
     // with no session has to be able to reach.
     let guarded = Router::new()
         .route("/api/orgs", get(list_orgs).post(create_org))
+        .route("/api/sources", get(list_sources))
         .route("/api/orgs/{id}", put(set_limits))
         .route("/api/orgs/{id}/secrets", get(list_secrets))
         .route("/api/orgs/{id}/secrets/{name}", put(set_secret))
@@ -309,6 +311,17 @@ async fn list_orgs(State(app): State<App>) -> Result<Response, ApiError> {
 #[derive(Deserialize)]
 struct NewOrg {
     name: String,
+    /// Where this org's calls come from. Absent means the first provider there was, which
+    /// is what the column's default has always said and what every client that predates
+    /// the field sends.
+    provider: Option<String>,
+}
+
+/// The providers this build can read, and the secrets an org on each one holds. What the
+/// settings screen builds its picker and its key fields from, so neither is a list kept in
+/// the browser.
+async fn list_sources() -> Response {
+    Json(sources::KINDS).into_response()
 }
 
 async fn create_org(
@@ -328,7 +341,19 @@ async fn create_org(
             format!("an org named {name} already exists"),
         ));
     }
-    let id = db.create_org(&name)?;
+    // Said once, at creation, and never again: there is no route that changes it. An org's
+    // calls, its catalog and its key are all in one provider's shape.
+    let provider = body.provider.as_deref().map_or(sources::PROVIDERS[0], str::trim);
+    if !sources::PROVIDERS.contains(&provider) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown provider {provider}; this build knows {}",
+                sources::PROVIDERS.join(", ")
+            ),
+        ));
+    }
+    let id = db.create_org_as(&name, provider)?;
     // The stored row, not an echo of the request: the caller gets the retention defaults
     // it did not send, and the settings screen gets the same shape `/api/orgs` returns.
     Ok((StatusCode::CREATED, Json(db.org_by_id(id)?)).into_response())
@@ -340,6 +365,9 @@ async fn create_org(
 struct Limits {
     keep_days: Option<i64>,
     max_calls: Option<i64>,
+    /// Not a setting. Read only so that a request trying to change it is refused out loud
+    /// rather than answered with a 200 that ignored half of what it asked.
+    provider: Option<String>,
 }
 
 async fn set_limits(
@@ -366,7 +394,17 @@ async fn set_limits(
         ));
     }
     let db = app.db();
-    known_org(&db, id)?;
+    let org = known_org(&db, id)?;
+    if body
+        .provider
+        .as_deref()
+        .is_some_and(|p| p != sources::provider_of(&org))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "an org's provider is fixed when it is created; make a new org instead",
+        ));
+    }
     db.set_org_limits(id, body.keep_days, body.max_calls)?;
     // The stored row, so the caller never has to assume what landed.
     Ok(Json(db.org_by_id(id)?).into_response())
@@ -389,9 +427,9 @@ async fn set_secret(
     Path((id, name)): Path<(i64, String)>,
     Json(body): Json<NewSecret>,
 ) -> Result<Response, ApiError> {
-    let value = named(&secrets::ORG_NAMES, &name, &body)?;
     let db = app.db();
-    known_org(&db, id)?;
+    let org = known_org(&db, id)?;
+    let value = named(secrets::org_names(sources::provider_of(&org)), &name, &body)?;
     app.secrets.set(&db, Some(id), &name, value)?;
     // The new status, not the value: this response goes straight back to a browser.
     Ok(Json(app.secrets.status(&db, Some(id))?).into_response())
@@ -420,12 +458,14 @@ fn named<'a>(allowed: &[&str], name: &str, body: &'a NewSecret) -> Result<&'a st
     if !allowed.contains(&name) {
         // Named against this scope, not against every secret there is: "anthropic" is a
         // real key and putting it on an org is still the wrong place for it.
+        let expected = if allowed.is_empty() {
+            "this org's source takes no key".to_string()
+        } else {
+            format!("expected one of {}", allowed.join(", "))
+        };
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            format!(
-                "unknown secret {name} here; expected one of {}",
-                allowed.join(", ")
-            ),
+            format!("unknown secret {name} here; {expected}"),
         ));
     }
     let value = body.value.trim();
@@ -444,7 +484,15 @@ async fn test_key(State(app): State<App>, Path(id): Path<i64>) -> Result<Respons
     // network while holding the database.
     let key = {
         let db = app.db();
-        known_org(&db, id)?;
+        let org = known_org(&db, id)?;
+        // An org whose source holds no key has no connection to test, and must not borrow
+        // one from the environment that was set for some other org's provider.
+        if secrets::org_names(sources::provider_of(&org)).is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "this org's source takes no key, so there is no connection to test",
+            ));
+        }
         app.secrets.get(&db, Some(id), "vapi")?
     };
     let Some(key) = key else {
@@ -687,9 +735,9 @@ impl From<ask::Error> for ApiError {
 
 /// Checked before a secret is written or read, so a typo'd org id is a 404 rather than a
 /// secret quietly filed under an org that does not exist.
-fn known_org(db: &Db, id: i64) -> Result<(), ApiError> {
+fn known_org(db: &Db, id: i64) -> Result<Org, ApiError> {
     match db.org_by_id(id)? {
-        Some(_) => Ok(()),
+        Some(org) => Ok(org),
         None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             format!("no org {id}"),

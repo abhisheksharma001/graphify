@@ -1,5 +1,5 @@
 use graphify::db::Db;
-use graphify::secrets::{Secrets, Status, BRAIN_NAMES, GLOBAL_NAMES, ORG_NAMES};
+use graphify::secrets::{org_names, Secrets, Status, BRAIN_NAMES, GLOBAL_NAMES};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use tempfile::TempDir;
@@ -118,7 +118,7 @@ fn an_unset_secret_is_none_and_reports_unset() {
 
     assert!(f.secrets.get(&f.db, Some(1), "vapi").unwrap().is_none());
     let status = f.secrets.status(&f.db, Some(1)).unwrap();
-    assert_eq!(status.len(), ORG_NAMES.len());
+    assert_eq!(status.len(), org_names("vapi").len());
     assert!(status.iter().all(|s| !s.set && s.last4.is_none()));
 }
 
@@ -233,11 +233,14 @@ fn typesafe_is_an_installs_key_and_not_an_orgs() {
         "typesafe is not a key this install stores, so Settings has no field for it: \
          {GLOBAL_NAMES:?}"
     );
-    assert!(
-        !ORG_NAMES.contains(&"typesafe"),
-        "typesafe is on an org, which is one key per client for an account we bill once: \
-         {ORG_NAMES:?}"
-    );
+    for provider in graphify::sources::PROVIDERS {
+        let names = org_names(provider);
+        assert!(
+            !names.contains(&"typesafe"),
+            "typesafe is on a {provider} org, which is one key per client for an account we \
+             bill once: {names:?}"
+        );
+    }
     assert_eq!(graphify::secrets::env_var("typesafe"), Some("TYPESAFE_API_KEY"));
 
     // Unset, it still has a row on the install's status: the settings screen can only

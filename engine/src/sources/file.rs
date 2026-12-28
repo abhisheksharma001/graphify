@@ -12,6 +12,9 @@ use crate::source::{Catalog, Pending, Record, Scope, Source, Window};
 /// What `orgs.provider` holds for an org that is filled by import.
 pub const NAME: &str = "file";
 
+/// A file has no account to read, so an org filled from one holds no key.
+pub const KIND: super::Kind = super::Kind { provider: NAME, secrets: &[] };
+
 pub struct File;
 
 impl Source for File {

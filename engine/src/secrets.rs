@@ -21,8 +21,13 @@ use std::path::{Path, PathBuf};
 /// The secrets graphify knows how to hold, split by who owns them. Every name lives at
 /// exactly one scope, and `status` reports each list in the order it is written here.
 ///
-/// A Vapi key is a client's, so each org has its own.
-pub const ORG_NAMES: [&str; 1] = ["vapi"];
+/// A provider key is a client's, so each org has its own — and only its own provider's
+/// (S-103): the names an org may hold are the ones its source declares, so an org filled
+/// from a file can be handed no key at all, and a key for one platform cannot be parked on
+/// an org that reads another.
+pub fn org_names(provider: &str) -> &'static [&'static str] {
+    crate::sources::secret_names(provider)
+}
 
 /// The install's own keys, stored with `org_id NULL`: one account is billed for them and
 /// every org's work spends them, so a copy per org would be three places to rotate the
@@ -163,10 +168,14 @@ impl Secrets {
     /// names for an org, the install's for `None`. Reports what `get` would return, so a
     /// key supplied only by the environment still reads as set.
     pub fn status(&self, db: &Db, org_id: Option<i64>) -> Result<Vec<Status>> {
-        let names: &[&str] = if org_id.is_some() {
-            &ORG_NAMES
-        } else {
-            &GLOBAL_NAMES
+        let names: &[&str] = match org_id {
+            Some(id) => {
+                let org = db
+                    .org_by_id(id)?
+                    .ok_or_else(|| anyhow::anyhow!("no org with id {id}"))?;
+                org_names(crate::sources::provider_of(&org))
+            }
+            None => &GLOBAL_NAMES,
         };
         names
             .iter()
