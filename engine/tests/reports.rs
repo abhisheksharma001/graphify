@@ -159,8 +159,32 @@ fn twilio() -> Sample {
     }
 }
 
+/// The three sessions in `fixtures/livekit_sessions.json`, the first with the transcript
+/// in `fixtures/livekit_transcript.json` beside it. Both are hand-written from the
+/// vendor's published client and no account was read to make them (S-125): this holds the
+/// mapping to its declaration, and says nothing about what the live service sends.
+fn livekit() -> Sample {
+    let read = |text: &str| -> Vec<Value> {
+        serde_json::from_str::<Value>(text).unwrap()["items"].as_array().unwrap().clone()
+    };
+    let sessions = read(include_str!("fixtures/livekit_sessions.json"));
+    let heard = read(include_str!("fixtures/livekit_transcript.json"));
+    let calls = sessions
+        .iter()
+        .map(|session| {
+            let heard = (session["sessionId"] == "RM_synthFull01").then_some(heard.as_slice());
+            sources::livekit::record(session, heard, 1).unwrap().call
+        })
+        .collect();
+    Sample {
+        provider: "livekit",
+        reports: sources::livekit::Livekit::at("http://unused.invalid", "t", "p").reports(),
+        calls,
+    }
+}
+
 fn samples() -> Vec<Sample> {
-    vec![vapi(), file(), elevenlabs(), bland(), twilio()]
+    vec![vapi(), file(), elevenlabs(), bland(), twilio(), livekit()]
 }
 
 fn names(fields: impl IntoIterator<Item = Field>) -> Vec<&'static str> {

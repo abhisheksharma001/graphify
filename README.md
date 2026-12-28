@@ -21,6 +21,7 @@ These sources are built today, and they fill the same dashboard:
 | **A file of calls** | `graphify import --org NAME --file PATH` reads call records you already have | nothing: no key, no network |
 | **ElevenLabs Agents** | `graphify sync --org NAME` pulls your conversations over ElevenLabs' API, with GET requests only. **This connector has never been run against the live service**: it was written from the vendor's published SDK, not from a real account | an ElevenLabs API key |
 | **Twilio Voice** (the telephony leg) | `graphify sync --org NAME` pulls the account's call records over Twilio's API, with GET requests only: when a call was, how long, how it ended and what the connection was charged — no transcript, tool calls, latency or model cost. **This connector has never been run against the live service**: it was written from Twilio's published API description and is tested on synthetic fixtures | a Twilio account SID and auth token |
+| **LiveKit Cloud** | `graphify sync --org NAME` pulls a project's sessions and their transcripts over LiveKit Cloud's API, with GET requests only. **This connector has never been run against the live service**: it was written from the vendor's published command-line client, not from a real account | a LiveKit Cloud session token and the project's id |
 
 About the ElevenLabs connector, plainly: it has never been run against the live service.
 Nobody has read a real account with it. It was written from the types in the vendor's own
@@ -32,6 +33,22 @@ A cost is stored in dollars when ElevenLabs reports a fiat amount and in ElevenL
 credits otherwise, never converted; no recording is fetched or linked; latency, the parts
 of a cost and token counts are not reported. What it stores, what it leaves out and why
 are in `docs/spec.md` under S-120.
+
+About the LiveKit Cloud connector, plainly: it has never been run against the live service.
+Nobody has read a real project with it. It was written from the source of LiveKit's own
+published command-line client and is tested against hand-written, synthetic responses,
+so the first sync of a real project is also its first real test, and it may fail — check
+what it shows against LiveKit's own dashboard before relying on it. To try it, add an org
+on the Settings page with the source `livekit` (it is listed by that id) and fill its two
+fields: `livekit key` takes a session token and `livekit_project key` the project's id.
+The token is the `session_token` LiveKit's CLI stores after `lk cloud auth`. LiveKit
+says such a sign-in lasts 30 days, graphify cannot renew it, and reading transcripts
+needs a project admin. A first sync reads the last 24 hours, which is what LiveKit lists
+when it is given no range; `--since DATE` reaches further back. It stores what a session
+and its transcript carry — when a call started and ended, what was said, which tools
+were called and how long each reply took — and nothing else: no cost, no ended reason,
+no recording. What it stores, what it leaves out and why are in `docs/spec.md` under
+S-125.
 
 Whatever the source, every chart reads the same normalised columns, and a value
 the source did not report shows as "—", never as 0.

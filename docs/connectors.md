@@ -23,6 +23,7 @@ writing another; the others are here so that nobody mistakes them for a model to
   `graphify import` first.
 - **ElevenLabs Agents**, a pull connector in a directory of its own (S-120): `engine/src/sources/elevenlabs/client.rs` (the client), `engine/src/sources/elevenlabs/record.rs` (the mapping), `engine/src/sources/elevenlabs/mod.rs` (the `Source`), `engine/tests/elevenlabs.rs` (the tests). **It has never been run against the live service.** It was written from the vendor's published SDK without the probe below, and its fixture is hand-written. Read it for how the pieces are laid out, not as evidence about that platform, and not as the way to start a connector.
 - **Twilio Voice**, a pull connector for the telephony leg (S-121): `engine/src/twilio.rs` (the client), `engine/src/sources/twilio.rs` (the mapping and the `Source`), `engine/tests/twilio.rs` (the tests). It takes a pair of secrets, each with its own environment override, and declares no transcript, tools, latency or model cost. **It has never been run against the live service.** It was written from the vendor's published OpenAPI document without the probe below, and its fixtures are hand-written. Read it for how a source that reports little fits the seam, not as evidence about that platform, and not as the way to start a connector.
+- **LiveKit Cloud**, a pull connector (S-125): `engine/src/livekit.rs` (the client), `engine/src/sources/livekit.rs` (the mapping and the `Source`), `engine/tests/livekit.rs` (the tests). **It has never been run against the live service.** It was written from the vendor's published command-line client without the probe below, and its fixtures are hand-written. Read it for how a connector pages by a cursor, reads a second resource per call and holds back a call that is still being written, not as evidence about that platform, and not as the way to start a connector. It also holds two secrets where the checklist below says one.
 
 The rules a connector inherits are in `docs/spec.md`: "Must never", "The source model"
 and "Must never, per provider". Where this page and the spec disagree, the spec wins.
@@ -47,6 +48,15 @@ top. That is why every place that names one of these connectors says that it
 has never been run against the live service. None is a precedent: the rule above stands
 for the next connector, and it stands for these three until a recorded read replaces each
 one's fixtures.
+
+LiveKit Cloud (S-125) is a fourth. It was written from the
+vendor's published command-line client, because there was no account to read; its
+fixtures, `engine/tests/fixtures/livekit_sessions.json` and
+`engine/tests/fixtures/livekit_transcript.json`, are hand-written and say so in their
+first key. That is why every place that names that connector says that it
+has never been run against the live service. It is not a precedent: the rule above stands
+for the next connector, and it stands for this one until a recorded read replaces those
+fixtures.
 
 A platform whose only way to list calls is not a GET cannot be a pull connector under the
 rules as they stand. That is not something a PR decides; it needs a numbered amendment in
@@ -190,4 +200,4 @@ things are:
   item.
 - **Connectors in their own directories (S-107).** The Vapi files are still at the top of
   `engine/src/`.
-- **A second pull connector proven on a real account.** None exists. ElevenLabs Agents (S-120), Bland (S-123) and Twilio Voice (S-121) are built and have never been run against the live service; they have only ever answered a mock. The order the others are planned in, and what each is blocked on, is workstream WS-B in the spec.
+- **A second pull connector proven on a real account.** None exists. ElevenLabs Agents (S-120), Bland (S-123), Twilio Voice (S-121) and LiveKit Cloud (S-125) are built and have never been run against the live service; they have only ever answered a mock. The order the others are planned in, and what each is blocked on, is workstream WS-B in the spec.

@@ -1,0 +1,136 @@
+{
+  "_about": "SYNTHETIC. Hand-written for S-125; no LiveKit account was read to make it and none has ever answered this build. The shape is one session's transcript as livekit/livekit-cli v3.0.2 (commit b4fd651) decodes it: LivekitPublicapiObservabilityV1TranscriptGetResponse and the TranscriptItem types in pkg/public/oapi/oapi.gen.go, with pkg/public/observability_test.go as the vendor's own example of one. It belongs to session RM_synthFull01 in livekit_sessions.json. Every id, sentence, tool and number is made up. It holds each of the five kinds of item, a tool call that failed, one that never got a result, a greeting with no wait before it, and a reply with no voice figure.",
+  "items": [
+    {
+      "id": "item_synth01",
+      "timestamp": "2026-12-27T10:05:01Z",
+      "agentHandoff": { "toAgentId": "front_desk" }
+    },
+    {
+      "id": "item_synth02",
+      "timestamp": "2026-12-27T10:05:02Z",
+      "message": {
+        "role": "ROLE_AGENT",
+        "text": "Thanks for calling the clinic. How can I help?",
+        "startedSpeakingAt": "2026-12-27T10:05:02Z",
+        "stoppedSpeakingAt": "2026-12-27T10:05:05Z",
+        "llmTtftMs": 410,
+        "ttsTtfbMs": 190.5
+      }
+    },
+    {
+      "id": "item_synth03",
+      "timestamp": "2026-12-27T10:05:07.25Z",
+      "message": {
+        "role": "ROLE_USER",
+        "text": "I need to move my appointment\nto Friday.",
+        "startedSpeakingAt": "2026-12-27T10:05:07.25Z",
+        "stoppedSpeakingAt": "2026-12-27T10:05:09Z",
+        "transcriptConfidence": 0.93,
+        "endOfTurnDelayMs": 320,
+        "transcriptionDelayMs": 180,
+        "onUserTurnCompletedDelayMs": 4
+      }
+    },
+    {
+      "id": "item_synth04",
+      "timestamp": "2026-12-27T10:05:09.4Z",
+      "toolCall": {
+        "name": "find_booking",
+        "callId": "call_synth1",
+        "arguments": "{\"day\":\"friday\"}"
+      }
+    },
+    {
+      "id": "item_synth05",
+      "timestamp": "2026-12-27T10:05:09.9Z",
+      "toolResult": {
+        "name": "find_booking",
+        "callId": "call_synth1",
+        "output": "{\"slot\":\"10:30\"}"
+      }
+    },
+    {
+      "id": "item_synth06",
+      "timestamp": "2026-12-27T10:05:10.2105Z",
+      "message": {
+        "role": "ROLE_AGENT",
+        "text": "Friday at half past ten is free. Shall I book it?",
+        "e2eLatencyMs": 1210.5,
+        "llmTtftMs": 480,
+        "ttsTtfbMs": 210
+      }
+    },
+    {
+      "id": "item_synth07",
+      "timestamp": "2026-12-27T10:05:15Z",
+      "message": {
+        "role": "ROLE_USER",
+        "text": "Yes please.",
+        "endOfTurnDelayMs": 290,
+        "transcriptionDelayMs": 150
+      }
+    },
+    {
+      "id": "item_synth08",
+      "timestamp": "2026-12-27T10:05:16Z",
+      "toolCall": {
+        "name": "move_booking",
+        "callId": "call_synth2",
+        "arguments": "{\"slot\":\"10:30\"}"
+      }
+    },
+    {
+      "id": "item_synth09",
+      "timestamp": "2026-12-27T10:05:17Z",
+      "toolResult": {
+        "name": "move_booking",
+        "callId": "call_synth2",
+        "output": "slot already taken",
+        "isError": true
+      }
+    },
+    {
+      "id": "item_synth10",
+      "timestamp": "2026-12-27T10:05:17.5Z",
+      "configUpdate": { "toolsAdded": ["offer_waitlist"] }
+    },
+    {
+      "id": "item_synth11",
+      "timestamp": "2026-12-27T10:05:18Z",
+      "message": {
+        "role": "ROLE_AGENT",
+        "text": "That slot was just taken, I'm sorry.",
+        "interrupted": true,
+        "e2eLatencyMs": 890,
+        "llmTtftMs": 350
+      }
+    },
+    {
+      "id": "item_synth12",
+      "timestamp": "2026-12-27T10:05:25Z",
+      "message": {
+        "role": "ROLE_DEVELOPER",
+        "text": "Offer the waitlist."
+      }
+    },
+    {
+      "id": "item_synth13",
+      "timestamp": "2026-12-27T10:05:26Z",
+      "toolCall": {
+        "name": "offer_waitlist",
+        "callId": "call_synth3",
+        "arguments": "{}"
+      }
+    }
+  ],
+  "pageInfo": {
+    "hasMore": false,
+    "nextCursor": ""
+  },
+  "skippedRecords": 0,
+  "dataStatus": {
+    "state": "DATA_STATE_SETTLED",
+    "retryAfterSeconds": 0
+  }
+}

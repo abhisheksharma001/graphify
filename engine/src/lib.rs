@@ -19,6 +19,7 @@ pub mod import;
 pub mod jev;
 pub mod jobs;
 pub mod latency;
+pub mod livekit;
 pub mod mcp;
 pub mod notices;
 pub mod queries;

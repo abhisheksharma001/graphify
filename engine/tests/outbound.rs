@@ -33,7 +33,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// `sources/elevenlabs/client.rs` (S-120): its wire proof is in `engine/tests/elevenlabs.rs`.
 /// `bland.rs` was added by S-123; what it actually sends is watched in `engine/tests/bland.rs`.
 /// `twilio.rs` (S-121): its wire proof is in `engine/tests/twilio.rs`.
-const DATA_CONNECTORS: [&str; 4] = ["vapi.rs", "sources/elevenlabs/client.rs", "bland.rs", "twilio.rs"];
+/// `livekit.rs` (S-125): its wire proof is in `engine/tests/livekit.rs`.
+const DATA_CONNECTORS: [&str; 5] =
+    ["vapi.rs", "sources/elevenlabs/client.rs", "bland.rs", "twilio.rs", "livekit.rs"];
 
 /// The files allowed to ask an outside model for a judgement. A decision provider holds
 /// none of our data and owns nothing we could damage, so it may POST — and nothing else.

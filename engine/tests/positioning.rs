@@ -22,12 +22,12 @@ const PLANNED: [&str; 1] = ["retell"];
 const NOT_BUILT: &str = "not built";
 
 /// Connectors this build has that no real account has ever been read with (S-120,
-/// S-123, S-121). Built is true of them; anything that reads as "works" is not known, so
+/// S-123, S-121, S-125). Built is true of them; anything that reads as "works" is not known, so
 /// each may appear only in a paragraph that also says [`NEVER_RUN`] — and, where the
 /// paragraph is a table or a list, only in a row or item that says it itself. A name
 /// leaves this list when a recorded read of a real account (the probe in
 /// `docs/connectors.md`) is its fixture, not before.
-const UNPROVEN: [&str; 3] = ["elevenlabs", "bland", "twilio"];
+const UNPROVEN: [&str; 4] = ["elevenlabs", "bland", "twilio", "livekit"];
 
 /// The words a paragraph naming an unproven connector must carry.
 const NEVER_RUN: &str = "never been run against the live service";
@@ -37,7 +37,10 @@ const NEVER_RUN: &str = "never been run against the live service";
 /// only way to be sure of that is for none of them to be named.
 const SEARCH_LEVEL: [&str; 13] = [
     "synthflow",
-    "livekit",
+    // Narrowed by S-125, not dropped. LiveKit Cloud's session API has been read in the
+    // vendor's own published client and has a source, so the name alone is no longer a
+    // claim about something unread. Its agent framework has no source and stays here.
+    "livekit agents",
     "pipecat",
     "openai realtime",
     "roark",
@@ -188,7 +191,9 @@ fn the_rule_catches_what_it_is_for() {
     // The disclaimer has to be in the same paragraph as the name, not somewhere above it.
     assert_eq!(faults("Not built yet.\n\nWorks with Retell.").len(), 1);
     assert_eq!(faults("Unlike Roark, this is self-hosted.").len(), 1);
-    assert_eq!(faults("Use it with LiveKit agents (not built).").len(), 1);
+    // Two faults in one name (S-125): the agent framework is search-level, and the word in
+    // it is an unproven connector's, named here with nothing said about that.
+    assert_eq!(faults("Use it with LiveKit agents (not built).").len(), 2);
 
     // A connector nobody has run on a real account is named with that said beside it.
     assert_eq!(faults("Pulls calls from Vapi or ElevenLabs.").len(), 1);
@@ -220,6 +225,21 @@ fn the_rule_catches_what_it_is_for() {
     assert_eq!(count(format!("| ElevenLabs | {said} |\n| Twilio Voice | {said} |")), 0);
     // Still one fault, not two, for a paragraph that never says it at all.
     assert_eq!(faults("- Twilio Voice: pulls call records.").len(), 1);
+
+    // And for the connector S-125 added, held to the same sentence.
+    assert_eq!(faults("Pulls sessions from Vapi or LiveKit Cloud.").len(), 1);
+    assert_eq!(faults("Set LIVEKIT_SESSION_TOKEN and run a sync.").len(), 1);
+    assert!(faults(
+        "Pulls sessions from LiveKit Cloud; that connector has never been run against the live service."
+    )
+    .is_empty());
+    assert_eq!(faults("Never been run against the live service.\n\nPulls from LiveKit Cloud.").len(), 1);
+    assert_eq!(faults("LiveKit Cloud: not built.").len(), 1);
+    // Saying so does not make the agent framework nameable: that is still search-level.
+    assert_eq!(
+        faults("LiveKit agents: its connector has never been run against the live service.").len(),
+        1
+    );
 }
 
 /// The two lists are two different claims. A name on both would have to be called built
