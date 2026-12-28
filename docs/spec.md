@@ -9607,8 +9607,63 @@ since S-140 (`cargo test -q --test vocabulary` 10 passed — the UI names no pro
 - **The cross-org sentence is built and tested here but first drawn by S-141 and S-143**,
   the first screens with more than one org on them.
 
-### S-143 — All orgs at once ☐
+### S-143 — All orgs at once ☑
 **Depends on:** S-140. An overview across orgs (today every view is one org).
+
+**Files (as built):** `engine/src/compare.rs` (`per_bucket`, `newest_call`,
+`bucket_size`; one `now` for every org), `engine/src/queries.rs` (`stats_at`,
+`selection_of` takes the instant), `engine/tests/across.rs` (+3), `ui/src/Overview.tsx`
+(new), `ui/src/charts/OrgCalls.tsx` (new), `ui/src/App.tsx` (the All orgs tab, and the
+way from a row into that org's dashboard), `ui/src/api.ts`, `ui/src/index.css`,
+`ui/src/Overview.test.tsx` (new, 6 tests).
+
+**As built.** `/api/compare` now also carries, per org, its calls per bucket over the
+window and the instant of its newest stored call, and once for all of them the bucket
+size. The All orgs tab reads it: three tiles (orgs and the sources they are on; calls in
+the window and how many orgs had any; cost), calls over time stacked by org, and a row
+per org — source, calls, share of calls, cost, newest call stored — whose name opens that
+org's dashboard. Counts are added across orgs. Cost is added only over the orgs that
+reported one, and the tile says "over N of M orgs" and names the rest with the reason.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the cost tile sums over no org and shows the empty sum | `a total nobody contributed to is no total, not a total of nothing` |
+| 2 | an org's hue is its place among the orgs on screen | `an org keeps its hue when a filter takes its neighbours away` |
+
+**Verified:** `cargo test -q` 585 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 93 passed over 10 files. Driven in a browser: three orgs on two sources, no
+console error, no failed request.
+
+**Learned:**
+- **One reading of the clock for the whole answer.** Each org is summarised by
+  `queries::stats`, which read `Utc::now()` itself; "the last 7d" asked of two orgs a
+  millisecond apart either side of an hour is two axes, and the stack is laid by bucket
+  stamp. `stats_at(db, f, now)` takes the instant and `compare` reads it once.
+- **A missing bucket is a count of none, and that is the one place a gap may read as
+  nothing.** An org with no dated call in the window has no axis at all; its buckets are
+  absent from the response and the stack has no segment for it. The table twin writes 0
+  there because it is a count — the only kind of number on this screen that may.
+- **Three reasons a cost is not in the total, two of them said.** The org's source never
+  reports cost ("Not in this series: …"); it could and no call in the window was priced
+  ("No priced call in this window: …"); it had no calls, which is not a hole in a total
+  and gets no sentence.
+- **`newest_call` is of everything stored, not of the window.** A window with no calls
+  cannot tell a quiet org from a narrow window; the newest stored call can.
+- **Colour is the org's place in the full org list.** Narrowing to one source keeps the
+  survivors' hues. Past seven, the rest share one grey row named for the orgs in it; an
+  org with no calls in the window is left out of the legend and named under the chart.
+
+**Not done:**
+- **It is a screen of its own, not the dashboard with no org chosen.** The dashboard's
+  layout is saved per org and Patterns and Ask need exactly one; `?org=` stays required
+  there.
+- **No cross-org latency or transfer figure.** Those are per org on Compare; an average
+  across orgs on different sources is the thing S-142 forbids.
+- **The cost total assumes one unit**, as the column did when this was built. S-144 is
+  where an org in another unit leaves the sum.
+
 ### S-144 — Money that can be compared `[Rust]` ☐
 **Depends on:** S-141. `cost_currency` beside `cost`; non-USD and credits are shown in
 their own unit and excluded from cross-org sums with a note. **Must not:** convert

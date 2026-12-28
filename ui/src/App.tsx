@@ -19,6 +19,7 @@ import Dashboard from './Dashboard'
 import FilterBar from './FilterBar'
 import Login from './Login'
 import Notices from './Notices'
+import Overview from './Overview'
 import Settings from './Settings'
 import Patterns from './patterns/Patterns'
 import { initial, SETTLE_MS, toParams } from './filters'
@@ -32,10 +33,11 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Which of the three screens is showing. Not a route: graphify is one page served from
  * one binary, and a URL to a settings screen is not a thing anyone needs to share. */
-type View = 'dashboard' | 'compare' | 'patterns' | 'ask' | 'settings'
+type View = 'dashboard' | 'overview' | 'compare' | 'patterns' | 'ask' | 'settings'
 
 const TABS: Record<View, string> = {
   dashboard: 'Dashboard',
+  overview: 'All orgs',
   compare: 'Compare',
   patterns: 'Patterns',
   ask: 'Ask',
@@ -170,6 +172,18 @@ export default function App() {
           No orgs yet, so there is nothing to chart. Add one on the settings screen: a
           name and its source's key, then sync.
         </p>
+      ) : view === 'overview' ? (
+        <Overview
+          orgs={orgs}
+          sources={sources}
+          onOpen={(org) => {
+            // To that org's dashboard, with nothing left over from another org's: the
+            // source filter goes, because the org named may not be on it.
+            setFilters((f) => ({ ...f, org, provider: null, assistantIds: [] }))
+            setView('dashboard')
+          }}
+          onError={fail}
+        />
       ) : view === 'compare' ? (
         /* No filter bar: the bar above the other screens chooses one org, and this
            screen is about all of them. It has its own two controls. */

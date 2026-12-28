@@ -331,3 +331,83 @@ async fn a_filter_that_narrows_to_one_org_is_refused_by_the_comparison() {
     let (status, _) = s.get("/api/compare?window=1d&typo=1").await;
     assert_eq!(status, 400);
 }
+
+// --- S-143: all orgs at once -----------------------------------------------------------
+
+/// Every org's calls on one axis: same bucket size, same instants, so the buckets of two
+/// orgs can be laid over each other by their stamps.
+#[tokio::test]
+async fn every_org_is_bucketed_on_the_same_axis() {
+    let s = served(|db| {
+        let (pulled, filed) = two_sources(db);
+        // Three and two days back for one org; two days back and today for the other.
+        db.upsert_call(&call(pulled, "p-1", 60 * 24 * 3)).unwrap();
+        db.upsert_call(&call(pulled, "p-2", 60 * 24 * 2)).unwrap();
+        db.upsert_call(&call(pulled, "p-3", 60 * 24 * 2)).unwrap();
+        db.upsert_call(&call(filed, "f-1", 60 * 24 * 2)).unwrap();
+        db.upsert_call(&call(filed, "f-2", 1)).unwrap();
+    })
+    .await;
+
+    let (status, body) = s.get("/api/compare?window=7d").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["bucket_size"], "1d");
+
+    let stamps = |name: &str| -> Vec<String> {
+        org_named(&body, name)["per_bucket"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["bucket"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (p, f) = (stamps("pulled"), stamps("filed"));
+    assert_eq!(p, f, "two orgs asked with one window are on one axis");
+    assert_eq!(p.len(), 8, "seven days back to today, both ends included");
+
+    let total = |name: &str| -> i64 {
+        org_named(&body, name)["per_bucket"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["calls"].as_i64().unwrap())
+            .sum()
+    };
+    // Each org's buckets add up to that org's calls, and to nobody else's.
+    assert_eq!(total("pulled"), 3);
+    assert_eq!(total("filed"), 2);
+    assert_eq!(org_named(&body, "pulled")["calls"], 3);
+
+    // A day is hourly, for every org at once.
+    let (_, day) = s.get("/api/compare?window=1d").await;
+    assert_eq!(day["bucket_size"], "1h");
+}
+
+/// The newest call is the newest one stored, whatever the window: it is what tells a
+/// quiet org from a narrow window.
+#[tokio::test]
+async fn an_org_says_when_its_newest_call_was_even_outside_the_window() {
+    let s = served(|db| {
+        let (pulled, _) = two_sources(db);
+        db.upsert_call(&call(pulled, "p-old", 60 * 24 * 5)).unwrap();
+    })
+    .await;
+
+    let (_, body) = s.get("/api/compare?window=1d").await;
+    let p = org_named(&body, "pulled");
+    assert_eq!(p["calls"], 0);
+    assert_eq!(p["per_bucket"], serde_json::json!([]));
+    assert!(p["newest_call"].is_string(), "{p}");
+    // An org with nothing stored has no newest call. Not the epoch, not now.
+    assert!(org_named(&body, "filed")["newest_call"].is_null());
+}
+
+/// No orgs is an answer too: an empty list, and still the bucket size the window means.
+#[tokio::test]
+async fn a_database_with_no_orgs_compares_nothing_without_failing() {
+    let s = served(|_| {}).await;
+    let (status, body) = s.get("/api/compare?window=1d").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["orgs"], serde_json::json!([]));
+    assert_eq!(body["bucket_size"], "1h");
+}

@@ -1465,3 +1465,40 @@ thead th {
   margin: 0 0 4px;
   max-width: 46ch;
 }
+
+/* All orgs (S-143). Headline numbers in a row, each with what it was taken over. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.tile {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 14px 18px;
+}
+
+.tile-label {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.tile-value {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-detail {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.overview-orgs {
+  margin-top: 16px;
+}

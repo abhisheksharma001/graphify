@@ -44,6 +44,8 @@ const NOTHING = {
   transfers: null,
   transfer_known: 0,
   transfer_rate: null,
+  newest_call: null,
+  per_bucket: [],
 }
 
 const SUMMARIES: OrgSummary[] = [
@@ -97,7 +99,7 @@ beforeEach(() => {
       asked.push(url)
       const provider = new URL(url, 'http://x').searchParams.get('provider')
       const orgs = SUMMARIES.filter((o) => !provider || o.provider === provider)
-      return { ok: true, status: 200, json: async () => ({ orgs }) } as Response
+      return { ok: true, status: 200, json: async () => ({ bucket_size: '1d', orgs }) } as Response
     }),
   )
 })

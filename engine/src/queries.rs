@@ -341,10 +341,10 @@ fn selection(f: &Filters, floor: Option<&str>, limit: i64) -> (String, Vec<Sql>)
 
 /// The whole filtered selection as the `sel` CTE and its parameters, for a reader in
 /// another file that needs a sum this one does not take (`compare.rs`). The same floor and
-/// the same "no `last` is no limit" that `stats` uses, so a figure taken over it is about
-/// the calls `stats` counted.
-pub(crate) fn selection_of(f: &Filters) -> Result<(String, Vec<Sql>)> {
-    let floor = f.floor(Utc::now())?;
+/// the same "no `last` is no limit" that `stats_at` uses, so a figure taken over it at the
+/// same `now` is about the calls `stats_at` counted.
+pub(crate) fn selection_of(f: &Filters, now: DateTime<Utc>) -> Result<(String, Vec<Sql>)> {
+    let floor = f.floor(now)?;
     Ok(selection(f, floor.as_deref(), f.last.map_or(-1, |n| n as i64)))
 }
 
@@ -945,7 +945,14 @@ struct Point {
 }
 
 pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
-    let now = Utc::now();
+    stats_at(db, f, Utc::now())
+}
+
+/// [`stats`] as of a given instant. For a caller that asks several times and needs every
+/// answer to be about the same window on the same axis (`compare.rs`): "the last day" is
+/// measured back from `now`, and two readings of the clock either side of an hour are two
+/// different axes.
+pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats> {
     let floor = f.floor(now)?;
     // Before the selection is read, because the answer to a range too wide to chart does
     // not depend on what is in it.

@@ -303,9 +303,18 @@ export type OrgSummary = {
   /** Calls that said either way. The rate's denominator. */
   transfer_known: number
   transfer_rate: number | null
+  /** The newest call stored for the org, in or out of the window. Null when it has none. */
+  newest_call: string | null
+  /** Calls per bucket over the window. Every org's buckets are the same size and start
+   * on the same instants; an org with no bucket for an instant had no calls in it. */
+  per_bucket: { bucket: string; calls: number }[]
 }
 
-export type Comparison = { orgs: OrgSummary[] }
+export type Comparison = {
+  /** `1h` or `1d`, for every org. */
+  bucket_size: string
+  orgs: OrgSummary[]
+}
 
 export const compare = (params: URLSearchParams) => get<Comparison>('/api/compare', params)
 

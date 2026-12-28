@@ -1,4 +1,5 @@
-//! Orgs side by side (S-141): the same few numbers for every org, over one window.
+//! Orgs side by side (S-141) and all at once (S-143): the same few numbers for every org,
+//! over one window, and each org's calls along one time axis.
 //!
 //! Each org is summarised on its own and nothing here is taken across orgs. That is the
 //! point of the file rather than a limit of it: two orgs can be on two sources, and a
@@ -14,6 +15,7 @@ use crate::db::Db;
 use crate::queries::{self, Filters};
 use crate::sources;
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use rusqlite::params_from_iter;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -53,10 +55,30 @@ pub struct OrgSummary {
     pub transfer_known: i64,
     /// `transfers / transfer_known`. `None` when no call said either way.
     pub transfer_rate: Option<f64>,
+    /// When the org's newest stored call was created — of everything stored, not of the
+    /// window. It is what says an org has gone quiet, which a window with no calls in it
+    /// cannot: that is equally what a window too narrow looks like.
+    pub newest_call: Option<String>,
+    /// Calls per bucket across the window (S-143), on the axis `queries::stats` draws for
+    /// this org. Empty for an org with no dated call in the window. Every org is asked
+    /// with the same window, so the buckets are the same size and start on the same
+    /// instants; an org whose axis is shorter simply has no entry for a bucket, and a
+    /// count with no entry is none.
+    pub per_bucket: Vec<CallsIn>,
+}
+
+/// How many calls an org had in one bucket.
+#[derive(Debug, Serialize)]
+pub struct CallsIn {
+    /// The instant the bucket starts, UTC.
+    pub bucket: String,
+    pub calls: i64,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Comparison {
+    /// `1h` or `1d`: the size of every org's buckets.
+    pub bucket_size: String,
     pub orgs: Vec<OrgSummary>,
 }
 
@@ -81,21 +103,22 @@ pub fn refusal(f: &Filters) -> Option<&'static str> {
 /// Every org the filter leaves in, in the order `/api/orgs` lists them, each with its own
 /// summary over the same window.
 pub fn compare(db: &Db, f: &Filters) -> Result<Comparison> {
+    // One reading of the clock for every org. "The last 7d" is measured back from now, and
+    // orgs asked a millisecond apart either side of midnight would be on two axes.
+    let now = Utc::now();
     let mut orgs = Vec::new();
+    // The same for every org, because it is decided by the request and not by the calls:
+    // an org with none still has to be asked.
+    let mut bucket_size = None;
     for org in db.list_orgs()? {
         let provider = sources::provider_of(&org).to_string();
         if f.provider.as_ref().is_some_and(|p| *p != provider) {
             continue;
         }
-        let own = Filters {
-            org: Some(org.id),
-            since: f.since.clone(),
-            until: f.until.clone(),
-            window: f.window.clone(),
-            ..Filters::default()
-        };
-        let stats = queries::stats(db, &own)?;
-        let rates = rates(db, &own)?;
+        let own = Filters { org: Some(org.id), ..window_of(f) };
+        let stats = queries::stats_at(db, &own, now)?;
+        let rates = rates(db, &own, now)?;
+        bucket_size.get_or_insert(stats.bucket_size);
         orgs.push(OrgSummary {
             org_id: org.id,
             name: org.name,
@@ -111,9 +134,30 @@ pub fn compare(db: &Db, f: &Filters) -> Result<Comparison> {
             transfers: rates.transfers,
             transfer_known: rates.transfer_known,
             transfer_rate: rates.transfer_rate(),
+            newest_call: db.newest_call_created_at(org.id)?,
+            per_bucket: stats
+                .per_bucket
+                .into_iter()
+                .map(|b| CallsIn { bucket: b.bucket, calls: b.totals.calls })
+                .collect(),
         });
     }
-    Ok(Comparison { orgs })
+    let bucket_size = match bucket_size {
+        Some(size) => size,
+        // No org at all. The size is still the request's, so ask it of nobody.
+        None => queries::stats_at(db, &Filters { org: Some(-1), ..window_of(f) }, now)?.bucket_size,
+    };
+    Ok(Comparison { bucket_size, orgs })
+}
+
+/// The window of a filter set and nothing else of it.
+fn window_of(f: &Filters) -> Filters {
+    Filters {
+        since: f.since.clone(),
+        until: f.until.clone(),
+        window: f.window.clone(),
+        ..Filters::default()
+    }
 }
 
 /// The sums the two rates are made of. Kept apart from the rates so the division happens
@@ -140,8 +184,8 @@ impl Rates {
     }
 }
 
-fn rates(db: &Db, f: &Filters) -> Result<Rates> {
-    let (cte, params) = queries::selection_of(f)?;
+fn rates(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Rates> {
+    let (cte, params) = queries::selection_of(f, now)?;
     // SQLite's `sum` over no rows, or over nothing but NULLs, is NULL — which is the
     // answer wanted: no call said, so there is no total. `count(x)` counts the rows where
     // `x` is not NULL, so each rate's denominator is exactly the calls in its numerator.
