@@ -9918,6 +9918,48 @@ with no database (prints "not there yet", creates nothing). Brain and UI untouch
   missing. Whether `doctor` should fail a script on a finding is the owner's call.
 - **`--org NAME` / `--json`**: none.
 
+### S-165 — `doctor` reads the declared list `[Rust]` ☑
+**Depends on:** S-108, S-164. **Change:** S-164 could only measure; since S-108 each
+source declares what it can report. `doctor` prints both, as two lines that never share a
+column. **Must not:** make a request, open a source, hold a key, or write (S-164's three
+refusals, unchanged and still held by their tests).
+
+**Files (as built):** `engine/src/doctor.rs`, `engine/tests/doctor.rs` (+4, 16 in all),
+`README.md`. No dependency, no migration.
+
+**What it prints now**, per org, after `last sync`:
+- `never reports` — **declared**: the columns of `calls` not on the provider's
+  `Kind.reports`. About the source, so it is printed with no call stored. `nothing: a vapi
+  source declares it can report every column` when the list is empty; `unknown: this build
+  has no declaration for a … source` for a provider with no source here.
+- `not reported` — **measured**: columns the source *can* report that are NULL on every
+  stored call (`Org::silent()`: S-164's `unreported` minus the declared list). With no
+  calls, still "nothing is stored yet, so nothing can be said".
+- `unexpected` — only when the two disagree: a column the source declares it never
+  reports that a stored call fills.
+
+The closing sentence says which list is which and no longer says there is no declared one.
+The declaration is read from `sources::kind(provider)`, a constant; `doctor.rs` still names
+no `Source` and `the_doctor_never_has_a_key_in_its_hands` is unedited.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the measured list keeps the declared columns | `what_a_source_declares_and_what_the_calls_show_are_two_lists` |
+| 2 | a contradiction is never computed | `a_stored_value_the_source_says_it_never_reports_is_called_out` |
+| 3 | an unknown provider borrows another's declaration | `a_provider_with_no_source_has_no_declaration_and_is_not_given_one` |
+
+**Verified:** `cargo test -q` 580 passed over 35 suites; clippy clean.
+
+**Learned:** `Org.unreported` was kept as the whole measurement rather than narrowed, so
+S-164's tests stand unedited; the split is a method over it. The label had to be
+`never reports` and not `never reported` to fit the report's fourteen-character column,
+which two S-164 tests pin.
+
+**Not done:** exit status, `--org`, `--json`, and whether a key decrypts or works — all as
+S-164 left them. `tool_calls` rows and the catalog are still undeclared (S-108).
+
 ---
 
 ## WS-G — What the research justifies

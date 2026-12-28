@@ -129,8 +129,9 @@ frameworks' published packages, not on a live call.
     graphify doctor
 
 prints, for every org: its provider, whether a key for it is present, how many
-calls are stored and when the last ones arrived, and which columns are empty on
-every stored call — the ones whose charts read "—". It only reads: it makes no
+calls are stored and when the last ones arrived, and two separate lists of the
+columns whose charts read "—": what its source declares it never reports, and
+what the source can report but no stored call has. It only reads: it makes no
 request to any provider (so it says a key is *present*, not that it works),
 changes nothing in the database, and never prints a key or any part of one.
 

@@ -176,6 +176,116 @@ fn an_org_with_no_calls_says_nothing_about_what_is_reported() {
     assert!(orgs[0].unreported.is_empty());
 }
 
+// ---------------------------------------------------------------------------
+// S-165: what the source declares, and what the stored calls show. Two lists.
+// ---------------------------------------------------------------------------
+
+/// The line of the report that starts with `label`, for the org called `org`.
+fn line<'a>(text: &'a str, org: &str, label: &str) -> &'a str {
+    let from = text.find(&format!("org {org}\n")).unwrap_or_else(|| panic!("no org {org}: {text}"));
+    text[from..]
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .find(|l| l.trim_start().starts_with(label))
+        .unwrap_or_else(|| panic!("org {org} has no {label:?} line: {text}"))
+}
+
+#[test]
+fn what_a_source_declares_and_what_the_calls_show_are_two_lists() {
+    let mut f = fixture();
+    let acme = f.db.create_org("acme").unwrap();
+    demo::run(&mut f.db, chrono::Utc::now()).unwrap();
+    f.db.upsert_call(&Call { cost: Some(0.5), ..call("c1", acme) }).unwrap();
+    drop(f.db);
+
+    let orgs = doctor::run(&f.path).unwrap().orgs.unwrap();
+    let (acme, demo) = (&orgs[0], &orgs[1]);
+
+    // Declared: a file has no key for a component latency, on any call there will ever be.
+    let never = demo.never.as_ref().expect("the file source declares what it reports");
+    assert!(never.iter().any(|c| c == "lat_model_avg_ms"), "{never:?}");
+    assert!(!never.iter().any(|c| c == "recording_url" || c == "cost"), "{never:?}");
+    // Measured: a file can carry a recording URL, and no demo call does.
+    let silent = demo.silent();
+    assert!(silent.contains(&"recording_url"), "{silent:?}");
+    // And the two do not overlap: a column the source cannot fill is not "could have".
+    assert!(!silent.iter().any(|c| never.iter().any(|n| n == c)), "{silent:?} / {never:?}");
+    assert!(demo.contradicted.is_empty(), "{:?}", demo.contradicted);
+
+    // A source that declares every column never-reports nothing, and everything empty is
+    // then something it could have said.
+    assert_eq!(acme.never.as_deref(), Some(&[][..]));
+    assert!(acme.silent().contains(&"transcript"));
+
+    let text = said(&mut graphify(&f.path));
+    let declared = line(&text, "demo", "never reports");
+    assert!(declared.contains("lat_model_avg_ms"), "{declared}");
+    assert!(declared.contains("file") && declared.contains("declares"), "{declared}");
+    assert!(!declared.contains("recording_url"), "{declared}");
+    let measured = line(&text, "demo", "not reported");
+    assert!(measured.contains("recording_url"), "{measured}");
+    assert!(!measured.contains("lat_model_avg_ms"), "{measured}");
+    assert!(measured.contains(&format!("on any of the {} stored calls", demo::CALLS)), "{measured}");
+    assert!(line(&text, "acme", "never reports").contains("nothing"), "{text}");
+
+    // The closing sentence says which list is which, and no longer says there is no
+    // declared one.
+    assert!(!text.contains("It is not a list the source declares"), "{text}");
+    assert!(text.contains("\"Never reports\" is what the source declares"), "{text}");
+    assert!(text.contains("\"Not reported\" is read off the calls stored"), "{text}");
+}
+
+/// A declaration is about the source, so it does not wait for a call to arrive. The
+/// measurement does.
+#[test]
+fn the_declared_list_is_shown_before_any_call_is_stored() {
+    let f = fixture();
+    f.db.create_org_as("sheet", "file").unwrap();
+    drop(f.db);
+
+    let text = said(&mut graphify(&f.path));
+    assert!(line(&text, "sheet", "never reports").contains("lat_model_avg_ms"), "{text}");
+    assert!(line(&text, "sheet", "not reported").contains("nothing is stored yet"), "{text}");
+}
+
+/// A provider this build has no source for has declared nothing, which is not the same as
+/// declaring that it reports everything.
+#[test]
+fn a_provider_with_no_source_has_no_declaration_and_is_not_given_one() {
+    let f = fixture();
+    let later = f.db.create_org_as("later", "somewhere-else").unwrap();
+    f.db.upsert_call(&Call { cost: Some(1.0), ..call("a", later) }).unwrap();
+    drop(f.db);
+
+    let orgs = doctor::run(&f.path).unwrap().orgs.unwrap();
+    assert_eq!(orgs[0].never, None);
+    // With nothing declared, everything empty is still listed as measured.
+    assert!(orgs[0].silent().contains(&"transcript"));
+
+    let text = said(&mut graphify(&f.path));
+    assert!(line(&text, "later", "never reports").contains("no declaration"), "{text}");
+}
+
+/// The two lists disagreeing is what a doctor is for: a stored call that fills a column
+/// its source says it never reports is said out loud, not folded into either list.
+#[test]
+fn a_stored_value_the_source_says_it_never_reports_is_called_out() {
+    let f = fixture();
+    let sheet = f.db.create_org_as("sheet", "file").unwrap();
+    f.db.upsert_call(&Call { lat_model_avg_ms: Some(120.0), ..call("a", sheet) }).unwrap();
+    f.db.upsert_call(&call("b", sheet)).unwrap();
+    drop(f.db);
+
+    let orgs = doctor::run(&f.path).unwrap().orgs.unwrap();
+    assert_eq!(orgs[0].contradicted, ["lat_model_avg_ms"]);
+
+    let text = said(&mut graphify(&f.path));
+    let odd = line(&text, "sheet", "unexpected");
+    assert!(odd.contains("lat_model_avg_ms"), "{odd}");
+    assert!(!said(&mut graphify(&fixture().path)).contains("unexpected"));
+}
+
 #[test]
 fn an_org_on_a_provider_this_build_does_not_know_is_said_so() {
     let f = fixture();

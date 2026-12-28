@@ -1,8 +1,10 @@
 //! `graphify doctor`: what this install holds, org by org, without changing any of it.
 //!
 //! For each org: which provider it is on, whether a key for it is present, how many calls
-//! are stored and when the last ones arrived, and which columns hold nothing on any of
-//! them. It answers "why is this chart empty" before anybody opens the dashboard.
+//! are stored and when the last ones arrived, and — as two separate lists (S-165) — which
+//! columns its source *declares* it never reports, and which columns the source could
+//! fill but no stored call has. It answers "why is this chart empty" before anybody opens
+//! the dashboard, and says which kind of empty it is.
 //!
 //! Three things it does not do, each on purpose and each held by `engine/tests/doctor.rs`:
 //!
@@ -49,8 +51,30 @@ pub struct Org {
     /// When calls were last written for this org, by a sync or an import.
     pub last_written: Option<String>,
     /// Columns that are NULL on every stored call, in the table's own order. Empty when
-    /// no call is stored: with nothing to read, nothing can be said.
+    /// no call is stored: with nothing to read, nothing can be said. A measurement, and
+    /// it includes the columns on `never`.
     pub unreported: Vec<String>,
+    /// Columns this org's source declares it never reports (S-108), in the table's own
+    /// order. A statement about the source, so it is known with no call stored. `None`
+    /// when this build has no source for the provider, and so no declaration to read —
+    /// which is not a declaration that it reports everything.
+    pub never: Option<Vec<String>>,
+    /// Columns on `never` that a stored call fills all the same. The declaration and the
+    /// rows disagreeing: a row written by an older build, or by something other than
+    /// the source.
+    pub contradicted: Vec<String>,
+}
+
+impl Org {
+    /// Columns the source could have filled and no stored call has: `unreported` without
+    /// what is on `never`. Where nothing is declared, all of `unreported`.
+    pub fn silent(&self) -> Vec<&str> {
+        self.unreported
+            .iter()
+            .filter(|c| !self.never.as_ref().is_some_and(|never| never.contains(c)))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 /// Whether the org's key is there. Never the key, and never any part of it.
@@ -100,14 +124,34 @@ pub fn run(path: &Path) -> Result<Report> {
             [id],
             |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        let unreported = if calls == 0 {
+            Vec::new()
+        } else {
+            unreported(&conn, id, &columns)?
+        };
+        // The declaration is read off the provider's description, which is a constant: no
+        // source is opened and nothing is asked of anybody.
+        let never: Option<Vec<String>> = sources::kind(&provider).map(|kind| {
+            columns
+                .iter()
+                .filter(|c| !kind.reports.iter().any(|field| field.column() == c.as_str()))
+                .cloned()
+                .collect()
+        });
+        let contradicted = match &never {
+            Some(never) if calls > 0 => never
+                .iter()
+                .filter(|c| !unreported.contains(c))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
         orgs.push(Org {
             known: sources::PROVIDERS.contains(&provider.as_str()),
             key: key(&conn, id, &provider)?,
-            unreported: if calls == 0 {
-                Vec::new()
-            } else {
-                unreported(&conn, id, &columns)?
-            },
+            unreported,
+            never,
+            contradicted,
             name,
             provider,
             calls,
@@ -203,12 +247,13 @@ impl fmt::Display for Report {
         for org in orgs {
             write!(f, "\n{org}")?;
         }
-        if orgs.iter().any(|o| o.calls > 0) {
+        if !orgs.is_empty() {
             write!(
                 f,
-                "\n\"Not reported\" is read off the calls stored: a column that is empty on \
-                 every one of them. It is not a list the source declares, and a chart over \
-                 such a column shows \"—\"."
+                "\n\"Never reports\" is what the source declares it cannot report, on any \
+                 call, whatever is stored. \"Not reported\" is read off the calls stored: a \
+                 column the source can fill and that is empty on every one of them. A chart \
+                 over either shows \"—\"."
             )?;
         }
         Ok(())
@@ -240,18 +285,53 @@ impl fmt::Display for Org {
             if imported { "import" } else { "sync  " },
             self.last_written.as_deref().unwrap_or("never")
         )?;
+        // Declared: about the source, and said whether or not a call is stored.
+        match &self.never {
+            None => writeln!(
+                f,
+                "  never reports unknown: this build has no declaration for a {} source",
+                self.provider
+            )?,
+            Some(never) if never.is_empty() => writeln!(
+                f,
+                "  never reports nothing: a {} source declares it can report every column",
+                self.provider
+            )?,
+            Some(never) => writeln!(
+                f,
+                "  never reports a {} source declares it cannot report: {}",
+                self.provider,
+                never.join(", ")
+            )?,
+        }
+        // Measured: about the rows, and only sayable once there are some.
+        let silent = self.silent();
+        let can = if self.never.is_some() { ", though the source can" } else { "" };
         if self.calls == 0 {
-            writeln!(f, "  not reported  nothing is stored yet, so nothing can be said")
-        } else if self.unreported.is_empty() {
-            writeln!(f, "  not reported  nothing: every column is filled on at least one call")
+            writeln!(f, "  not reported  nothing is stored yet, so nothing can be said")?;
+        } else if silent.is_empty() {
+            writeln!(
+                f,
+                "  not reported  nothing: every column the source can report is filled on \
+                 at least one call"
+            )?;
         } else {
             writeln!(
                 f,
-                "  not reported  on any of the {} stored calls: {}",
+                "  not reported  on any of the {} stored calls{can}: {}",
                 self.calls,
-                self.unreported.join(", ")
-            )
+                silent.join(", ")
+            )?;
         }
+        if !self.contradicted.is_empty() {
+            writeln!(
+                f,
+                "  unexpected    filled on a stored call, though the source declares it \
+                 never reports them: {}",
+                self.contradicted.join(", ")
+            )?;
+        }
+        Ok(())
     }
 }
 
