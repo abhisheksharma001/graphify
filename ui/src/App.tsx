@@ -196,6 +196,7 @@ export default function App() {
           <Patterns
             key={filters.org}
             org={filters.org}
+            orgs={orgs}
             source={sourceOf(orgs.find((o) => o.id === filters.org), sources)}
             assistants={assistants}
             query={query}

@@ -14,7 +14,7 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as api from '../api'
-import type { Assistant, Call, Pattern, Source, Stats } from '../api'
+import type { Assistant, Call, Org, Pattern, Source, Stats } from '../api'
 import CallTable from '../CallTable'
 import PatternChart from '../charts/pattern'
 import { SETTLE_MS } from '../filters'
@@ -23,6 +23,7 @@ import { patternPdf } from '../pdf'
 import type { Pair } from '../pdf'
 import PdfButton from '../pdf/Button'
 import Editor from './Editor'
+import Elsewhere from './Elsewhere'
 import List from './List'
 import Wizard from './Wizard'
 
@@ -38,6 +39,7 @@ type Detail = { pattern: number; of: string; stats: Stats; calls: Call[] }
 
 export default function Patterns({
   org,
+  orgs = [],
   source,
   assistants,
   query,
@@ -46,6 +48,8 @@ export default function Patterns({
   onError,
 }: {
   org: number
+  /** Every org, for the one thing here that reaches past this one: copying a pattern. */
+  orgs?: Org[]
   /** What this org's calls come from, or null while that is not known. The wizard's first
    * step is built from it. */
   source: Source | null
@@ -224,6 +228,12 @@ export default function Patterns({
             )}
 
             <Editor pattern={showing} onChanged={() => setChanged((n) => n + 1)} />
+            <Elsewhere
+              pattern={showing}
+              orgs={orgs}
+              onChanged={() => setChanged((n) => n + 1)}
+              onError={onError}
+            />
           </div>
         )}
       </div>

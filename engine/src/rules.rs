@@ -549,7 +549,7 @@ fn rejected(db: &Db, pattern_id: i64) -> Result<HashSet<String>> {
 }
 
 /// Every call in the org, with the six columns a rule can read and its tool calls.
-fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
+pub(crate) fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
     let conn = db.conn();
     let mut stmt = conn.prepare(
         "SELECT id, transcript, ended_reason, ended_group, transferred, duration_s

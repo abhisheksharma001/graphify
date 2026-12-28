@@ -4,6 +4,7 @@
 pub mod ask;
 pub mod assistants;
 pub mod auth;
+pub mod copy;
 pub mod csv;
 pub mod db;
 pub mod decide;

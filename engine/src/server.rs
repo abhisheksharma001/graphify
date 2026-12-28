@@ -11,6 +11,7 @@
 
 use crate::ask;
 use crate::auth::{self, Auth};
+use crate::copy;
 use crate::db::{Db, Org};
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
@@ -234,6 +235,12 @@ pub fn router(app: App) -> Router {
         .route("/api/patterns", get(list_patterns))
         .route("/api/patterns/{id}", put(update_pattern))
         .route("/api/patterns/{id}/apply", post(apply_pattern))
+        // S-152. `copy` is free. `check` starts a labelling job, which parks on its price
+        // like any other and is answered through `/api/jobs/{id}/go`; `agreement` writes
+        // down what a finished one measured, and is free again.
+        .route("/api/patterns/{id}/copy", post(copy_pattern))
+        .route("/api/patterns/{id}/check", post(check_pattern))
+        .route("/api/patterns/{id}/agreement", post(record_agreement))
         // Not a job route, though both of the things that push to it are job failures:
         // this is the whole product's "something went wrong where you could not see it",
         // and the banner that reads it is on every screen.
@@ -832,6 +839,14 @@ fn start(
 /// ask box does not forward a body: the engine builds that request itself, out of the
 /// statistics and the sample it just priced.
 fn spawn(app: &App, kind: Kind, org: i64, body: &Value) -> Result<Response, ApiError> {
+    let id = spawn_id(app, kind, org, body)?;
+    // 202: the row exists and the child is starting. Everything after this is read through
+    // `GET /api/jobs/{id}`.
+    Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "status": jobs::RUNNING }))).into_response())
+}
+
+/// [`spawn`], for a caller with something of its own to say beside the job's id.
+fn spawn_id(app: &App, kind: Kind, org: i64, body: &Value) -> Result<i64, ApiError> {
     {
         let db = app.db();
         known_org(&db, org)?;
@@ -854,9 +869,7 @@ fn spawn(app: &App, kind: Kind, org: i64, body: &Value) -> Result<Response, ApiE
         org,
         body,
     )?;
-    // 202: the row exists and the child is starting. Everything after this is read through
-    // `GET /api/jobs/{id}`.
-    Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "status": jobs::RUNNING }))).into_response())
+    Ok(id)
 }
 
 // --- the ask box ----------------------------------------------------------------------
@@ -1187,6 +1200,110 @@ async fn apply_pattern(State(app): State<App>, Path(id): Path<i64>) -> Result<Re
             format!("pattern {id} has no rule to run yet"),
         )),
     }
+}
+
+// --- a pattern in another org (S-152) --------------------------------------------------
+
+impl From<copy::Refused> for ApiError {
+    fn from(e: copy::Refused) -> Self {
+        match e {
+            copy::Refused::Missing(m) => ApiError::new(StatusCode::NOT_FOUND, m),
+            copy::Refused::Bad(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
+            copy::Refused::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
+            copy::Refused::Failed(e) => e.into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyTo {
+    /// The org the copy is for.
+    org: i64,
+}
+
+/// Write a pattern's definition into another org and count it there. Free, and it starts
+/// nothing: the copy's agreement is unmeasured until somebody asks for a check.
+async fn copy_pattern(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<CopyTo>,
+) -> Result<Response, ApiError> {
+    let mut db = app.db();
+    let made = copy::copy(&mut db, id, body.org)?;
+    let pattern = db.pattern(made.id)?.as_ref().map(|p| pattern_json(p, None));
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "pattern": pattern,
+            "matched": made.matched,
+            "of": made.of,
+            "warnings": made.warnings,
+        })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRequest {
+    model: String,
+    max_usd: f64,
+    /// How many of the org's newest calls to read.
+    last: Option<usize>,
+}
+
+/// Start a check of a pattern's rule against its own org's calls.
+///
+/// This is a labelling job and nothing more: the engine builds the request from the
+/// pattern's own criterion and plan, and the job parks on its price exactly as the
+/// wizard's does. Nothing is read until `POST /api/jobs/{id}/go`.
+async fn check_pattern(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<CheckRequest>,
+) -> Result<Response, ApiError> {
+    let check = {
+        let db = app.db();
+        copy::check(&db, id, &copy::Ask { model: &body.model, max_usd: body.max_usd, last: body.last })?
+    };
+    let job = spawn_id(&app, Kind::Label, check.org_id, &check.body)?;
+    // The number of calls the price is for goes beside the job, because the button that
+    // carries the price says how many it will read.
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "id": job, "status": jobs::RUNNING, "calls": check.calls })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Measured {
+    /// The finished labelling job to measure against.
+    job: i64,
+}
+
+/// Write down what a finished check measured: the rule against the labels, on this org's
+/// calls. Free; the labels were paid for by the go.
+async fn record_agreement(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<Measured>,
+) -> Result<Response, ApiError> {
+    let mut db = app.db();
+    let r = copy::record(&mut db, id, body.job)?;
+    let pattern = db.pattern(id)?.as_ref().map(|p| pattern_json(p, None));
+    Ok(Json(json!({
+        "agreement": r.agreement,
+        "agreed": r.agreed,
+        "of": r.of,
+        "matched_by_rule": r.matched_by_rule,
+        "matched_by_model": r.matched_by_model,
+        "gone": r.gone,
+        "pattern": pattern,
+    }))
+    .into_response())
 }
 
 fn known_pattern(db: &Db, id: i64) -> Result<(), ApiError> {

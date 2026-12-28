@@ -1433,3 +1433,31 @@ thead th {
   align-items: baseline;
   gap: 12px;
 }
+
+/* A pattern and the orgs it was not learned on (S-152). The editor's own layout, so the
+ * three cards under a pattern read as one column of the same thing. */
+.elsewhere .settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 14px 0 6px;
+}
+
+.elsewhere .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 6px;
+}
+
+/* The one button here that spends, weighted as the wizard's is and for its reason. */
+.elsewhere button.go {
+  font-weight: 600;
+  padding: 7px 12px;
+}
+
+.elsewhere button:disabled {
+  color: var(--ink-muted);
+  border-color: var(--grid);
+  cursor: not-allowed;
+}

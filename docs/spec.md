@@ -9549,9 +9549,83 @@ by about 130 input tokens per call and stays a ceiling.
 **Break:** the provider comparison removed from `portability` →
 `the_warning_is_for_a_providers_codes_on_another_providers_calls_and_nothing_else` and
 `rule_check_is_quiet_when_there_is_nothing_to_say`.
-### S-152 — Copy a pattern to another org ☐
+### S-152 — Copy a pattern to another org `[Rust]` ☑
 **Depends on:** S-151. Re-validated against that org's own sample (labels cost money:
 cost shown, go required); agreement recorded per org.
+
+**Files (as built):** `engine/src/copy.rs` (new: `copy`, `check`, `record`),
+`engine/src/db.rs` (`copy_pattern`, `record_agreement`, `CheckedLabel` — the only writes),
+`engine/src/server.rs` (three routes; `spawn` split so a caller can keep the job id),
+`engine/src/rules.rs` (`subjects` is `pub(crate)`), `engine/src/lib.rs`,
+`engine/tests/copy.rs` (new, 14 tests); `ui/src/patterns/Elsewhere.tsx` (new),
+`ui/src/patterns/Elsewhere.test.tsx` (new, 13 tests), `ui/src/api.ts`, `ui/src/index.css`,
+`ui/src/patterns/Patterns.tsx` and `ui/src/App.tsx` (the org list handed down).
+**No migration.** `agreement` and `sample_size` were already one figure per pattern row,
+and a pattern row is one org's: "per org" needed no column.
+
+**As built.** Three routes, and only the middle one can lead to a model.
+
+| route | does | costs |
+|---|---|---|
+| `POST /api/patterns/{id}/copy` `{org}` | one new `patterns` row in the other org, then the rule run over *that* org's calls. Answers the new pattern, `matched`/`of` there, and `warnings` | nothing: no job, no brain |
+| `POST /api/patterns/{id}/check` `{model, max_usd, last?}` | starts an ordinary `label` job over the pattern's own org's newest calls with a transcript (25 by default, 200 at most), built by the engine from the pattern's stored criterion and plan | parks on `ESTIMATE`; reads nothing until `POST /api/jobs/{id}/go` |
+| `POST /api/patterns/{id}/agreement` `{job}` | scores the stored rule against that finished job's labels and writes `pattern_labels`, `agreement`, `sample_size` on this pattern | nothing: the labels are already bought |
+
+**What crosses, and what does not.** Name, criterion, plan, rule, chart, the model's name
+and `created_at` (the screen calls it "learned on", and it was). Not `agreement` and not
+`sample_size`: both NULL on the copy, drawn "—". Not `assistant_ids` (`[]`: those ids are
+the first org's agents). Not mode or cap: a copy is `free` at the default cap whatever the
+original spends. No row of `pattern_labels` or `pattern_matches` is read or written for
+the original; the copy's matches are made by `rules::apply_one` from the other org's calls.
+A rule's phrases do cross — they are the rule — and were written from the first org's
+transcripts; the screen shows the rule above the button that copies it.
+
+**Warnings on a copy.** S-151's `portability` when the two orgs' providers differ, and
+one of this step's own: tool names in the rule that no agent and no call in the other org
+has. A tool name is an org's word, not a provider's, so two orgs on the same source can
+still disagree about it.
+
+**Decided on the owner's behalf.**
+- *Copy is free and the check is separate*, not one paid action. A copy that could only be
+  made by paying would put a model call behind "copy"; a copy that silently kept the old
+  agreement would show a figure nobody measured there. So: copy, see "—", and the check is
+  the same priced button the wizard has.
+- *The check's request is built by the engine*, from the stored pattern. The browser sends
+  a model, a cap and a count — never a criterion, a plan or call ids — so a check cannot be
+  pointed at another org's calls or another question.
+- *`agreement` is recorded only from a job that proves what it is*: kind `label`, status
+  `done`, `jobs.org_id` equal to the pattern's org, and the same criterion and plan as the
+  pattern has now. Anything else is a 409 and writes nothing. Labels bought on one org's
+  calls can therefore never be written on another org's pattern, whoever asks.
+- *A labelled call that retention took before the record* is left out of both sides of the
+  figure and counted as `gone`.
+- *Leaving the screen with a price unanswered is a no*: the parked job is stopped, having
+  read nothing, so it does not hold the engine's slot for the half hour it would wait.
+- *No `copied_from` column.* Nothing reads it yet, and it would be the one thing on the
+  copy that points back into the first org.
+
+**Known gap.** The record is a third request from the browser. A tab closed after the go
+and before it leaves paid labels in the job row and nothing on the pattern;
+`POST …/agreement {job}` with that id still records them, and is idempotent. Folding the
+record into the job's own finish is the fix and is not in this step.
+
+**Learned:** the Must-never here is mostly about ids. A call id names a call only inside
+an org, both orgs can hold the same one, and `pattern_labels` is keyed by pattern and call
+— so "the copy has its own labels" is only true if every label is checked against the
+copy's org before it is scored. The test world holds a call `shared` in both orgs, matching
+in one and not in the other, for exactly that. Second: agreement on the screen reads as a
+property of the rule, and it is a property of a rule *and a sample*; the copy card says
+"Agreement there: —" in the same sentence as the count it did measure.
+**Not evaluated against a model.** No prompt changed in this step, and no model was called
+building it: the engine tests use a shell script for a brain, and the browser run stopped
+at the price.
+
+**Break:** `Db::copy_pattern` made to carry `agreement` and `sample_size`, and the org
+comparison in `copy::record` switched off → 4 of `engine/tests/copy.rs` red
+(`a_copy_carries_the_definition_and_nothing_the_pattern_found`,
+`another_orgs_labels_are_never_recorded_on_this_orgs_pattern`,
+`a_job_that_is_not_a_finished_labelling_of_this_question_is_not_recorded`,
+`a_copy_is_free_and_its_check_reads_nothing_until_the_go`).
 ### S-153 — No provider's name in a prompt ☑
 **Depends on:** S-106. The brain's BAML and Python name no provider; a test holds it.
 

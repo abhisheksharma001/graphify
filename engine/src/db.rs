@@ -116,6 +116,15 @@ pub struct Pattern {
     pub created_at: Option<String>,
 }
 
+/// One labelled call as a check measured it: what the model said, what the rule said.
+#[derive(Debug)]
+pub struct CheckedLabel<'a> {
+    pub call_id: &'a str,
+    pub llm_match: bool,
+    pub rule_match: bool,
+    pub evidence: Option<&'a str>,
+}
+
 /// The tables keyed to a call, which a purge takes with it. Named here rather than written
 /// into one statement so there is a list to check: `engine/tests/db.rs` reads every
 /// `call_id` column out of the schema and fails, naming the table, if one is missing from
@@ -988,6 +997,81 @@ impl Db {
             "UPDATE patterns SET rule = ?2, mode = ?3, daily_cap_usd = ?4 WHERE id = ?1",
             params![id, rule, mode, daily_cap_usd],
         )?;
+        Ok(())
+    }
+
+    /// A pattern's definition, written as a new pattern in another org (S-152). Returns
+    /// the new id.
+    ///
+    /// The column list is the whole of what crosses. `assistant_ids` is the first org's
+    /// agents and means nothing in another, so the copy is for every agent; `mode` is
+    /// always free, so a copy cannot start a daily spend nobody clicked; `daily_cap_usd`
+    /// is the schema's default. `sample_size` and `agreement` are left NULL: they measure
+    /// the rule against the first org's calls, and here nothing has been measured yet —
+    /// which is not zero. No label and no match is touched: this writes one row.
+    ///
+    /// `created_at` is the original's when it has one: the screen calls that column
+    /// "learned on", and the copy was learned when the original was. `now` is only for an
+    /// original that never said.
+    pub fn copy_pattern(&self, original: &Pattern, to_org: i64, now: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO patterns (org_id, name, criterion, assistant_ids, plan, rule, chart,
+                                   model, mode, created_at)
+             VALUES (?1, ?2, ?3, '[]', ?4, ?5, ?6, ?7, 'free', ?8)",
+            params![
+                to_org,
+                original.name,
+                original.criterion,
+                original.plan,
+                original.rule,
+                original.chart,
+                original.model,
+                original.created_at.as_deref().unwrap_or(now),
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Write what a check measured (S-152): one label row per call, with what the model
+    /// said and what the rule said, and the agreement between them on the pattern.
+    ///
+    /// One row per call per pattern. A call labelled before — by an earlier check, or by
+    /// the same job recorded twice — is replaced, not doubled. Labels of calls not named
+    /// here are left alone: in the modes with a model in the loop they are what stops a
+    /// call being read twice.
+    pub fn record_agreement(
+        &mut self,
+        pattern_id: i64,
+        org_id: i64,
+        labels: &[CheckedLabel<'_>],
+        agreement: f64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for label in labels {
+            tx.execute(
+                "DELETE FROM pattern_labels
+                  WHERE pattern_id = ?1 AND org_id = ?2 AND call_id = ?3",
+                params![pattern_id, org_id, label.call_id],
+            )?;
+            tx.execute(
+                "INSERT INTO pattern_labels
+                        (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    pattern_id,
+                    org_id,
+                    label.call_id,
+                    label.llm_match,
+                    label.rule_match,
+                    label.evidence
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE patterns SET agreement = ?2, sample_size = ?3 WHERE id = ?1",
+            params![pattern_id, agreement, labels.len() as i64],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
