@@ -8820,8 +8820,105 @@ suite** (`#[path]` from `engine/tests/conformance.rs`), so it cannot rot.
   not something the kit can run; it is a review line.
 - **No connector was written with the guide.** It has been read against the two sources
   that exist; the first real third one will find what it left out.
-### S-162 — Releases ☐
+### S-162 — Releases ☐ (configured and dry-run on one platform; never run in CI; publishing waits on the owner)
 Tagged builds: binaries per platform and a container image, from CI.
+
+**Why it is still open.** Nothing has been tagged, published or released, and nothing
+here may be: the step is done when a tag has produced archives and an image, and that is
+the owner's to start. What exists is the configuration and one local dry run.
+
+**Files (as built so far):** `.github/workflows/release.yml` (new),
+`scripts/release-check.sh` (new), `scripts/package.sh` (new), `engine/tests/release.rs`
+(new, 8 tests), `.gitignore` (`dist/`), `README.md` (one line under "Planned, not
+built"). No `engine/src` change, no dependency, `Dockerfile` and `ci.yml` unedited.
+
+**What is configured.**
+- **`release.yml`** runs on a `v*` tag or by hand. `check` refuses a tag that is not `v` +
+  the version in `engine/Cargo.toml`. `binaries` builds the dashboard, then the engine
+  `--release --locked`, for four targets — `x86_64-` and `aarch64-unknown-linux-gnu`,
+  `aarch64-` and `x86_64-apple-darwin` — packs each with `scripts/package.sh`, runs the
+  packed binary's `version` where the runner can, and attaches archive + `.sha256` to the
+  run. `image` builds the existing `Dockerfile` for `linux/amd64` with `push: false`.
+- **Publishing is two more jobs and two conditions.** `publish-image` (to
+  `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`) and `publish-release` (a
+  **draft** GitHub release with the archives) run only when the ref is a `v*` tag **and**
+  the repository variable `RELEASE_PUBLISH` is exactly `true`. Until an owner sets it, a
+  tag is a dry run. The top-level token is `contents: read`; only those two jobs ask for
+  more.
+- **`scripts/package.sh <target>`** refuses a binary that does not contain the name of
+  the script the built `ui/dist/index.html` loads — i.e. one compiled without the
+  dashboard, or against an older build of it — and leaves nothing in `dist/` when it
+  refuses. The archive is the engine and the README.
+
+**Dry run (2026-12-28, this machine, linux x86_64 only).** `scripts/release-check.sh
+v0.1.0` → `0.1.0`; `pnpm install --frozen-lockfile && pnpm build`; `cargo build --release
+--locked --target x86_64-unknown-linux-gnu` (1m 20s); `scripts/package.sh
+x86_64-unknown-linux-gnu` → `dist/graphify-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
+(5.2 MB; the binary is 14.6 MB) and its `.sha256`, which `sha256sum -c` accepts. Unpacked
+elsewhere: `graphify version` → `graphify 0.1.0`; `graphify demo` wrote 240 calls;
+`graphify serve --no-open` returned the built `index.html` at `/` and the 632 KB script
+it names with a 200. The workflow file parses as YAML with the five jobs and the two
+gates where they are meant to be. `dist/` was then deleted.
+
+**Not run, and why.**
+- **The workflow itself.** There is no way to run GitHub Actions from here, so the runner
+  labels (`ubuntu-24.04-arm`; `macos-latest` building for `x86_64-apple-darwin`), the
+  action versions not already used by `ci.yml`, the artifact hand-off between jobs and
+  `gh release create` are **unexecuted**. The first "Run workflow" from a branch is the
+  real test, and it publishes nothing.
+- **The three other targets.** Only linux x86_64 was built.
+- **The container image.** A Docker daemon was started and the base image pulled, but
+  `docker build` stops at the first `pnpm install` with `SELF_SIGNED_CERT_IN_CHAIN`: this
+  machine's egress proxy re-signs TLS and a container does not trust it. Getting past
+  that means installing the machine's CA in every build stage — a different Dockerfile
+  from the one that ships — so it was not done. The Dockerfile is unchanged since S-32.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `publish-image` gated on the tag alone | `the_release_workflow_cannot_publish_without_a_tag_and_the_owners_switch` |
+| 2 | the dry-run `image` job set to `push: true` | same |
+| 3 | the top-level token given `contents: write` | same |
+| 4 | `publish-release`'s gate joined with `\|\|` | same |
+| 5 | `release-check.sh` stops comparing tag and version | `a_tag_that_is_not_the_manifests_version_is_refused` |
+| 6 | `package.sh` stops looking inside the binary | `a_binary_compiled_without_the_dashboard_is_not_packed` |
+| 7 | `package.sh` stops requiring `ui/dist` | same |
+
+**Verified:** `cargo test -q` 495 passed over 29 suites; `cargo clippy --all-targets --
+-D warnings` clean.
+
+**Learned so far:**
+- **(a) "The dashboard is in the binary" can be checked on a binary that cannot be run.**
+  Vite names its script by content hash and `build.rs` embeds `index.html` whole, so the
+  script's name is in the binary as bytes. `grep -a -F` for it proves the binary was
+  compiled against *this* `ui/dist`, on a cross-compiled target as well as a native one —
+  which matters because a build without the dashboard succeeds and serves a page saying
+  so.
+- **(b) A tag is a poor only gate while the questions below are open.** A workflow that
+  publishes on any `v*` tag is one `git push --tags` from a public release under a licence
+  file that does not exist. The second condition is a variable only an owner can set, and
+  the test refuses a publishing job that lacks either half or joins them with `||`.
+- **(c) The workflow rule reads indentation, not YAML**, because the engine has no YAML
+  parser and should not gain one for a test. It is therefore run against made-up
+  workflows as well as the real one, including a gate put on a step instead of on the job
+  that holds the write token.
+
+**Questions for the owner (each is a default in the files today, and none is decided):**
+- **R-1 Registry and name.** `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`.
+- **R-2 Platforms.** Four targets, glibc Linux and macOS. No Windows (the scheduler is
+  cron/launchd only), no musl (static Linux). The image is `linux/amd64` only; arm64
+  needs either emulation (a slow Rust build) or a second runner and a manifest merge.
+- **R-3 Licence text.** `engine/Cargo.toml` says MIT and there is **no `LICENSE` file**
+  in the repository, so an archive would ship without one. It needs the copyright line.
+- **R-4 The brain.** The archive is the engine only. Charts, sync, import and rules work
+  from it; creating a pattern from plain English needs `graphify-brain`, which today is
+  installed from source. Publishing it is a second target and is not configured.
+- **R-5 The first tag.** The manifest says `0.1.0` and the README says pre-alpha.
+- **R-6 Signing and provenance.** A `.sha256` per archive and nothing more.
+- **R-7 Draft or final.** `publish-release` creates a draft for a person to publish.
+- **To switch it on:** answer the above, set the repository variable `RELEASE_PUBLISH`
+  to `true`, push `v<version>`.
 ### S-163 — `graphify demo` `[Rust]` ☑
 **Depends on:** S-102. A synthetic, clearly labelled dataset imported into a `demo` org,
 so the dashboard can be seen with no key.

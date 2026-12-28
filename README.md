@@ -32,6 +32,10 @@ the way in for calls from any other platform:
   not made (amendment A-3 in the spec);
 - CSV import with a column mapping, a webhook receiver, and charts that compare
   sources — not built.
+- release downloads and a published container image — not built: the release
+  workflow (`.github/workflows/release.yml`) is written and has never run, and
+  nothing has been tagged or published. Today graphify is built from source or
+  with `docker compose`.
 
 Writing a connector for a platform yourself: `docs/connectors.md` has the
 checklist, a template and the conformance kit a connector has to pass.
