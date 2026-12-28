@@ -33,6 +33,9 @@ the way in for calls from any other platform:
 - CSV import with a column mapping, a webhook receiver, and charts that compare
   sources — not built.
 
+Writing a connector for a platform yourself: `docs/connectors.md` has the
+checklist, a template and the conformance kit a connector has to pass.
+
 ## Run it from source
 
 The dashboard is compiled into the engine binary, so it is built first:

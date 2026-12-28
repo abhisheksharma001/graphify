@@ -63,6 +63,7 @@ fn statements() -> Vec<(&'static str, String)> {
         ("README.md", read("README.md")),
         ("Cargo.toml description", env!("CARGO_PKG_DESCRIPTION").to_string()),
         (".claude/CLAUDE.md, first paragraph", conventions_opening()),
+        ("docs/connectors.md", read("docs/connectors.md")),
     ]
 }
 

@@ -8750,8 +8750,76 @@ No platform or product the research table marks search-level is named anywhere.
 - The README's "Run it from source" was written from the Dockerfile's build order and
   the CLI's own help, and the release build it names was run (S-162); the Settings-page
   sentence was not clicked through in a browser for this step.
-### S-161 — How to write a connector ☐
+### S-161 — How to write a connector ☑
 `docs/connectors.md`: the checklist in WS-B, a template file, the conformance kit.
+
+**Files (as built):** `docs/connectors.md` (new), `docs/templates/connector.rs` (new),
+`engine/tests/kit/mod.rs` (new — the kit), `engine/tests/conformance.rs` (new, 21 tests),
+`engine/tests/positioning.rs` (the guide joins the prose it reads), `README.md` (one
+pointer). No `engine/src` change, no dependency.
+
+**What was built, and what "the conformance kit" turned out to mean.** WS-B says each
+connector carries "the conformance tests of S-108", and S-108 is not built. The kit here
+is the half that needs no capability list: `kit::check(&source, &window, &scope)` returns
+every way a source's output breaks the seam's *shape* — id, org, `created_at` present,
+fixed-width UTC instants, no `synced_at` / `fetched_at`, group one of the eleven and never
+a reason without one, `recording_url` a URL, amounts finite and not negative, tool counts
+equal to tool rows, JSON columns that parse, and the window honoured (`last`, strictly
+after `since`, newest first). S-108 adds "fills only what it declares" to the same file.
+The template is the `Source` half of a connector for a platform called "Example" that
+does not exist, with made-up keys, and it is **compiled and run through the kit by the
+suite** (`#[path]` from `engine/tests/conformance.rs`), so it cannot rot.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the template defaults a missing price to `0.0` | `what_the_template_was_not_told_is_null_and_never_zero` |
+| 2 | the template says `false` for a transfer nobody mentioned | same |
+| 3 | the template ignores `window.since` | **nothing**, first time — see (b); then `the_template_conforms` |
+| 4 | the template ignores `window.last` | `the_template_conforms` |
+| 5 | the template names `reqwest` | `the_template_makes_no_request` |
+| 6 | the kit stops checking `synced_at` | `the_kit_catches_a_source_that_reads_the_clock` |
+| 7 | the kit stops checking `window.since` | `the_kit_catches_a_window_that_was_ignored` |
+| 8 | the Vapi source stamps `synced_at` itself | `the_vapi_source_conforms_on_its_probe_fixtures` |
+| 9 | the guide names `engine/src/sources/elsewhere.rs` | `every_file_the_guide_names_exists` |
+| 10 | the guide gains "Works for LiveKit too." | `nothing_claims_a_platform_this_build_cannot_read` |
+
+**Verified:** `cargo test -q` 463 passed over 26 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched.
+
+**Learned:**
+- **(a) The kit's own test found a hole in the kit before any source did.** The instant
+  check was "24 characters, ends in `Z`, a `.` at 19, parses as RFC 3339" — and
+  `2026-12-01 12:00:00.000Z`, with a space, passed all four: chrono's RFC 3339 parser
+  takes a space for the `T`. Such a string sorts before every `T` string regardless of
+  time, which is the exact property the check exists for. The `T` is now checked by hand.
+  The same list of bad instants would have been "obviously covered" by reading.
+- **(b) `last: 1` after a sort hides a `since` that was never applied.** Break 3 stayed
+  green because the test narrowed both ends of the window at once and the newest call
+  survived either way. The two are now asserted apart, with a call created *at* `since`
+  so that "strictly after" is what is being tested. Same family as S-101 (b): a break
+  green for the wrong reason.
+- **(c) A check with only conforming sources to read has never failed.** Every kit check
+  has a record made to break it, and `one_fault` asserts *exactly one* fault — so a
+  spoiled record that trips a second check by accident is also a red test.
+- **(d) Vapi's source passes the kit only because Vapi's own timestamps happen to be the
+  seam's shape.** `extract.rs` stores `createdAt` verbatim; nothing normalises it. True
+  on the probe fixture, and the kit now says so on every run — but it is the platform's
+  property, not the connector's.
+- **(e) "A row with no `created_at` is never purged" is a seam rule nobody had written at
+  the seam.** S-102 found it for imports. The kit applies it to every source, and the
+  template refuses a call with no time rather than storing one retention cannot see.
+
+**Not done:**
+- **S-108's half of conformance** (declared columns), and so the WS-B line "the
+  conformance tests of S-108" is still not fully satisfiable.
+- **The kit names `cost_vapi`** (as `cost_platform` in its messages). S-105's rename is a
+  one-word edit in `engine/tests/kit/mod.rs`.
+- **The guide's checklist item on keys** ("a sentinel key absent from every error") is
+  not something the kit can run; it is a review line.
+- **No connector was written with the guide.** It has been read against the two sources
+  that exist; the first real third one will find what it left out.
 ### S-162 — Releases ☐
 Tagged builds: binaries per platform and a container image, from CI.
 ### S-163 — `graphify demo` `[Rust]` ☐
