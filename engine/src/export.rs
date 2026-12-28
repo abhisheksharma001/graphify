@@ -1,0 +1,247 @@
+//! `graphify export --org NAME`: an org's calls as call records, v1, one per line (S-136).
+//!
+//! The mirror of `import`, held to it: every line this writes is checked with
+//! `import::record` before any line is written, so an export is a file the import
+//! accepts, or it is an error and no file at all.
+//!
+//! The same rules run the other way:
+//! - **Absent is NULL.** A column that is NULL is a key that is not written. No `null`,
+//!   no 0, no "".
+//! - **Nothing that record v1 cannot say is approximated.** Where a stored value has no
+//!   key — the latency summary, `slim` — or no legal spelling in one, it is left out and
+//!   the report counts it. A lossy export that says nothing is a NULL the reader believes
+//!   was never there.
+//! - **Retention.** A call older than the org keeps is not exported, whether or not the
+//!   purge has run yet: D-5 says it is gone.
+//!
+//! No request, no model, no key: this file reads `calls` and `tool_calls` and nothing
+//! else, and writes to the writer it is handed.
+
+use crate::db::Db;
+use crate::import;
+use crate::sync::MAX_KEEP_DAYS;
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Row};
+use serde_json::{json, Map, Number, Value};
+use std::fmt;
+use std::io::Write;
+
+/// The format every line declares.
+pub const SCHEMA: &str = "graphify.call/v1";
+
+#[derive(Clone, Copy)]
+enum Col {
+    Text,
+    Real,
+    Whole,
+    Flag,
+}
+
+/// The record keys that are one column each: the key, the column it is read from, and
+/// what it holds. The one place this file names a column, and the one row where key and
+/// column differ is the platform's own fee, whose column S-105 renames.
+const COLUMNS: [(&str, &str, Col); 27] = [
+    ("id", "id", Col::Text),
+    ("created_at", "created_at", Col::Text),
+    ("started_at", "started_at", Col::Text),
+    ("ended_at", "ended_at", Col::Text),
+    ("duration_s", "duration_s", Col::Real),
+    ("assistant_id", "assistant_id", Col::Text),
+    ("assistant_version", "assistant_version", Col::Text),
+    ("phone_number_id", "phone_number_id", Col::Text),
+    ("call_type", "call_type", Col::Text),
+    ("status", "status", Col::Text),
+    ("ended_reason", "ended_reason", Col::Text),
+    ("ended_group", "ended_group", Col::Text),
+    ("cost", "cost", Col::Real),
+    ("cost_stt", "cost_stt", Col::Real),
+    ("cost_llm", "cost_llm", Col::Real),
+    ("cost_tts", "cost_tts", Col::Real),
+    ("cost_platform", "cost_vapi", Col::Real),
+    ("cost_transport", "cost_transport", Col::Real),
+    ("cost_analysis", "cost_analysis", Col::Real),
+    ("llm_prompt_tokens", "llm_prompt_tokens", Col::Whole),
+    ("llm_completion_tokens", "llm_completion_tokens", Col::Whole),
+    ("llm_cached_tokens", "llm_cached_tokens", Col::Whole),
+    ("tts_characters", "tts_characters", Col::Whole),
+    ("transferred", "transferred", Col::Flag),
+    ("transfer_destination", "transfer_destination", Col::Text),
+    ("success_eval", "success_eval", Col::Text),
+    ("summary", "summary", Col::Text),
+];
+
+/// Read after `COLUMNS`, in this order: the three values that need a second look, then
+/// whether the call has a tool count at all, then whether it has any latency stored.
+const EXTRA: &str = "transcript, structured, recording_url, tool_calls IS NOT NULL, \
+     turns IS NOT NULL OR lat_turn_avg_ms IS NOT NULL OR lat_turn_p50_ms IS NOT NULL \
+     OR lat_turn_p95_ms IS NOT NULL OR lat_model_avg_ms IS NOT NULL \
+     OR lat_voice_avg_ms IS NOT NULL OR lat_transcriber_avg_ms IS NOT NULL \
+     OR lat_endpointing_avg_ms IS NOT NULL";
+
+/// What one export wrote, and what it could not.
+#[derive(Debug, Default, PartialEq)]
+pub struct Report {
+    pub org: String,
+    pub exported: usize,
+    /// Calls with latency stored. Record v1 carries the per-turn latencies, and only
+    /// their summary is kept, so there is nothing true to write under that key.
+    pub latency: usize,
+    /// Calls whose stored `structured` is not a JSON object, which is all the key takes.
+    pub structured: usize,
+    /// Calls whose stored `recording_url` is not an http(s) URL.
+    pub recording_url: usize,
+    /// Calls older than the org keeps, not yet purged. Not exported.
+    pub expired: usize,
+    /// Calls with no `created_at`, which a record cannot be without. Not exported.
+    pub undated: usize,
+    pub keep_days: i64,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = if self.exported == 1 { "" } else { "s" };
+        write!(f, "org {}: exported {} call{s}", self.org, self.exported)?;
+        let lines = [
+            (self.latency, "latency on", "record v1 carries per-turn latencies, and only their summary is stored".to_string()),
+            (self.structured, "structured on", "it is not a JSON object".to_string()),
+            (self.recording_url, "recording_url on", "it is not an http(s) URL".to_string()),
+            (self.expired, "", format!("older than the {} days this org keeps", self.keep_days)),
+            (self.undated, "", "no created_at, which a record needs".to_string()),
+        ];
+        for (n, what, why) in lines {
+            if n > 0 {
+                let space = if what.is_empty() { "" } else { " " };
+                write!(f, "\nnot exported: {what}{space}{n} call{} ({why})", if n == 1 { "" } else { "s" })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Write the org's calls to `out`, oldest first. Nothing is written unless every line is
+/// one `import` would take.
+pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
+    let Some(row) = db.org_by_name(org)? else {
+        bail!("no org named {org}");
+    };
+    let keep_days = row.keep_days.unwrap_or(MAX_KEEP_DAYS).min(MAX_KEEP_DAYS);
+    let mut report = Report {
+        org: row.name.clone(),
+        keep_days,
+        ..Report::default()
+    };
+
+    let columns: Vec<&str> = COLUMNS.iter().map(|(_, column, _)| *column).collect();
+    let sql = format!(
+        "SELECT {}, {EXTRA},
+                created_at IS NOT NULL AND julianday(created_at) < julianday('now', ?2)
+           FROM calls WHERE org_id = ?1 ORDER BY created_at, id",
+        columns.join(", ")
+    );
+    let conn = db.conn();
+    let mut calls = conn.prepare(&sql)?;
+    let mut tools = conn.prepare(
+        "SELECT name, seconds_from_start, failed, arguments, result_excerpt
+           FROM tool_calls WHERE call_id = ?1 ORDER BY rowid",
+    )?;
+
+    let mut lines = Vec::new();
+    let mut rows = calls.query(params![row.id, format!("-{keep_days} days")])?;
+    while let Some(r) = rows.next()? {
+        let n = COLUMNS.len();
+        if r.get::<_, bool>(n + 5)? {
+            report.expired += 1;
+            continue;
+        }
+        let mut rec = Map::new();
+        for (i, (key, _, col)) in COLUMNS.iter().enumerate() {
+            if let Some(value) = read(r, i, *col)? {
+                rec.insert(key.to_string(), value);
+            }
+        }
+        let id = rec.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        if !rec.contains_key("created_at") {
+            report.undated += 1;
+            continue;
+        }
+        rec.insert("schema".into(), SCHEMA.into());
+
+        if let Some(transcript) = r.get::<_, Option<String>>(n)? {
+            rec.insert("transcript".into(), transcript.into());
+        }
+        if let Some(text) = r.get::<_, Option<String>>(n + 1)? {
+            // The key takes an object. A source may have stored a string or a list there,
+            // and wrapping it in one would be a shape nobody sent.
+            match serde_json::from_str::<Value>(&text) {
+                Ok(v) if v.is_object() => {
+                    rec.insert("structured".into(), v);
+                }
+                _ => report.structured += 1,
+            }
+        }
+        if let Some(url) = r.get::<_, Option<String>>(n + 2)? {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                rec.insert("recording_url".into(), url.into());
+            } else {
+                report.recording_url += 1;
+            }
+        }
+        // A NULL count is "this source has no tool data" and stays unsaid. A count, even
+        // of zero, is a list — an empty one is a statement, and it round-trips as one.
+        if r.get::<_, bool>(n + 3)? {
+            let list = tools
+                .query_map(params![id], tool)?
+                .collect::<rusqlite::Result<Vec<Value>>>()?;
+            rec.insert("tool_calls".into(), Value::Array(list));
+        }
+        if r.get::<_, bool>(n + 4)? {
+            report.latency += 1;
+        }
+
+        let value = Value::Object(rec);
+        import::record(&value, 0)
+            .with_context(|| format!("call {id:?} is stored in a way record v1 cannot hold; nothing was exported"))?;
+        lines.push(value.to_string());
+    }
+
+    report.exported = lines.len();
+    for line in &lines {
+        writeln!(out, "{line}")?;
+    }
+    out.flush()?;
+    Ok(report)
+}
+
+fn read(r: &Row, i: usize, col: Col) -> Result<Option<Value>> {
+    Ok(match col {
+        Col::Text => r.get::<_, Option<String>>(i)?.map(Value::String),
+        Col::Real => match r.get::<_, Option<f64>>(i)? {
+            Some(n) => Some(Value::Number(
+                Number::from_f64(n).context("a stored number is not finite")?,
+            )),
+            None => None,
+        },
+        Col::Whole => r.get::<_, Option<i64>>(i)?.map(Value::from),
+        Col::Flag => r.get::<_, Option<bool>>(i)?.map(Value::Bool),
+    })
+}
+
+fn tool(r: &Row) -> rusqlite::Result<Value> {
+    let mut call = Map::new();
+    if let Some(name) = r.get::<_, Option<String>>(0)? {
+        call.insert("name".into(), name.into());
+    }
+    if let Some(at) = r.get::<_, Option<f64>>(1)? {
+        call.insert("seconds_from_start".into(), json!(at));
+    }
+    if let Some(failed) = r.get::<_, Option<bool>>(2)? {
+        call.insert("failed".into(), failed.into());
+    }
+    if let Some(arguments) = r.get::<_, Option<String>>(3)? {
+        call.insert("arguments".into(), arguments.into());
+    }
+    if let Some(result) = r.get::<_, Option<String>>(4)? {
+        call.insert("result".into(), result.into());
+    }
+    Ok(Value::Object(call))
+}

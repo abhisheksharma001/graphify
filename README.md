@@ -49,6 +49,16 @@ a column the map does not name is listed and not stored, an empty cell is "—",
 and a cell that does not read as what its key holds stops the import with the
 record and the column named. Details in `docs/spec.md` under S-130.
 
+And the same file comes back out, for a backup, another machine, or another tool:
+
+    graphify export --org my-agent > calls.jsonl
+
+One call per line, in the format the import reads; what is "—" in the dashboard
+is simply not in the line. The few things the format cannot carry are counted on
+standard error rather than approximated, and calls past the org's retention are
+not exported. A file on your disk is yours to keep or delete: graphify's 14-day
+retention does not follow it.
+
 ## Every morning
 
 One command prints the two ways a machine can run the daily sync — a crontab

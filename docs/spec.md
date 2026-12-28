@@ -8768,9 +8768,126 @@ exporters' span schemas; decide OTLP/HTTP receiver vs. a file of spans.
 confidence; cost shown, explicit go; the result is a `map.json` a person reads before any
 row is written. **Must not:** send more than the sample rows; run without a go.
 
-### S-136 — Export `[Rust]` ☐
+### S-136 — Export `[Rust]` ☑
 **Depends on:** S-102. `graphify export --org NAME` writes record v1 JSONL; an
 export-then-import round trip is a test.
+
+**Files (as built):** `engine/src/export.rs` (new), `engine/tests/export.rs` (new, 10
+tests), `engine/src/cli.rs` (`export`), `engine/src/lib.rs`, `README.md`. No new
+dependency, no migration, `db.rs` and `import.rs` unedited, `engine/tests/outbound.rs`
+unedited and green.
+
+**As built.** Records go to standard output, oldest first, one per line, each declaring
+`"schema": "graphify.call/v1"`; the report goes to standard error, so `> calls.jsonl`
+holds records and nothing else. Any org can be exported, pulled or imported. A NULL
+column is a key the line does not have. Every line is passed through `import::record`
+before the first is written: an export is a file the import takes, or it is an error
+naming the call and an empty output.
+
+**The round trip, and where it stops.** `an_export_imports_back_as_the_same_rows` imports
+four calls, exports them, imports the file into a second database and compares
+`SELECT *` over `calls` (all but `org_id` and `synced_at`) and over `tool_calls`, then
+exports the second database and compares the two files byte for byte. That holds for
+everything record v1 can say **and the database keeps**. Three things it cannot hold for,
+each left out by name and counted in the report rather than approximated:
+
+| Stored | Why it does not leave | Report line |
+|---|---|---|
+| `turns`, `lat_turn_*`, `lat_model/voice/transcriber/endpointing_avg_ms` | v1's only latency key is `turn_latencies_ms`, the per-turn list; S-102 keeps its summary and not the list, so there is nothing true to write | `not exported: latency on N calls (…)` |
+| `structured` that is not a JSON object | the key takes an object; a pulled call may hold a string or a list | `not exported: structured on N calls (…)` |
+| `recording_url` that is not http(s) | the import refuses it, and a `data:` URI is audio | `not exported: recording_url on N calls (…)` |
+
+`slim` and the `turn_latencies` blob have no key and are never read. **The latency row is
+a question for the owner, not a closed decision — see "Open" below.**
+
+**Choices the step left open:**
+- **Standard output, no `--out`.** A flag that writes a file has to decide what to do
+  with one that exists; a shell redirect already has.
+- **Retention applies on the way out.** A call older than the org's `keep_days` is not
+  exported even if no purge has run since it aged out (`not exported: N calls (older than
+  the 14 days this org keeps)`). D-5 says that call is gone; an export run before the
+  morning sync should not be a way to keep it. The export itself purges nothing — it
+  writes nothing to the database at all. What it cannot do is follow the file: a copy on
+  disk outlives retention, and the README says so.
+- **A call with no `created_at` is not exported** and is counted: a record cannot be
+  without one (S-102).
+- **`tool_calls` is written when the call has a tool count**, including `[]` for a count
+  of zero, and not at all when the count is NULL — so "no tool data", "no tools used"
+  and "tools used, outcome not reported" are still three things after a round trip.
+- **Counts for a *pulled* call are re-derived on re-import** from its `tool_calls` rows
+  (S-102, rule 3). Where a provider's own count and its rows disagree, the copy follows
+  the rows.
+
+**Breaks:** eighteen, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | a NULL number is written as 0 | `what_is_null_is_not_written_at_all`, `an_export_imports_back_as_the_same_rows` |
+| 2 | a NULL is written as `null` | `what_is_null_is_not_written_at_all` (+1) |
+| 3 | a call with no tool data exports `[]` | `no_tool_data_an_empty_list_and_unknown_failures_stay_apart` (+2) |
+| 4 | an empty tool list is not written | same (+1) |
+| 5 | an unreported `failed` is written as `false` | same (+1) |
+| 6 | latency left out without being counted | `latency_is_left_out_and_the_report_says_so` (+1) |
+| 7 | a `structured` that is not an object is wrapped and sent | `a_value_the_format_cannot_spell_is_counted_and_never_reshaped` |
+| 8 | any `recording_url` is written | same |
+| 9 | lines not checked with the import's reader | `a_row_the_import_would_refuse_stops_the_export_before_a_line_is_written` |
+| 10 | each line written as it is made | same (+2) |
+| 11 | calls past retention are exported | `a_call_past_retention_is_not_exported_even_before_it_is_purged` |
+| 12 | the org's own `keep_days` ignored | same |
+| 13 | an undated call is exported | same |
+| 14 | every org's calls are exported | `only_the_named_org_is_exported_and_a_missing_org_is_an_error` |
+| 15 | the platform fee is not exported | `an_export_imports_back_as_the_same_rows` |
+| 16 | the transcript is not exported | same |
+| 17 | the report printed to stdout with the records | `the_command_writes_records_to_stdout_and_the_report_to_stderr` |
+| 18 | the export purges what it will not export | `an_export_writes_nothing_to_the_database` (+1) |
+
+**Verified:** `cargo test -q` 464 passed over 26 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched and not re-run.
+
+**Learned:**
+
+**(a) "Round trip" has a direction, and only one of them can be exact.** File → database
+→ file cannot be: the import normalises (instants to UTC, `turns` to a transcript, a tool
+`result` cut to 500 characters, `duration_s` derived). Database → file → database can,
+and is the one tested — with a second export compared to the first, which is what shows
+the format is a fixed point and not merely accepted.
+
+**(b) The export found the one thing S-102's record takes and does not keep.** Every other
+key lands in a column that can be read back. `turn_latencies_ms` lands as a count and
+three statistics, and the list is gone. That was a reasonable choice for an import alone
+and is a hole the moment there is an export: the format's only latency key is one the
+database can never fill again.
+
+**(c) The validator was already written.** Checking each outgoing line with
+`import::record` cost one call and replaced a second description of what a legal record
+is. It is also what makes "an export is importable" a property of the code rather than of
+the test's fixture.
+
+**For whoever merges WS-A:** `export.rs` names the platform-fee column once, in `COLUMNS`
+(`("cost_platform", "cost_vapi", …)`) — S-105 changes the second word. It reads
+`tool_calls` by `call_id` alone — S-104 adds the org. Nothing else in the file is
+column-shaped, and the round-trip test names no cost column, so it will say at once if
+either is missed.
+
+**Open (owner):** *Should latency survive an export?* Three ways, none taken here because
+each changes S-102's format or what it stores: (i) record v1 gains optional keys for the
+stored summary (`turns_count`, `lat_turn_avg_ms`, `lat_turn_p50_ms`, `lat_turn_p95_ms`
+and the four component averages) — additive, but a format change, and strict readers of
+today's v1 would refuse the new lines; (ii) the import keeps the per-turn list it is
+given, in a shape that is ours (S-110 does the same for `slim`; `turn_latencies` today
+holds one provider's shape and nothing reads it), and the export writes
+`turn_latencies_ms` from it — lossless for imported calls, still nothing for pulled ones
+until their connector fills the same shape; (iii) leave it, as built: the export is
+honest about the loss and a re-import shows "—". Recommendation: (ii), alongside S-110.
+
+**Not done:**
+- **No filter** — no `--since`, no assistant, no "calls a pattern matched" (that is S-172).
+- **No CSV out, no `--out`, no compression.**
+- **`max_calls` is not applied on the way out**, only `keep_days`: a call over the count
+  is still stored until the next purge and is exported.
+- **Patterns, labels and matches are not exported.** This is calls, as the step says.
+- **The whole org is held in memory** before the first line is written — the price of
+  all-or-nothing on a stream that cannot be un-written.
 
 ### S-137 — Emit helpers ☐
 **Depends on:** S-102. A documented ~50-line Python snippet per framework (Pipecat,

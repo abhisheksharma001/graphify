@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, csv, db, import, jobs, rules, schedule, secrets, server, sources, sync};
+use graphify::{assistants, auth, csv, db, export, import, jobs, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +56,14 @@ pub enum Command {
         /// Make the org, as a `file` org, if it does not exist yet.
         #[arg(long)]
         create: bool,
+    },
+    /// Write an org's calls to standard output as call records, one JSON object per
+    /// line: the file `graphify import --file` reads. Makes no request and calls no model.
+    /// What the format cannot carry is left out and counted on standard error.
+    Export {
+        /// The org to export, by name.
+        #[arg(long)]
+        org: String,
     },
     /// Refresh the org's tools and assistants. `sync` does this first on its own.
     Assistants {
@@ -181,6 +189,14 @@ impl Cli {
                     }
                     _ => bail!("import takes --file, or --csv together with --map"),
                 }
+                Ok(())
+            }
+            Command::Export { org } => {
+                let db = db::Db::open(db::default_path())?;
+                let report = export::run(&db, &org, &mut std::io::stdout().lock())?;
+                // The records are the output. What was and was not written goes beside
+                // them, where a `> calls.jsonl` does not catch it.
+                eprintln!("{report}");
                 Ok(())
             }
             Command::Apply => {
