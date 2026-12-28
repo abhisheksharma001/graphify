@@ -1,9 +1,11 @@
 # graphify — project conventions
 
 Open-source call analytics for voice agents (D-14). Calls come in from a source — today a
-Vapi key (`graphify sync`) or a file of call records (`graphify import`); other platforms
-are planned in the spec's "Expansion" and not built. See every chart, define patterns in
-plain English through a wizard, re-count them daily for free.
+Vapi key or a LiveKit Cloud session token (`graphify sync`; the LiveKit connector, S-125, was
+written from the vendor's CLI and has never been run against the live service) or a file
+of call records (`graphify import`); other platforms are planned in the spec's "Expansion"
+and not built. See every chart, define patterns in plain English through a wizard,
+re-count them daily for free.
 
 **Read `docs/spec.md` first, always.** It has the decisions, the data model, the rule
 DSL, and the step register. The next step is the first `☐`. After a context compaction

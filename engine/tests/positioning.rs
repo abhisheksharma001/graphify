@@ -3,9 +3,10 @@
 //! Four places say it — the README, the package description, `graphify --help`, and the
 //! first paragraph of `.claude/CLAUDE.md` — and all four are prose, which nothing compiles.
 //! These tests are the compiler: a source the build knows must be named, a platform it
-//! does not read may be named only where the same paragraph says it is not built, and the
-//! platforms and products the spec's research table only reached through a search engine
-//! are not named at all.
+//! does not read may be named only where the same paragraph says it is not built, a
+//! connector that was written from a vendor's SDK and has never read a real account may be
+//! named only where the same paragraph says that, and the platforms and products the
+//! spec's research table only reached through a search engine are not named at all.
 
 use assert_cmd::Command;
 use graphify::sources::PROVIDERS;
@@ -19,13 +20,25 @@ const PLANNED: [&str; 3] = ["elevenlabs", "twilio", "retell"];
 /// The words a paragraph naming a planned platform must carry.
 const NOT_BUILT: &str = "not built";
 
+/// Connectors this build has that no real account has ever been read with (S-120). Built
+/// is true of them; anything that reads as "works" is not known, so each may appear only
+/// in a paragraph that also says [`NEVER_RUN`]. A name leaves this list when a recorded
+/// read of a real account (the probe in `docs/connectors.md`) is its fixture, not before.
+const UNPROVEN: [&str; 1] = ["livekit"];
+
+/// The words a paragraph naming an unproven connector must carry.
+const NEVER_RUN: &str = "never been run against the live service";
+
 /// Platforms and products the research table marks search-level: a search engine quoted a
 /// page nobody here opened. Nothing user-facing makes a claim about any of them, and the
 /// only way to be sure of that is for none of them to be named.
 const SEARCH_LEVEL: [&str; 14] = [
     "bland",
     "synthflow",
-    "livekit",
+    // Narrowed by S-125, not dropped. LiveKit Cloud's session API has been read in the
+    // vendor's own published client and has a source, so the name alone is no longer a
+    // claim about something unread. Its agent framework has no source and stays here.
+    "livekit agents",
     "pipecat",
     "openai realtime",
     "roark",
@@ -84,6 +97,13 @@ fn faults(text: &str) -> Vec<String> {
                 ));
             }
         }
+        for name in UNPROVEN {
+            if lower.contains(name) && !lower.contains(NEVER_RUN) {
+                out.push(format!(
+                    "names {name} in a paragraph that does not say it has {NEVER_RUN}"
+                ));
+            }
+        }
     }
     out
 }
@@ -130,5 +150,37 @@ fn the_rule_catches_what_it_is_for() {
     // The disclaimer has to be in the same paragraph as the name, not somewhere above it.
     assert_eq!(faults("Not built yet.\n\nWorks with Twilio.").len(), 1);
     assert_eq!(faults("Unlike Roark, this is self-hosted.").len(), 1);
-    assert_eq!(faults("Use it with LiveKit agents (not built).").len(), 1);
+    // Two faults in one name (S-125): the agent framework is search-level, and the word in
+    // it is an unproven connector's, named here with nothing said about that.
+    assert_eq!(faults("Use it with LiveKit agents (not built).").len(), 2);
+
+    // A connector nobody has run on a real account is named with that said beside it.
+    assert_eq!(faults("Pulls sessions from Vapi or LiveKit Cloud.").len(), 1);
+    assert_eq!(faults("Set LIVEKIT_SESSION_TOKEN and run a sync.").len(), 1);
+    assert!(faults(
+        "Pulls sessions from LiveKit Cloud; that connector has never been run against the live service."
+    )
+    .is_empty());
+    // In the same paragraph, as for a planned one; and "not built" is not the sentence.
+    assert_eq!(faults("Never been run against the live service.\n\nPulls from LiveKit Cloud.").len(), 1);
+    assert_eq!(faults("LiveKit Cloud: not built.").len(), 1);
+    // Saying so does not make the agent framework nameable: that is still search-level.
+    assert_eq!(
+        faults("LiveKit agents: its connector has never been run against the live service.").len(),
+        1
+    );
+}
+
+/// The two lists are two different claims. A name on both would have to be called built
+/// and not built in one paragraph, and a name on the unproven list that this build cannot
+/// open is not a connector at all.
+#[test]
+fn an_unproven_connector_is_one_this_build_has() {
+    for name in UNPROVEN {
+        assert!(PROVIDERS.contains(&name), "{name} is called unproven and is not a provider");
+        assert!(!PLANNED.contains(&name), "{name} is on both the planned and the unproven list");
+    }
+    for name in PLANNED {
+        assert!(!PROVIDERS.contains(&name), "{name} is built and is still called planned");
+    }
 }

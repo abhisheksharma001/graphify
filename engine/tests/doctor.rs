@@ -304,7 +304,8 @@ fn an_org_on_a_provider_this_build_does_not_know_is_said_so() {
     assert!(orgs[1].known);
 
     let text = said(&mut graphify(&f.path));
-    assert!(text.contains("not one this build knows (vapi, file)"), "{text}");
+    let knows = format!("not one this build knows ({})", sources::PROVIDERS.join(", "));
+    assert!(text.contains(&knows), "{text}");
 }
 
 // ---------------------------------------------------------------------------

@@ -100,7 +100,42 @@ const PROVIDERS: &[Provider] = &[Provider {
         Word::Exact("scheduled-call-deleted"),
         // words:end vapi
     ],
-}];
+}, LIVEKIT];
+
+/// S-125. The words were read in the vendor's published command-line client and have never
+/// been seen in a response. Left out on purpose are the keys so plain that another source
+/// could come to use them honestly: `sessionId`, `startedAt`, `endedAt`, `status`,
+/// `items`, `pageInfo`, `nextCursor`, `hasMore`, `toolCall`, `toolResult`, `callId`,
+/// `isError`, `message`, `role`, `text`, `timestamp`.
+const LIVEKIT: Provider = Provider {
+    name: "livekit",
+    files: &["engine/src/livekit.rs", "engine/src/sources/livekit.rs"],
+    words: &[
+        // words:begin livekit
+        Word::AnyCase("livekit"),
+        // What its two reads are asked with and answer with, as `engine/src/livekit.rs`
+        // spells them (S-125; read in the vendor's published client, not in a response).
+        Word::Exact("page.pageSize"),
+        Word::Exact("page.cursor"),
+        Word::Exact("filter.range.startTime"),
+        Word::Exact("dataStatus"),
+        Word::Exact("ObservabilityDisabled"),
+        // The keys and values of a session and of a transcript item that
+        // `engine/src/sources/livekit.rs` reads or names.
+        Word::Exact("SESSION_STATUS_"),
+        Word::Exact("DATA_STATE_"),
+        Word::Exact("ROLE_USER"),
+        Word::Exact("ROLE_AGENT"),
+        Word::Exact("ROLE_SYSTEM"),
+        Word::Exact("ROLE_DEVELOPER"),
+        Word::Exact("e2eLatencyMs"),
+        Word::Exact("llmTtftMs"),
+        Word::Exact("ttsTtfbMs"),
+        Word::Exact("endOfTurnDelayMs"),
+        Word::Exact("transcriptionDelayMs"),
+        // words:end livekit
+    ],
+};
 
 /// Providers with no row above, and why. `the_table_covers_every_provider_this_build_knows`
 /// fails for a provider that is in neither list, so a connector cannot be added without
@@ -135,6 +170,23 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         file: "engine/src/sources/mod.rs",
         fragment: "pub mod vapi;",
+        reason: "the same registry declaring the module it then names",
+    },
+    Exception {
+        file: "engine/src/lib.rs",
+        fragment: "pub mod livekit;",
+        reason: "a module is declared where the crate's modules are declared; the line \
+                 names the file and says nothing in its vocabulary",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "livekit::",
+        reason: "the registry: `sources/mod.rs` is the one place a provider's name becomes \
+                 a source (D-14), and it does so by naming that provider's module",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "pub mod livekit;",
         reason: "the same registry declaring the module it then names",
     },
     Exception {

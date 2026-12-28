@@ -8985,6 +8985,478 @@ verified beyond a search result. Each starts by reading the vendor's reference f
 machine that can reach it, recording URL + date here, and only then gets a full step.
 LiveKit additionally waits on the Cloud API leaving beta or the owner accepting the risk.
 
+### S-125 — LiveKit Cloud sessions ☐ (built from the vendor's published CLI and green; never run against the live service; the probe has not been run)
+**Depends on:** S-101, S-103, probe. **Research:** read in the vendor's published
+command-line client (below) on 2026-12-28; nothing was seen in a response. **Change:**
+`GET /v0/projects/{projectId}/sessions`, newest first, paged by `page.cursor`, with
+`filter.range.startTime` for `since`; then one
+`GET /v0/projects/{projectId}/sessions/{sessionId}/transcript` per session, read to its
+last page. A session that is still being written is left for the next sync. **Must
+not:** ask for a recording (`…/recording-url` signs a download); name any of the same
+API's writes; sign, mint or renew a token.
+
+**This block is S-125's entry.** The heading above it still lists S-125 beside S-123 and
+S-124 and says none of the three is verified beyond a search result. That line is shared
+with two steps other hands may be on, so it was left exactly as it was; for S-125 it is
+superseded by what follows.
+
+**Why the box is still empty.** The connector is built, registered and green, and **it
+has never been run against the live service**: there was no token on the build machine,
+none was asked for, and no request was made to the vendor's API. Three things the shared
+line asks for are not met as it is written, and each is the owner's to accept or send
+back:
+
+1. **The probe.** The step depends on one recorded read of a real project. There is
+   none. This run (2026-12-28) was told to take the API's shape from the vendor's
+   official repositories and packages instead, and to say so in every place the
+   connector is named. Both fixtures are hand-written from the vendor's types and their
+   first key says so. `docs/connectors.md` records this as an exception to its probe
+   rule, not as a precedent.
+2. **"Reading the vendor's reference from a machine that can reach it, recording URL +
+   date here."** `docs.livekit.io` is still unreachable from the build machine and was
+   not read. What was read instead is the vendor's own client of this API, at a tag; the
+   repository, tag, commit and files below stand where the URL was to go.
+3. **"Waits on the Cloud API leaving beta or the owner accepting the risk."** Neither
+   has happened. All the source says about the API's maturity is that every path is
+   under `/v0` and that it moved from the host `beta-api.livekit.cloud` to
+   `api.livekit.cloud` (`pkg/config/config.go`, `legacyAPIURLs`). Whether the vendor
+   still calls it beta is not said in anything that could be opened. Building it was
+   this run's instruction; relying on it is the owner's decision.
+
+**The question this step was given first: is the list a GET?** It is, and so is the
+transcript, so the read-only rule is met as it stands and no amendment is proposed. In
+the vendor's generated client both requests are built with `http.MethodGet`
+(`NewAnalyticsServiceListProjectSessionsRequest` and
+`NewObservabilityServiceGetSessionTranscriptRequest`, `pkg/public/oapi/oapi.gen.go`).
+The vendor's other server APIs (rooms, egress, SIP), which are RPC over POST and take an
+API key, are a different surface and are not touched. Nothing is signed either: the older
+way to read sessions, with an API key and secret from which a token is made locally, "is
+gone" from the vendor's client as of its 3.0 (`README.md`), so the only credential is a
+token that somebody pastes in. No crate was added.
+
+**Where the shape was read.** Nothing below was seen in a response. It was read, as data
+and without running any of it, in **`livekit/livekit-cli` at tag `v3.0.2`**, commit
+`b4fd651a8f4cca3f75aa4d7f0e94f8c710fb3e7e`, cloned from GitHub on 2026-12-28. The same
+tree was then fetched from the Go module proxy as
+`github.com/livekit/livekit-cli/v3@v3.0.2` (the zip's sha256 is
+`1ad102b859cb8dc30d5e4ac49009c852364f8133334f15871f5723da4ad576b4`; the checksum
+database's line for it is `h1:iL7WB1WpmtFBsrOGlyM9HCc+/g4e7ilenHQF8qCHimQ=`): 1,982
+files, every one byte for byte the file in the tagged checkout. The vendor's
+documentation site was not reachable and was not read.
+
+| Fact the connector relies on | File, in `livekit/livekit-cli` at `v3.0.2` |
+|---|---|
+| The host, `https://api.livekit.cloud`; "the generated operation paths already include the /v0 prefix" | `pkg/public/client.go` (`DefaultBaseURL`) |
+| Every request carries `Authorization: Bearer` and "the given user session token" | `pkg/public/client.go` (`New`, `bearerAuth`) |
+| That token is what the CLI stores as `session_token` after `lk cloud auth`, in `~/.livekit/cli-config.yaml`; "A session lasts 30 days" | `pkg/config/config.go`, `cmd/lk/cloud.go`, `README.md` ("Sign in") |
+| Reading sessions with an API key "is gone"; `--experimental` "is still accepted and does nothing" | `README.md`, `cmd/lk/utils.go` (`acceptedExperimentalFlag`) |
+| The list is `GET /v0/projects/{projectId}/sessions` | `pkg/public/oapi/oapi.gen.go`, `NewAnalyticsServiceListProjectSessionsRequest` (the path at line 27736, `http.MethodGet` at 27881) |
+| Its parameters: `page.cursor`, `page.pageSize`, `filter.range.startTime` ("The start of the range, included"), `filter.range.endTime`, `filter.statuses`, `filter.roomName`, `filter.sessionId`, `filter.tags`, `filter.agentId`, `sortOrder` ("Defaults to descending (newest first)") | the same file, `AnalyticsServiceListProjectSessionsParams` (line 9804) |
+| "The server caps pages at 100"; with no range "it lists the last 24 hours, with only Start it lists up to now" | `pkg/public/analytics.go` (`SessionListOptions`) |
+| "The API refuses a window longer than 60 days measured to its own now" | `cmd/lk/analytics.go` (line 418) |
+| A page is `items` and `pageInfo`: `hasMore`, and `nextCursor`, "Empty on the last page"; the client stops when either says so | `oapi.gen.go` (`…SessionsListResponse`, `…CommonV1PageInfo`), `pkg/public/client.go` (`allPages`) |
+| A session: `sessionId` (`RM_...`), `startedAt`, `endedAt` ("Unset while the session is live"), `status`, `hasDetailData`, `lastActive`, `numParticipants`, `roomName`, `tags` | `oapi.gen.go`, `LivekitPublicapiAnalyticsV1Session` (line 5619) |
+| `status` ∈ `SESSION_STATUS_ACTIVE`, `SESSION_STATUS_CLOSED`, `SESSION_STATUS_UNSPECIFIED`; "a session that stopped reporting can be `ACTIVE` and have an `endedAt`" | the same type; the values at lines 1576–1578 |
+| Instants are RFC 3339 strings "with up to nanosecond precision" | `oapi.gen.go` (`GoogleProtobufTimestamp`) |
+| The transcript is `GET /v0/projects/{projectId}/sessions/{sessionId}/transcript` | `oapi.gen.go`, `NewObservabilityServiceGetSessionTranscriptRequest` (the path at line 28570, `http.MethodGet` at 28619) |
+| Its answer: `items` "oldest first, in the order that the agent recorded them", `pageInfo`, `dataStatus` (`state`, `retryAfterSeconds`), `skippedRecords` | `oapi.gen.go`, `LivekitPublicapiObservabilityV1TranscriptGetResponse` (line 7376), `…DataStatus` (line 6593) |
+| `state` ∈ `DATA_STATE_SESSION_ACTIVE`, `DATA_STATE_SETTLING`, `DATA_STATE_SETTLED`, `DATA_STATE_UNSPECIFIED`; the first two mean more can still arrive, and no status sent is read as settled | `oapi.gen.go` (lines 2044–2047), `pkg/public/render/analytics.go` (`DataPending`) |
+| Over several pages the first page's state is the one kept | `cmd/lk/analytics.go` (`fetchSessionTranscript`) |
+| "The agent exports its transcript when the session ends, so an active session returns what exists so far, usually nothing, without an error"; "An unknown session is NotFound"; it "can be read a minute or two after the session ends (on a project with PII redaction, once the recording is redacted); a session without an agent has none" | `pkg/public/observability.go` (`GetSessionTranscript`), `cmd/lk/analytics.go` (`emptyTranscriptReason`) |
+| An item is exactly one of `message`, `toolCall`, `toolResult`, `agentHandoff`, `configUpdate`, with an `id` and a `timestamp` ("For a message, the time that its speaker started to speak") | `oapi.gen.go`, `LivekitPublicapiObservabilityV1TranscriptItem` (line 7395) |
+| A message: `role` ∈ `ROLE_USER`, `ROLE_AGENT`, `ROLE_SYSTEM`, `ROLE_DEVELOPER`, `ROLE_UNSPECIFIED`; `text` ("newlines join the parts"); on an agent's message `e2eLatencyMs` ("from the time that the user stopped speaking to the time that the agent started to respond"), `llmTtftMs`, `ttsTtfbMs`; on a user's `endOfTurnDelayMs`, `transcriptionDelayMs`, `onUserTurnCompletedDelayMs`; each "Unset when the agent did not record it" | `oapi.gen.go`, `…TranscriptItemMessage` (line 7462); the roles at lines 2248–2252 |
+| A tool call: `name`, `arguments` ("as a JSON string"), `callId`. A result: `callId`, `name`, `output`, `isError` ("When true, the tool failed"); an absent `isError` is read as false | `oapi.gen.go` (lines 7519, 7532), `cmd/lk/transcript.go` (line 280) |
+| With recording off, a read that found nothing is refused with a typed detail, `livekit.publicapi.observability.v1.ObservabilityDisabled`; a 401 is "a missing or invalid session … a prompt to re-run `lk cloud auth`"; a 403 on a transcript is "requires being a project admin" | `pkg/public/observability.go` (`ObservabilityDisabled`), `pkg/public/client.go` (`IsUnauthenticated`, `responseError`, `errorDetail`), `cmd/lk/analytics.go` (`readAPIError`) |
+| A recording has an address of its own, `…/sessions/{sessionId}/recording-url`, which answers with a signed download | `oapi.gen.go` (line 28410), `pkg/public/observability.go` (`GetSessionRecordingURL`) |
+
+**That the repository is the vendor's own** was established without opening a web page,
+because none would open:
+
+- **The package registries say which GitHub organisation the vendor publishes from.**
+  PyPI's provenance attestation for `livekit-api` 2.1.0 names the repository
+  `livekit/python-sdks`, and for `livekit-agents` 1.9.7 names `livekit/agents`; npm's
+  for `livekit-server-sdk` 2.21.0 names `livekit/node-sdks`, and for `@livekit/agents`
+  1.12.1 names `livekit/agents-js`; crates.io lists `livekit-api` 0.12.3 with the
+  repository `livekit/rust-sdks` and the owning team `github:livekit:cargo-owners`.
+  Those are statements by the registries, made at publication, not by the repositories
+  about themselves, and the CLI is in the same organisation.
+- **The Go module proxy** records the origin of `github.com/livekit/livekit-cli/v3`
+  `v3.0.2` as `https://github.com/livekit/livekit-cli`, ref `refs/tags/v3.0.2`, hash
+  `b4fd651a…`, dated 2026-12-16; and its archive matches the clone, as above.
+- **The tree itself** is Apache-2.0 with "Copyright … LiveKit, Inc." on the files read,
+  depends on `github.com/livekit/protocol` and `github.com/livekit/server-sdk-go/v2`,
+  and holds the production host.
+- **Not established:** the organisation's page on GitHub and the vendor's website could
+  not be opened, so nothing here rests on a verified badge or on the vendor linking to
+  the repository. And **no official SDK holds a client for these two reads**: the
+  repositories the registries name as the source of the server SDKs,
+  `livekit/python-sdks` (`f58946f`) and `livekit/node-sdks` (`33fe116`), and with them
+  `livekit/server-sdk-go` (`f224978`) and `livekit/protocol` (`3c4ab22`), were searched
+  at their heads on 2026-12-28 and none names these paths; they speak the API-key RPC
+  surface. The Rust crate was looked up on crates.io and not opened. The CLI is the one
+  published client of the session API that was found. The OpenAPI document it was
+  generated from is in a repository, `livekit/public-api-server` (`pkg/public/gen.go`),
+  that could not be cloned.
+
+**Against the research table.** The LiveKit Cloud row in "Research" above was
+search-level, and this step edits only its own entry, so the row stands as written.
+Where the source read here says something else: the row's "range ≤ 45 days" is, for
+this list, a window of at most 60 days; "observability data deleted after 30 days" was
+not found for transcripts (the source gives 60 days for a session's events and 14 for
+project log records, and says nothing of how long a transcript is kept); "project admin
+token" is a signed-in *user's* session token, and that user must be a project admin to
+read a transcript; and the "older Analytics API … (Scale plan)" is the API-key path the
+vendor's client has dropped, which was not built.
+
+**Files (as built):** `engine/src/livekit.rs` (new: the client, on `DATA_CONNECTORS`),
+`engine/src/sources/livekit.rs` (new: the mapping, the `Source`, its `KIND` and what it
+reports), `engine/src/lib.rs` (the module), `engine/src/sources/mod.rs` (the module, one
+more name on `PROVIDERS` and `KINDS`, one arm in `open_at`), `engine/tests/livekit.rs`
+(new, 46 tests), `engine/tests/fixtures/livekit_sessions.json` and
+`engine/tests/fixtures/livekit_transcript.json` (new, hand-written),
+`engine/tests/outbound.rs` (`DATA_CONNECTORS` gains the client; nothing removed),
+`engine/tests/vocabulary.rs` (a row, three registry exceptions),
+`engine/tests/reports.rs` (a sample), `engine/tests/positioning.rs` (`livekit` on
+`UNPROVEN`, with the rule that goes with it; `SEARCH_LEVEL` narrowed, see Choices),
+`engine/tests/catalog.rs` and `engine/tests/doctor.rs` (one test each had assumed two
+providers), `engine/Cargo.toml` (the description), `README.md`, `.claude/CLAUDE.md`,
+`docs/connectors.md`. No migration (none was needed; 0014 is not used), no dependency,
+and no change to `source.rs`, `sync.rs`, the brain or the UI.
+
+**As built.**
+
+- **Two requests, both GET.** The session list and one session's transcript; "Test
+  connection" is the list asked for one row, once. The token is in `Authorization:
+  Bearer` and in nothing else: the struct that holds it has no `Debug`, and a refusal
+  that quoted the token back has it replaced before it becomes an error. Redirects are
+  not followed, so an answer that points elsewhere is an error and not a third request.
+  An error names the verb, what was asked for and the status, repeats what the API said,
+  and for the two refusals a person can act on says what to do: a 401 means signing in
+  again with the vendor's CLI and storing the new token; a 403 means the token's user
+  lacks the project or is not its admin. 429 and 5xx are retried with a doubling pause,
+  five times from 500 ms, as the first connector does; nothing else is.
+- **The walk.** `page.pageSize` is the smaller of 100 and what is still wanted, so
+  `--last` bounds the rows read. A list ends when a page says `hasMore` is false or
+  hands over no `nextCursor`, which is the vendor's own rule; a cursor already followed
+  is refused rather than followed again. `since` goes out as `filter.range.startTime`,
+  which the API includes, and is applied again here as strictly after. With no `since`
+  no range is sent and the API lists its own default, the last 24 hours. Then one
+  transcript per session, in turn, read to its last page. A session listed twice is
+  read once. Newest first, at most `last`. The project id and each session id are sent
+  as one percent-encoded path segment, and `""`, `.` and `..` are refused before
+  anything is sent.
+- **A session still being written is left for the next sync, and so is everything
+  newer.** `sync` asks for what started after the newest call it holds and never asks
+  again for what came before, and the vendor says a transcript is exported when the
+  session ends and can be read "a minute or two" later. So a session with no `endedAt`,
+  one whose transcript's first page says `DATA_STATE_SESSION_ACTIVE` or
+  `DATA_STATE_SETTLING`, and one the transcript read does not know yet (404) are not
+  handed over, and neither is anything that started at or after them: the cursor stays
+  behind, and the next sync reads them whole. The wait is bounded: a session that
+  started more than 24 hours before the newest one listed is handed over as it stands.
+  The bound is measured between two start times the API sent, because a source does not
+  read the clock.
+- **The columns** (16 declared, each from a key in the table above): `id` ←
+  `sessionId`; `created_at` and `started_at` ← `startedAt`, the instant the list is
+  ordered by; `ended_at` ← `endedAt`; `duration_s` ← the difference of the two, and
+  NULL when the end is missing or earlier than the start; `status` ← `status`,
+  verbatim, with `SESSION_STATUS_UNSPECIFIED` read as not said; `transcript` ← each
+  message that says something, through `source::line`, a user's as `User:`, the agent's
+  as `AI:`, any other role as the system's; `slim` ← the S-110 timeline of messages,
+  tool calls and results, five keys an event and no sixth; one `tool_calls` row per
+  `toolCall`, beside the `toolResult` with the same `callId`, and a row of its own for
+  a result whose call is not in the transcript.
+- **Latency.** A turn is an agent message that carries `e2eLatencyMs`: the wait from
+  the caller falling silent to the agent starting to answer. `turns` counts them;
+  `lat_turn_avg_ms`, `lat_turn_p50_ms` and `lat_turn_p95_ms` are over them (nearest
+  rank); `llmTtftMs` and `ttsTtfbMs` on the same message fill `lat_model_avg_ms` and
+  `lat_voice_avg_ms`; `turn_latencies` holds the per-turn list in the API's spelling,
+  and the `per_turn` reader turns it back into the normalised shape (S-173). An agent
+  message with no whole wait — a greeting — is not a turn.
+- **NULL, never 0.** No transcript is no tool count, no turn count and no transcript,
+  not an empty one. A tool call with no result neither failed nor succeeded, and a
+  transcript whose calls all lack a result has no failure count. A latency that is
+  absent, negative or not finite is absent, and a part a turn lacks is left out of that
+  part's average rather than counted as 0. An item with no usable time, or one from
+  before the session began, has no place on the call's clock and is not at second 0.
+- **A project that does not record.** When the API answers a transcript read with its
+  typed "observability disabled" detail, the session is stored with every
+  transcript-borne column NULL; the sync does not fail. Any other refusal of a
+  transcript, a 403 included, fails the sync and stores nothing from that read.
+- **Registration.** Provider `livekit`; two secrets, `livekit` (the token) and
+  `livekit_project` (the project id), each overridden by an environment variable of
+  graphify's own naming, `LIVEKIT_SESSION_TOKEN` and `LIVEKIT_PROJECT_ID`;
+  `catalog: false`; a per-turn reader.
+
+**Declared as never reported, and why** (27 columns; `graphify doctor` prints them, and
+the dashboard shows "—" with the reason). Neither read carries them: `assistant_id` and
+`assistant_version` — the list names no agent; `phone_number_id` and `call_type` — a
+room session is not a telephone leg; `ended_reason` and `ended_group` — neither read
+says why a session ended; `cost`, its six parts and `cost_currency` — there is no price
+anywhere in the two answers; the three token counts and `tts_characters` — not in a
+transcript; `transferred` and `transfer_destination` — a hand-off between agents is in
+the transcript and is not a transfer of the call, so neither is claimed;
+`lat_transcriber_avg_ms` and `lat_endpointing_avg_ms` — the two delays exist, on the
+caller's message, both measured from the end of the caller's speech, so they overlap
+where the dashboard stacks parts end to end, and the payload does not say which reply a
+caller's message belongs to; `success_eval`, `summary`, `structured` — neither read
+holds a verdict, a summary or collected values, and the API's evals are another read,
+which is not made; `recording_url` — only a signed download exists, and it is never
+asked for; `turn_latencies_ms` — that column is the import's.
+
+**Breaks.** Each was made alone, the named suites run, and the file put back; the tree
+was compared before and after the whole run and was unchanged. All 87 went red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the client sends a POST instead of a GET | `a_connector_sends_only_what_its_role_allows` (outbound); `every_request_it_makes_is_a_get_and_none_asks_for_a_recording`, `the_token_travels_in_the_header_and_never_in_the_url` +5 |
+| 2 | the client file taken off DATA_CONNECTORS | `only_a_named_connector_reaches_out` (outbound) |
+| 3 | the source file (not the client) names an HTTP client | `only_a_named_connector_reaches_out` (outbound) |
+| 4 | a `Method::` in a comment of the client | `a_connector_sends_only_what_its_role_allows` (outbound) |
+| 5 | the GET built as `.request(Method::GET, …)`: still a GET on the wire | `a_connector_sends_only_what_its_role_allows` (outbound); the livekit suite stays green, as it should |
+| 6 | the transcript read aimed at the recording address | `every_request_it_makes_is_a_get_and_none_asks_for_a_recording`, `a_live_session_and_everything_newer_is_left_for_the_next_sync` +12 |
+| 7 | a recording address written on the record | `no_record_carries_a_recording`; `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 8 | the token not taken out of a refusal that quotes it | `no_error_it_can_return_holds_the_token` |
+| 9 | the token also sent as a query parameter | `the_token_travels_in_the_header_and_never_in_the_url`, `no_error_it_can_return_holds_the_token` +5 |
+| 10 | `Account` derives Debug | does not compile (`E0283`): the compiler is the guard |
+| 11 | the auth header not sent | `the_token_travels_in_the_header_and_never_in_the_url`, `an_org_opens_a_source_from_its_stored_token_and_project` |
+| 12 | duration_s defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `an_end_before_a_start_is_not_a_duration` |
+| 13 | tool_calls is a count even with no transcript | `what_a_session_did_not_say_is_null_and_never_zero`, `a_project_that_does_not_record_has_calls_with_no_transcript` |
+| 14 | tool_failures is always a count | `what_a_session_did_not_say_is_null_and_never_zero`, `a_tool_call_with_no_result_did_not_succeed_and_did_not_fail` |
+| 15 | turns is a count even with no latency recorded | `what_a_session_did_not_say_is_null_and_never_zero`, `a_project_that_does_not_record_has_calls_with_no_transcript` +1 |
+| 16 | lat_turn_avg_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 17 | lat_turn_p50_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 18 | lat_turn_p95_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 19 | lat_model_avg_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 20 | lat_voice_avg_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 21 | a component a turn lacks counted as 0 ms in its average | `a_missing_part_is_left_out_and_a_negative_wait_is_not_a_wait`, `a_session_and_its_transcript_map_onto_the_record` |
+| 22 | an item with no usable time put at second 0 | `an_item_with_no_time_is_not_at_second_zero` |
+| 23 | a tool call with no result marked `failed: false` | `a_tool_call_with_no_result_did_not_succeed_and_did_not_fail`, `a_session_and_its_transcript_map_onto_the_record` |
+| 24 | transcript an empty string instead of NULL | `what_a_session_did_not_say_is_null_and_never_zero`, `a_session_that_never_closes_is_not_waited_for_forever` +1 |
+| 25 | status defaulted when the session sent none | `what_a_session_did_not_say_is_null_and_never_zero` |
+| 26 | ended_at defaulted to the start for a live session | `what_a_session_did_not_say_is_null_and_never_zero`, `a_session_that_never_closes_is_not_waited_for_forever` |
+| 27 | a cost of 0 written on a call that has none | `what_the_two_reads_do_not_carry_is_null_on_every_call`, `a_call_in_progress_is_stored_whole_by_the_sync_after_it_ends`; `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 28 | `transferred: false` on a call the API said nothing about | `what_the_two_reads_do_not_carry_is_null_on_every_call`; `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 29 | a column declared that the payload does not carry (cost) | `every_column_a_source_declares_is_filled_on_its_fixture` (reports); `the_registry_describes_it` |
+| 30 | a filled column left off the declaration (transcript) | `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 31 | the declaration out of schema order | `a_declaration_lists_each_column_once_and_in_schema_order` (reports) |
+| 32 | a LiveKit key named in engine/src/sync.rs | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 33 | a LiveKit key named in ui/src/waterfall.ts | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 34 | the provider's name in brain/src/graphify_brain/label.py | `no_providers_word_is_outside_that_providers_files` (vocabulary); `test_no_providers_word_is_in_the_brain` (the brain) |
+| 35 | a listed word neither of the provider's files says | `the_walk_reads_the_tree_and_the_words_are_real` (vocabulary) |
+| 36 | the provider with no row in the table | `the_table_covers_every_provider_this_build_knows` (vocabulary) |
+| 37 | the exception for `pub mod livekit;` in lib.rs no longer matching | `every_exception_says_why_and_still_excuses_something`, `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 38 | README.md does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 39 | the package description does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 40 | .claude/CLAUDE.md's first paragraph does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 41 | docs/connectors.md does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 42 | `livekit` back on SEARCH_LEVEL whole | `nothing_claims_a_platform_this_build_cannot_read`, `the_rule_catches_what_it_is_for` (positioning) |
+| 43 | the README says it works with the agent framework | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 44 | the README's paragraph about the connector does not say it has never been run | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 45 | the README's table row does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 46 | the package description (and so `--help`) does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 47 | .claude/CLAUDE.md's first paragraph does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 48 | docs/connectors.md's list of sources does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 49 | the sentence softened to "not yet verified" | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 50 | the connector taken off the UNPROVEN list | `the_rule_catches_what_it_is_for` (positioning) |
+| 51 | the connector on both the planned and the unproven list | `an_unproven_connector_is_one_this_build_has`, `nothing_claims_a_platform_this_build_cannot_read` +1 (positioning) |
+| 52 | a session started exactly at `since` handed over | `since_is_the_start_of_the_range_and_its_own_instant_is_left_out`, the kit (`it_conforms_on_its_synthetic_fixtures`) |
+| 53 | records handed over oldest first | the kit (`it_conforms_on_its_synthetic_fixtures`), `a_session_that_never_closes_is_not_waited_for_forever` +2 |
+| 54 | a session listed twice handed over twice | `a_page_out_of_order_or_a_session_listed_twice_is_put_right` |
+| 55 | instants not in the fixed-width form | the kit (`it_conforms_on_its_synthetic_fixtures`), `what_a_session_did_not_say_is_null_and_never_zero` +9 |
+| 56 | more rows than `window.last` | `last_caps_the_page_size_and_the_result`, `the_list_is_walked_by_its_cursor` +2 |
+| 57 | a record stamped with another org | the kit (`it_conforms_on_its_synthetic_fixtures`), `a_live_session_and_everything_newer_is_left_for_the_next_sync` +4 |
+| 58 | a live session handed over | `a_live_session_and_everything_newer_is_left_for_the_next_sync`, `a_session_that_never_closes_is_not_waited_for_forever` +2 |
+| 59 | a session whose transcript is still settling handed over | `a_transcript_that_can_still_change_holds_its_session_back` |
+| 60 | a transcript the API does not know yet taken as final | `a_transcript_that_can_still_change_holds_its_session_back` |
+| 61 | no bound on the wait | `a_session_that_never_closes_is_not_waited_for_forever`, `since_is_the_start_of_the_range_and_its_own_instant_is_left_out` +2 |
+| 62 | exactly a day counts as past the bound | `a_session_that_never_closes_is_not_waited_for_forever` |
+| 63 | a session in the same millisecond as a waiting one handed over | `a_session_in_the_same_millisecond_as_one_that_waits_waits_too` |
+| 64 | a live session skipped and the newer ones still handed over | `a_live_session_and_everything_newer_is_left_for_the_next_sync`, `a_session_that_never_closes_is_not_waited_for_forever` +2 |
+| 65 | the page cursor never sent | `the_list_is_walked_by_its_cursor`, `a_cursor_that_leads_back_is_refused` +1 |
+| 66 | a cursor already followed is followed again | `a_cursor_that_leads_back_is_refused` |
+| 67 | only the first page of a transcript read | `a_transcript_is_read_to_its_last_page`, `a_cursor_that_leads_back_is_refused` +1 |
+| 68 | the last page's state kept instead of the first's | `a_transcript_is_read_to_its_last_page` |
+| 69 | `since` not sent as the start of the range | `since_is_the_start_of_the_range_and_its_own_instant_is_left_out`, `a_call_in_progress_is_stored_whole_by_the_sync_after_it_ends` +1 |
+| 70 | a 401 retried | `a_401_is_not_retried_and_says_what_to_do_about_it` |
+| 71 | a project that does not record fails the sync | `a_project_that_does_not_record_has_calls_with_no_transcript`, `every_request_it_makes_is_a_get_and_none_asks_for_a_recording` |
+| 72 | any refusal with a detail taken for "not recorded" | `a_project_that_does_not_record_has_calls_with_no_transcript` |
+| 73 | redirects followed | `a_redirect_is_not_followed` |
+| 74 | an id put in the address unencoded | `an_id_cannot_become_a_different_address` |
+| 75 | `.` and `..` accepted as ids | `an_id_cannot_become_a_different_address` |
+| 76 | a transcript it may not read taken for one that is not there | `a_transcript_it_may_not_read_fails_the_sync_and_stores_nothing`, `no_error_it_can_return_holds_the_token` |
+| 77 | a role nobody knows written as the agent | `every_line_has_one_of_our_three_speakers`, `a_session_and_its_transcript_map_onto_the_record` +1 |
+| 78 | the parts of a message left on separate rows | `every_line_has_one_of_our_three_speakers`, `a_session_and_its_transcript_map_onto_the_record` +1 |
+| 79 | an agent message with no wait counted as a turn of 0 ms | `a_transcript_with_no_latency_in_it_has_no_turns`, `a_missing_part_is_left_out_and_a_negative_wait_is_not_a_wait` +2 |
+| 80 | the result's error flag ignored | `a_result_with_no_call_is_a_tool_row_of_its_own`, `a_session_and_its_transcript_map_onto_the_record` +1 |
+| 81 | a negative latency kept | `a_missing_part_is_left_out_and_a_negative_wait_is_not_a_wait` |
+| 82 | a tool result stored whole | `a_long_tool_result_is_kept_as_an_excerpt` |
+| 83 | the kind says it has a catalog | `each_provider_says_whether_it_has_a_catalog` (catalog) |
+| 84 | the project id not required to open the source | `an_org_opens_a_source_from_its_stored_token_and_project` |
+| 85 | the kind lists only the token | `an_org_opens_a_source_from_its_stored_token_and_project`, `the_registry_describes_it` |
+| 86 | a fixture that does not say it is synthetic | `the_fixtures_say_they_are_synthetic_and_where_their_shape_is_from` |
+| 87 | docs/connectors.md names a file that is not there | `every_file_the_guide_names_exists` (conformance) |
+
+Registering the provider, before any guard had been told about it, had already turned
+seven tests red, which is each guard noticing a connector nobody had declared:
+`only_a_named_connector_reaches_out` (outbound),
+`the_table_covers_every_provider_this_build_knows` (vocabulary),
+`every_provider_this_build_knows_has_a_fixture_behind_its_declaration` (reports),
+`every_source_this_build_knows_is_named` and
+`nothing_claims_a_platform_this_build_cannot_read` (positioning),
+`a_provider_with_no_catalog_lists_nothing` (catalog) and
+`an_org_on_a_provider_this_build_does_not_know_is_said_so` (doctor).
+
+**Verified (2026-12-28):** `cargo test -q` 728 passed, 0 failed, 46 suites; `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 149 passed over
+14 files; `uv run pytest -q` 315 passed. Before the step the engine had 681 tests over
+45 suites.
+
+**Run, as far as honesty allows.** The built binary, on a scratch database: `graphify
+serve`; `GET /api/sources` lists `livekit` with its two secrets, 16 columns and no
+catalog; `POST /api/orgs` with provider `livekit` → 201; a made-up token stored through
+`PUT /api/orgs/1/secrets/livekit` (the answer shows `last4` only, and the token is in no
+file of that directory in clear). `graphify sync --org lk` with nothing stored stops at
+"no LiveKit session token for org lk", and with the made-up token and no project id at
+"no LiveKit project id for org lk" — both before any request is built, which is why
+they could be run at all: the shipped binary can aim a provider nowhere but its real
+host, so nothing that would have sent a request was run. `graphify doctor` names the
+org, its provider, its key as present, 0 calls and the 27 columns never reported. The
+sync itself is run through the engine's library against a local mock
+(`a_call_in_progress_is_stored_whole_by_the_sync_after_it_ends`): a first `sync::run`
+stores the one call that came before a call in progress, the call ends, and the second
+stores it whole with the call after it, asking only for what started after the first.
+**None of this is a run against the service.** It shows the connector agrees with the
+fixtures, and the fixtures were written by the same hand from the same reading of the
+vendor's client.
+
+**Choices made for the owner.** None of these was said in the step, each is reversible,
+and each is the owner's to overrule:
+
+1. **The credential is a person's sign-in.** The only credential the vendor's current
+   client sends to this API is the session token of a signed-in user. It acts as that
+   user on every project they can open, it lasts 30 days by the vendor's README, and
+   nothing here can renew it. graphify stores it like any other key (encrypted, or from
+   the environment) and sends it nowhere but that API's `Authorization` header, but it
+   is a wider and shorter-lived thing than an API key, and whether the vendor means it
+   to be used outside its own CLI is not said in anything that could be opened.
+2. **Two secrets where the connector guide says one**, named `livekit` and
+   `livekit_project`, with the variables `LIVEKIT_SESSION_TOKEN` and
+   `LIVEKIT_PROJECT_ID`. The names are graphify's; the vendor's client reads neither
+   from the environment. The project id is not a secret and is kept as one so that an
+   org on this provider has no special case.
+3. **The API-key path was not built.** It is in the client's `v2.20.2` (`3832720`),
+   where it reads `…/api/project/{id}/sessions`, and gone from `v3.0.2`. A path the
+   vendor has just removed from its own client is not one to start on, and it would
+   have meant making a token locally from a key and a secret.
+4. **A first sync reads 24 hours.** With no `since` the source sends no range and takes
+   the API's default, because it has no clock to work a start time out from. `--since`
+   reaches further, up to the 60 days the API allows.
+5. **Holding back what is still being written**, and the 24 hours it is waited for. The
+   number is a guess: long enough for a call and its export, short enough that a room
+   left open does not stall a project for more than a day.
+6. **`duration_s` is the end minus the start.** The list has no duration of its own.
+   That is the length of the room's session, which can begin before the caller is
+   connected and end after they have gone.
+7. **`llmTtftMs` → model, `ttsTtfbMs` → voice.** Both are a time to the first token or
+   the first audio, which is the share of the caller's wait each component is
+   answerable for; neither is the component's whole running time.
+8. **`status` is stored as the API spells it** (`SESSION_STATUS_CLOSED`), with no
+   mapping onto another source's words.
+9. **A result with no `isError` did not fail**, as the vendor's client reads it; a call
+   with no result is unknown.
+10. **A refused transcript fails the sync.** Storing the calls without transcripts
+    would have looked like success, and they would never have been read again.
+11. **`SEARCH_LEVEL` in `engine/tests/positioning.rs` was narrowed** from `livekit` to
+    `livekit agents`. The list is matched by substring, so the old entry forbade naming
+    the connector the same test now requires to be named. The framework has no source
+    and is still not nameable; the connector went onto `UNPROVEN` instead, which holds
+    every paragraph that names it to the sentence "never been run against the live
+    service".
+12. **`.claude/CLAUDE.md`'s first paragraph names the connector**, because
+    `every_source_this_build_knows_is_named` reads that paragraph. Nothing else in the
+    file was touched.
+13. **The UI was not touched.** The vocabulary rule keeps a provider's name out of
+    `ui/`, so the source is listed as `livekit`, its fields as `livekit key` and
+    `livekit_project key`, and "Test connection" answers "livekit returned 0
+    assistants."
+14. **The box stays empty**, as S-120's did, until a real project has been read.
+
+**Learned:**
+- **The vendor's CLI was the only published client of this API.** The server SDKs'
+  repositories were searched first — Python, Node, Go and the protocol definitions —
+  and none has it: they speak the surface that takes an API key. A step that says
+  "from the vendor's SDK" would have stopped there and called the API unverifiable; the
+  CLI carries a client generated from the API's own description, with the vendor's
+  sentences attached to every field.
+- **Those sentences decide the design, not just the names.** "Unset while the session
+  is live", "the agent exports its transcript when the session ends", "the state only
+  moves forward" are why a session is held back rather than stored half-written. A
+  connector that stores a call once has to know when the call is finished, and here the
+  API says so in more than one place — an end time, a status, a transcript's state —
+  that do not always agree.
+- **A source without a clock can still bound a wait**, by measuring between two
+  instants the API sent. The same absence is why a first sync is 24 hours long: the
+  source cannot ask for "the last week" without knowing what today is.
+- **A substring list catches the thing it was written to protect.** `livekit` was on
+  the search-level list to keep the README from claiming it; the day there was a source
+  by that name the same entry made the README unwritable. Narrowing it and adding the
+  name to `UNPROVEN` kept both promises.
+- **Registering a provider is itself a test.** Seven tests in six guards went red on
+  the lines that added the name, before one of the connector's own tests existed.
+- **Two keys the house rule cares about are not the same absence.** `isError` left off
+  a result is the vendor's way of writing false; a result left off a call is something
+  nobody knows. Only reading how the vendor's own client treats each told them apart.
+
+**Not done:**
+- **No read of a real project**, and so no recorded fixture. Until there is one,
+  `livekit` stays on `UNPROVEN` and the sentence stays in every place that names it.
+  What a real project will settle first: whether `filter.range.startTime` and the
+  cursor behave as the client's comments say; whether `hasMore` is sent on every page;
+  what a transcript read answers for a session with no agent; how long "a minute or
+  two" is; and whether a user's session token is accepted from anything but the CLI.
+- **The token expires and is not renewed.** After the 30 days the vendor's README
+  gives a sign-in, every sync fails with a 401 and the sentence about signing in again.
+  Nothing warns beforehand.
+- **`hasDetailData` is not waited for.** The API says that while it is false "LiveKit
+  still finalizes the end time, the participant counts, and the duration", so an
+  `ended_at` stored in that interval may be the time of the session's last report and
+  not its final end, and it is never read again. It was left out on purpose: nothing
+  says whether the flag is sent as `false` or simply left off, and holding back every
+  session that lacks it would, on a first sync, hold back the whole 24-hour list for
+  good. A recorded read decides this in a line.
+- **A session that is `ACTIVE` and has an end is stored**, with that status. The API
+  says such a session "stopped reporting"; the vendor's client treats it as ended.
+- **`skippedRecords` and `retryAfterSeconds` are not read.** A page that says it left
+  records out is taken as it came, and the wait the API suggests is not waited: the
+  next sync is the retry.
+- **A stall is silent.** A session that never ends holds back every newer call for up
+  to 24 hours, and the sync reports nothing new without saying why. On an org with no
+  call stored yet, where the list is only 24 hours long, a session that stays
+  unfinished for the whole of it is never stored.
+- **A project with PII redaction** gets its transcripts later ("once the recording is
+  redacted"), so its calls wait longer; and the text arrives with redaction markers,
+  which are stored as text.
+- **Every room session is a call.** `filter.agentId` exists and is not sent, so a
+  session with no agent in it is stored as a call with no transcript.
+- **Not read, though the API has them:** a session's detail, participants, events,
+  logs, traces, metrics, evals and labels; in a transcript, agent hand-offs,
+  configuration changes, `interrupted`, `redacted`, speech-to-text confidence, the
+  speaking instants, and the three delays on the caller's side.
+- **One malformed row stops the org.** A listed session with no `sessionId`, or with a
+  `startedAt` that is missing or unreadable, fails the sync until it leaves the range,
+  as a call with no id does for the first connector.
+- **One request per session, in turn**, each with a 30-second limit. The API's rate
+  limits are not stated in the source; a 429 is retried and then fails the sync.
+- **`graphify doctor` knows one secret per provider.** It says the key is present when
+  the token is stored and the project id is not; the sync then says which is missing.
+- **Self-hosted LiveKit is not covered.** This is LiveKit Cloud's API. A deployment
+  that runs its own server has no such list; S-134 is the way in for it.
+- **The UI says `livekit`**, the provider's id, has no notice that the connector is
+  unproven, and counts "assistants" for a source that has none; `graphify sync --help`
+  still says "Pull calls from Vapi" (S-160's leftover); `docker-compose.yml` passes
+  neither variable through.
+
 ---
 
 ## WS-C — Import, push, export
