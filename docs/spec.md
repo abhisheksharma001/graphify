@@ -133,21 +133,29 @@ next sync without a model call.
 - No squad handoff tracking: a squad is shown as its member assistants.
 
 ## Data model (SQLite, `data/graphify.db`, migrations in `engine/migrations/`)
+
+> **Brought up to date 2026-12-28** (the block had been S-5's since it was written). It
+> now shows the tables as migrations `0001` – `0007` leave them. What changed, and when,
+> is listed under the block; no decision is changed by this edit.
+
 ```
-orgs(id INTEGER PK, name TEXT, provider TEXT DEFAULT 'vapi', keep_days INTEGER DEFAULT 14,
-     max_calls INTEGER NULL, created_at TEXT)
+orgs(id INTEGER PK, name TEXT NOT NULL UNIQUE, provider TEXT DEFAULT 'vapi',
+     keep_days INTEGER DEFAULT 14, max_calls INTEGER NULL, created_at TEXT)
+                                              -- provider: vapi | file (sources::PROVIDERS)
 secrets(org_id INTEGER NULL, name TEXT, ciphertext BLOB, last4 TEXT, updated_at TEXT,
-        PRIMARY KEY(org_id, name))            -- name: vapi | anthropic | openai
+        PRIMARY KEY(org_id, name))            -- org rows: the provider's own name (vapi);
+                                              -- org_id NULL: anthropic | openai | typesafe,
+                                              -- one row each (unique index, 0002)
 assistants(id TEXT PK, org_id INTEGER, name TEXT, version TEXT, model_provider TEXT,
            model TEXT, voice_provider TEXT, transcriber_provider TEXT, transcriber_model TEXT,
            system_prompt TEXT, prompt_sha256 TEXT, first_message TEXT, tool_ids JSON,
            structured_schema JSON, fetched_at TEXT)      -- slim: ~40 KB, no raw
 tools(id TEXT PK, org_id INTEGER, name TEXT, type TEXT, is_transfer INTEGER, fetched_at TEXT)
-calls(id TEXT PK, org_id INTEGER, assistant_id TEXT, assistant_version TEXT,
+calls(id TEXT, org_id INTEGER, assistant_id TEXT, assistant_version TEXT,
       phone_number_id TEXT, call_type TEXT, status TEXT,
       created_at TEXT, started_at TEXT, ended_at TEXT, duration_s REAL,
       ended_reason TEXT, ended_group TEXT,
-      cost REAL, cost_stt REAL, cost_llm REAL, cost_tts REAL, cost_vapi REAL,
+      cost REAL, cost_stt REAL, cost_llm REAL, cost_tts REAL, cost_platform REAL,
       cost_transport REAL, cost_analysis REAL, llm_prompt_tokens INTEGER,
       llm_completion_tokens INTEGER, llm_cached_tokens INTEGER, tts_characters INTEGER,
       transferred INTEGER, transfer_destination TEXT,
@@ -156,21 +164,40 @@ calls(id TEXT PK, org_id INTEGER, assistant_id TEXT, assistant_version TEXT,
       lat_model_avg_ms REAL, lat_voice_avg_ms REAL, lat_transcriber_avg_ms REAL,
       lat_endpointing_avg_ms REAL, turn_latencies JSON,
       success_eval TEXT, summary TEXT, structured JSON,
-      transcript TEXT, recording_url TEXT, slim JSON, synced_at TEXT)
+      transcript TEXT, recording_url TEXT, slim JSON, synced_at TEXT,
+      turn_latencies_ms JSON,
+      PRIMARY KEY(org_id, id))
 tool_calls(call_id TEXT, name TEXT, seconds_from_start REAL, failed INTEGER,
-           arguments TEXT, result_excerpt TEXT)
+           arguments TEXT, result_excerpt TEXT, org_id INTEGER)
 patterns(id INTEGER PK, org_id INTEGER, name TEXT, criterion TEXT, assistant_ids JSON,
          plan JSON, rule JSON, chart JSON, model TEXT, mode TEXT DEFAULT 'free',
          daily_cap_usd REAL DEFAULT 1.0, sample_size INTEGER, agreement REAL,
          created_at TEXT)
 pattern_labels(pattern_id INTEGER, call_id TEXT, llm_match INTEGER, rule_match INTEGER,
-               evidence TEXT)
-pattern_matches(pattern_id INTEGER, call_id TEXT, source TEXT)  -- rule | llm
+               evidence TEXT, org_id INTEGER)
+pattern_matches(pattern_id INTEGER, call_id TEXT, source TEXT, org_id INTEGER)  -- rule | llm
 jobs(id INTEGER PK, kind TEXT, status TEXT, input JSON, output JSON, cost_usd REAL,
-     log TEXT, created_at TEXT, finished_at TEXT)
+     log TEXT, created_at TEXT, finished_at TEXT, org_id INTEGER, note TEXT)
 spend(day TEXT, org_id INTEGER, usd REAL, PRIMARY KEY(day, org_id))
 dashboard(org_id INTEGER PK, config JSON)      -- which charts are enabled, order
 ```
+
+**Changed since the block was first written** (the migration is the authority; this is
+the index to it):
+
+| What | Was | Is | Step, migration |
+|---|---|---|---|
+| `calls` key | `id TEXT PK` | `PRIMARY KEY(org_id, id)`: a call id names a call only inside its org | S-104, `0005_call_org_key.sql` |
+| `tool_calls`, `pattern_labels`, `pattern_matches` | no org | `org_id`, required on insert by a trigger; a child row is found by `(org_id, call_id)` | S-104, `0005` |
+| the platform's own fee | `cost_vapi` | `cost_platform` — the same values under the name of what they hold | S-105, `0006_cost_platform.sql` |
+| `slim` | one provider's payload, cut down (v1) | `{"v":2,"timeline":[…]}`, written by every source; same column, old rows untouched | S-110, no migration — see "Slimming rule" |
+| `calls.turn_latencies_ms` | — | the per-turn latency list as a source sent it; NULL on every row stored before it | S-139, `0007_turn_latencies_ms.sql` |
+| `orgs.provider` | always `vapi` | `vapi` or `file`, said when the org is made and fixed | S-102, S-103 (no migration: the column was there) |
+| `secrets` | names `vapi \| anthropic \| openai` | model and decision keys are install-wide rows with `org_id` NULL; `typesafe` added | `0002_global_secrets.sql`, S-74 |
+| `jobs` | no org, no note | `org_id` (which org a job ran for) and `note` (the engine's own sentence about how it ended) | `0003_jobs_org.sql`, `0004_jobs_note.sql` |
+
+`turn_latencies` (no `_ms`) still holds one provider's per-turn objects in that
+provider's own spelling, and nothing reads it; `turn_latencies_ms` is the normalised list.
 
 ### Verified Vapi field paths (live probe 2026-09-03, fixture `engine/tests/fixtures/call_ended_transfer.json`)
 - `GET /call?limit=100` returns the **full** call incl. `artifact`; only presigned URLs are
@@ -202,17 +229,49 @@ dashboard(org_id INTEGER PK, config JSON)      -- which charts are enabled, orde
   a call to the prompt version. `GET /squad` returned `[]` on the probe org.
 
 ### Slimming rule (D-12)
-Raw call 137 KB → stored `slim` ≈ 6 KB. **An allowlist, not a set of removals** (S-48):
-the blob holds what no column holds, and a key nobody has named is not stored — otherwise
-the provider's release notes decide what graphify keeps. Top level: `analysis`, `costs`,
-`destination`, `transcript`. Under `artifact`: `messages` with the system message content
-replaced by `{"role":"system","prompt_sha256":…}`, `performanceMetrics`,
-`assistantActivations`, and `recording`/`recordingUrl`/`stereoRecordingUrl` (URLs only,
-never audio). Nothing else survives — not the duplicated transcripts, the presigned
-`logUrl`, the `monitor`/`transport` URLs dead by sync time, the inline `assistant`/`squad`
-copies, the `variables`/`variableValues`, nor `customer`/`forwardedPhoneNumber`, which are
-caller PII with no column and no reader. Assistant stored once per `(id, version)` with the
-prompt; calls reference it by `assistant_version`.
+
+> **Brought up to date 2026-12-28.** D-12 itself is unchanged: store slim, never raw, and
+> a key nobody named is not stored (S-48). What changed is the shape of the blob: S-110
+> replaced **v1** (below, kept for the rows that still hold it) with **v2**.
+
+**v2 — what every source writes since S-110.** `slim` is the call's timeline, in
+graphify's own words, and nothing else:
+
+```json
+{"v": 2, "timeline": [{"at_s": 7.2, "role": "user", "text": "…", "name": null, "failed": null}]}
+```
+
+- Five keys on every event, always all five, `null` where the source had nothing:
+  `at_s` (seconds from the start), `role` (`user | agent | tool_call | tool_result |
+  system`), `text`, `name` (the tool, on the two tool roles), `failed` (a tool call's
+  outcome; `null` is "not reported", not `false`).
+- **Still an allowlist** (S-48), and a tighter one: a sixth key, an unknown role or
+  another version makes the blob unreadable as a timeline rather than partly trusted
+  (`engine/src/timeline.rs`).
+- **Each source builds it in its own file.** Vapi from the call's messages in order —
+  speech with its times, each tool call with its outcome, each result as a 500-character
+  excerpt; the system message is not on it. A `file` org from the record's turns and tool
+  calls. `timeline.rs` names no provider.
+- **No timeline is NULL, not `[]`**: a call that reported nothing of what happened has no
+  `slim`.
+- **What v2 no longer keeps anywhere** (S-110, Learned): the per-line `costs` array, the
+  hash of the system prompt on each call, a tool result past 500 characters, per-message
+  `endTime` / `duration`. Everything else v1 held is a column or had no reader.
+- Unchanged from v1: the raw call (137 KB) is never stored; the assistant is stored once
+  per `(id, version)` with the prompt and calls reference it by `assistant_version`;
+  caller PII with no column and no reader (`customer`, `forwardedPhoneNumber`) is not
+  kept; recordings are URLs, never audio.
+
+**v1 — what rows synced before S-110 still hold.** No migration rewrote them; the API
+does not serve a v1 blob, and builds such a call's timeline from its `transcript` and
+`tool_calls` at read time. For reference, v1 was an allowlist over the provider's own
+payload (S-48), ≈ 6 KB: top level `analysis`, `costs`, `destination`, `transcript`; under
+`artifact`: `messages` with the system message content replaced by
+`{"role":"system","prompt_sha256":…}`, `performanceMetrics`, `assistantActivations`, and
+`recording` / `recordingUrl` / `stereoRecordingUrl` (URLs only). Nothing else survived —
+not the duplicated transcripts, the presigned `logUrl`, the `monitor` / `transport` URLs
+dead by sync time, the inline `assistant` / `squad` copies, the `variables` /
+`variableValues`, nor `customer` / `forwardedPhoneNumber`.
 
 ## Rule DSL (what SynthesizeRule must return)
 ```json
@@ -10102,6 +10161,22 @@ which two S-164 tests pin.
 
 **Not done:** exit status, `--org`, `--json`, and whether a key decrypts or works — all as
 S-164 left them. `tool_calls` rows and the catalog are still undeclared (S-108).
+
+### S-166 — The top of this file describes what is built ☑
+**Depends on:** S-104, S-105, S-110, S-139. Docs only. S-104 and S-110 each recorded,
+under "Not done", that a section above the register was stale and outside their entry:
+the "Data model" block still showed `calls(id TEXT PK …)` and `cost_vapi`, and "Slimming
+rule (D-12)" still described `slim` v1.
+
+**Change:** both sections brought in line with migrations `0001` – `0007` and with
+`engine/src/timeline.rs`, each under a dated note, with a table of what changed, when
+and by which step. v1 of the slimming rule is kept, marked as what older rows hold.
+**Not changed:** any decision (D-12's own bullet is as it was), "Verified Vapi field
+paths", and the two "Not done" notes in S-104 and S-110, which stay as the record of when
+the sections went stale.
+
+**Verified:** every column in the block was read off the migrations; `cargo test -q`
+593 passed (the suites that read this file's paths and wording are among them).
 
 ---
 
