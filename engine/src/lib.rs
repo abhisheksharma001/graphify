@@ -19,6 +19,7 @@ pub mod jev;
 pub mod jobs;
 pub mod notices;
 pub mod queries;
+pub mod regression;
 pub mod rules;
 pub mod schedule;
 pub mod secrets;

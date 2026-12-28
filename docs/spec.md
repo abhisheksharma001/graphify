@@ -10696,8 +10696,100 @@ the sections went stale.
 No tool writes, none returns a key, none calls a model.
 ### S-171 — Monitors ☐ (blocked on A-5)
 A threshold on a chart or a pattern count, evaluated at sync; notification per A-5.
-### S-172 — Matched calls as a regression set `[Rust]` ☐
+### S-172 — Matched calls as a regression set `[Rust]` ☑
 **Depends on:** S-136. Export the calls a pattern matched as test cases (JSONL) for the
 simulators the research found. A file; nothing is sent.
+
+**Files (as built):** `engine/src/regression.rs` (new), `engine/tests/regression.rs` (new,
+9 tests), `engine/src/cli.rs` (`export --pattern`), `engine/src/export.rs` (`tool` made
+visible to the crate, nothing else), `engine/src/lib.rs`, `README.md`. No migration, no
+new dependency, no route, no UI; `engine/tests/outbound.rs` unedited and green.
+
+**As built.** `graphify export --org NAME --pattern PATTERN > cases.jsonl`. The pattern is
+its name, or `#12` for the one with that id. Cases go to standard output, oldest first,
+one per line; the report goes to standard error. A line is graphify's own shape,
+`graphify.case/v1`, and names no simulator:
+
+```json
+{"schema":"graphify.case/v1","org":"demo",
+ "pattern":{"id":1,"name":"Asked for a human","criterion":"…"},
+ "call_id":"…","created_at":"…","keep_until":"…","matched_by":["rule"],
+ "assistant_id":"…","assistant_version":"…",
+ "turns":[{"role":"user","text":"…","at_s":7.2}],
+ "tool_calls":[{"name":"…","failed":true,"arguments":"…","result":"…"}],
+ "observed":{"ended_reason":"…","ended_group":"…","transferred":false,"duration_s":42.5}}
+```
+
+`turns` is the speech on the call's stored timeline (S-110) — `user`, `agent`, `system`,
+with `at_s` where the source gave a time — or the transcript's turns for a row with no
+timeline. `tool_calls` is spelled exactly as a call record spells it, by the same
+function. `matched_by` is `rule`, `llm` or both. A NULL is a key the line does not have:
+a call with no transcript has no `turns` (and the report counts it), no tool data is no
+`tool_calls`, `[]` is "made none".
+
+**The two rules the owner set, and what holds each.**
+- *A set never leaves the org it was made in.* The pattern is looked up among the named
+  org's patterns only, so another org's pattern is "no pattern" under its name and under
+  its id. A match row is read only beside a call of that org, joined on `(org_id,
+  call_id)`. Every line names its org and its pattern. And a case is not a call record,
+  so `graphify import` refuses the file — a set cannot be read back in as another org's
+  calls. What cannot be held: the file is a file, and a person can carry it anywhere.
+- *A set never outlives retention silently.* A matched call older than the org's
+  `keep_days` is not written whether or not the purge has run, and the report names it:
+  `not exported: 2 matched calls (older than the 14 days this org keeps): id, id` (ten
+  ids, then "and N more"). A match whose call is no longer stored is counted (`no longer
+  stored`); one with no `created_at` is not exported and counted. Every line carries
+  `keep_until` — `created_at` plus what the org keeps — so the file says, case by case,
+  when each should be gone. The README says the copy on disk is the reader's to delete.
+
+**Breaks:** eight, each on the working file, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | aged-out calls are written | `a_matched_call_past_retention_is_named_and_not_exported` |
+| 2 | the calls query forgets the org | `a_set_holds_one_orgs_calls_and_only_its_own_patterns` |
+| 3 | a match is joined on call id alone | the same — only after the test gained a second stray row; the first draft of the test did not catch it |
+| 4 | a pattern is found in any org | the same |
+| 5 | no turns is written as `[]` | `what_a_call_did_not_report_is_not_in_its_case` |
+| 6 | gone matches are not counted | `a_match_whose_call_is_gone_is_counted` (+1) |
+| 7 | `keep_until` ignores the org's window | `a_matched_call_is_a_case_and_an_unmatched_one_is_not` |
+| 8 | the report is written among the cases | eight of the nine |
+
+**Verified:** `cargo test -q` 658 passed, 0 failed; `cargo clippy --all-targets -- -D
+warnings` clean. By hand on a `graphify demo` database with a pattern added: the command
+wrote the matched calls and `import` refused the file. Brain and UI untouched by this step.
+
+**Learned:**
+- **There is no format to conform to.** The research found simulators that turn failures
+  into test cases; it did not find a published, shared file format for one, and a vendor's
+  shape would be a vendor's vocabulary outside a vendor's file. So the case is ours, small
+  and flat, and a ten-line script maps it onto whatever a given simulator reads.
+- **"Observed", not "expected".** A matched call is in the set because something about it
+  was worth catching. Writing how it ended under `expected` would turn the failure into
+  the assertion.
+- **The import re-runs the rules.** A test that imported one more call to prove the
+  export does not re-count found the import had already counted it. The proof is a rule
+  edited after the last count: the export still writes the old matches.
+- **A purge takes the evidence with it.** `pattern_matches` is a child of `calls`, so a
+  call purged this morning leaves no match to report. "Aged out" can only name what is
+  past retention and not yet purged; what a purge already removed was said by that sync.
+
+**Choices made for the owner:**
+- **A flag on `export`, not a new command or a route.** S-136 said "no filter … that is
+  S-172"; this is that filter. No download button: a browser download has no standard
+  error, and the aged-out report is the half that must not be lost.
+- **Our own schema** (above), with `keep_until` on every line.
+- **`matched_by` includes a model's matches.** A hybrid pattern's confirmed calls are the
+  better test cases; nothing is called to export them.
+- **Tool arguments and result excerpts are included**, as stored (the 500-character
+  excerpt): a simulator that mocks a tool needs what it answered.
+- **Not in a case:** cost, summary, the provider's analysis, the recording URL, latency.
+  A caller's words are in it by necessity — the file holds what the transcript holds.
+
+**Not done:**
+- **No re-count before export**: the set is the matches as last applied. `graphify apply`
+  first, for a free pattern edited since.
+- **No adapter for any named simulator**, no `--since`, no sampling, no cap on the size.
+- **Calls the pattern did *not* match are not exported** as negative cases.
 ### S-173 — Per-turn latency waterfall ☐
 **Depends on:** S-110, S-142. For sources that report component latency per turn.

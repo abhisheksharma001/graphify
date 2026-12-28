@@ -132,6 +132,17 @@ standard error rather than approximated, and calls past the org's retention are
 not exported. A file on your disk is yours to keep or delete: graphify's 14-day
 retention does not follow it.
 
+The calls a pattern matched come out the same way, as test cases for a voice-agent
+simulator — what the caller said, in order, and what the agent did:
+
+    graphify export --org my-agent --pattern "Asked for a human" > cases.jsonl
+
+One case per line (`graphify.case/v1`), each naming its org, its pattern and the
+date its call ages out (`keep_until`). It is a file and nothing is sent anywhere.
+Matched calls already past the org's retention are left out and named on standard
+error. A case is not a call record, so `graphify import` will not read the file
+into another org; like any export, the copy on your disk is yours to delete.
+
 Running a voice framework yourself, with no platform call log to pull from?
 `docs/emit/` has one small file per framework to paste into your app, so each call
 is written as a line `graphify import` reads. They were checked against the

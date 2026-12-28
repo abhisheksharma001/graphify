@@ -256,7 +256,9 @@ fn read(r: &Row, i: usize, col: Col) -> Result<Option<Value>> {
     })
 }
 
-fn tool(r: &Row) -> rusqlite::Result<Value> {
+/// One `tool_calls` row as a record spells it. Shared with the regression set (S-172),
+/// so a tool call reads the same in a call record and in a test case.
+pub(crate) fn tool(r: &Row) -> rusqlite::Result<Value> {
     let mut call = Map::new();
     if let Some(name) = r.get::<_, Option<String>>(0)? {
         call.insert("name".into(), name.into());
