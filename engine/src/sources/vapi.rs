@@ -22,6 +22,7 @@ pub const KIND: super::Kind = super::Kind {
     secrets: &[NAME],
     // Every column there is: the schema was drawn from this provider's payload.
     reports: Field::ALL,
+    catalog: true,
     env: &[(NAME, "VAPI_API_KEY")],
 };
 

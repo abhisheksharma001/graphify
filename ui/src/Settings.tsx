@@ -28,7 +28,7 @@ const LABELS: Record<string, string> = {
   typesafe: 'TypeSafe',
 }
 
-const label = (name: string) => LABELS[name] ?? name
+export const label = (name: string) => LABELS[name] ?? name
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 

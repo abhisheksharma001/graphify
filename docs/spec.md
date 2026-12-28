@@ -9466,9 +9466,44 @@ currency (no rate source, no outbound request).
 
 ## WS-E — Patterns across providers
 
-### S-150 — The wizard asks for a source, not for Vapi ☐
+### S-150 — The wizard asks for a source, not for Vapi ☑
 **Depends on:** S-103. Config step reads the org's provider; "read the agent's prompt" is
 offered only when the source has a catalog, else a paste box.
+
+**Files (as built):** `engine/src/sources/mod.rs` (`Kind.catalog`), `sources/vapi.rs`
+(`true`), `sources/file.rs` (`false`), `engine/tests/catalog.rs` (new, 3 tests);
+`ui/src/api.ts` (`Source.catalog`, `sourceOf`), `ui/src/App.tsx` (asks `/api/sources`
+once, hands the org's source down), `ui/src/patterns/Patterns.tsx` (passes it),
+`ui/src/patterns/Wizard.tsx`, `ui/src/Settings.tsx` (`label` exported, nothing else),
+`ui/src/patterns/WizardSource.test.tsx` (new, 13 tests).
+
+**As built.** `/api/sources` says, per provider, `catalog: true|false` — whether an org on
+it has agents the engine can list. Step 1 of the wizard opens with where the org's calls
+come from, then:
+
+| the org's source | assistants picker | the agent's prompt |
+|---|---|---|
+| has a catalog | shown (empty until a sync fills it) | the checkbox, as before: read on the click that drafts the plan |
+| has none | shown only if the org has assistant rows; otherwise one sentence | a paste box; what is pasted goes as `system_prompt` on the plan request, trimmed, and is absent when empty |
+| not known (list not arrived, or a provider this build does not list) | as "has none" | as "has none" |
+
+**Decided on the owner's behalf:** *not known* is treated as *no catalog*. A paste box
+always works; an offer to read might be an offer of nothing, and it would be made to
+exactly the org nobody has described. A pasted prompt takes the path a read one always
+took — one field on the `plan` request, priced inside that message's ceiling and refused
+above the cap — and is stored nowhere: there is no new route, no new column and no new
+model call. Nothing is sent when it is typed; a test holds that the first request is the
+plan the person asked for.
+
+**Learned:** "has a catalog" could not be read off anything the browser already had. The
+obvious proxy — the org has no assistants — is also true of a pulled org that has not
+synced yet, and would have swapped that org's checkbox for a paste box until its first
+sync. It is a fact about the provider, so the provider says it (`Kind.catalog`), and
+`a_provider_with_no_catalog_lists_nothing` holds the flag to what `Source::catalog`
+returns. The wizard already had a piece of state called `source` (newest-N or pasted
+ids); the prop is `source` outside and `kind` inside.
+
+**Break:** `hasCatalog` forced `true` in `Wizard.tsx` → 5 of `WizardSource.test.tsx` red.
 ### S-151 — A rule knows which words are portable `[Rust]` ☑
 **Depends on:** S-101. `ended_reasons` are a provider's codes; `rule-check` warns when a
 rule using them is applied to another provider's org, and `SynthesizeRule` is told to

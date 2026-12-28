@@ -40,6 +40,20 @@ export type Source = {
   /** The columns of a call this source can fill, by name. One that is not here is absent
    * from every call the source will ever send — "not reported", which is not "none". */
   reports: string[]
+  /** Whether an org on this source has agents the engine can list — their names, their
+   * prompts, their tools. A file of calls has none, and nothing may offer to read one. */
+  catalog: boolean
+}
+
+/** The source an org is on, or null when the engine has not said (the list has not
+ * arrived, or the org is on a provider this build does not list). An org whose provider
+ * was never written down is on the first one listed: that is the engine's own rule, and
+ * the list comes in the engine's order. Null is not "has no catalog" — it is "not known",
+ * and a caller has to decide what to offer when it does not know. */
+export const sourceOf = (org: Org | undefined, sources: Source[]): Source | null => {
+  if (org === undefined) return null
+  if (org.provider === null) return sources[0] ?? null
+  return sources.find((s) => s.provider === org.provider) ?? null
 }
 
 /** What the settings screen is allowed to know about a key: that there is one, and its
