@@ -181,7 +181,7 @@ fn every_subcommand_and_flag_is_one_somebody_wrote_down() {
         ("assistants", &["--org"]),
         ("serve", &["--no-open"]),
         ("apply", &[]),
-        ("rule-check", &["--calls", "--rule"]),
+        ("rule-check", &["--applied-to", "--calls", "--rule", "--written-on"]),
         ("schedule", &["--at", "--install", "--org", "--print"]),
     ];
     for (subcommand, expected) in surface {

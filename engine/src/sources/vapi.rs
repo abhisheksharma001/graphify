@@ -21,6 +21,7 @@ pub const KIND: super::Kind = super::Kind {
     provider: NAME,
     secrets: &[NAME],
     reports: REPORTS,
+    catalog: true,
     env: &[(NAME, "VAPI_API_KEY")],
 };
 

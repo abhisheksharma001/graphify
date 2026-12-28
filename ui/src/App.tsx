@@ -10,8 +10,8 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api'
-import { Unauthorized } from './api'
-import type { Assistant, Org } from './api'
+import { sourceOf, Unauthorized } from './api'
+import type { Assistant, Org, Source } from './api'
 import Ask from './Ask'
 import CallTable from './CallTable'
 import Dashboard from './Dashboard'
@@ -44,6 +44,8 @@ export default function App() {
   const [signedOut, setSignedOut] = useState(false)
   const [orgs, setOrgs] = useState<Org[] | null>(null)
   const [assistants, setAssistants] = useState<Assistant[]>([])
+  /** What each kind of source can do, asked once: it is a fact about the build. */
+  const [sources, setSources] = useState<Source[]>([])
   const [filters, setFilters] = useState<Filters>(initial)
   /** The chart, tagged with the query that produced it. Comparing that tag to the current
    * query is what "stale" means, so there is no loading flag to keep in step with it. */
@@ -68,6 +70,17 @@ export default function App() {
   }, [fail])
 
   useEffect(loadOrgs, [loadOrgs])
+
+  useEffect(() => {
+    let live = true
+    api
+      .sources()
+      .then((list) => live && setSources(list))
+      .catch(fail)
+    return () => {
+      live = false
+    }
+  }, [fail])
 
   useEffect(() => {
     if (filters.org == null) return
@@ -183,6 +196,8 @@ export default function App() {
           <Patterns
             key={filters.org}
             org={filters.org}
+            orgs={orgs}
+            source={sourceOf(orgs.find((o) => o.id === filters.org), sources)}
             assistants={assistants}
             query={query}
             selection={selection}

@@ -386,6 +386,17 @@ fn the_kit_catches_tool_counts_that_disagree_with_the_rows() {
     );
 }
 
+/// S-154. A source that left its platform's role names in the transcript.
+#[test]
+fn the_kit_catches_a_transcript_nobody_normalised() {
+    one_fault(
+        spoiled(|r| r.call.transcript = Some("Bot: hello\nCustomer: hi".into())),
+        "no `User:`, `AI:` or `System:` line",
+    );
+    assert!(spoiled(|r| r.call.transcript = Some("AI: hello\nUser: hi".into())).is_empty());
+    assert!(spoiled(|r| r.call.transcript = None).is_empty());
+}
+
 #[test]
 fn the_kit_catches_json_columns_that_are_not_json() {
     one_fault(spoiled(|r| r.call.structured = Some("{not json".into())), "structured");

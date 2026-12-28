@@ -129,6 +129,62 @@ fields! {
     TurnLatenciesMs => turn_latencies_ms,
 }
 
+/// Who a line of a transcript belongs to, in the only three words anything past the seam
+/// knows (S-154). A source's own role names — whatever its platform calls the caller and
+/// the agent — are turned into these in that source's file, by [`transcript`] or by
+/// writing [`Speaker::label`] itself, and the rule engine accepts no other spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    /// The caller.
+    User,
+    /// The voice agent.
+    Agent,
+    /// Neither side: a notice the platform put in the transcript.
+    System,
+}
+
+impl Speaker {
+    /// What goes in front of the colon. Exactly this, in exactly this case.
+    pub fn label(self) -> &'static str {
+        match self {
+            Speaker::User => "User",
+            Speaker::Agent => "AI",
+            Speaker::System => "System",
+        }
+    }
+
+    /// The speaker a normalised line's head names, or `None` for anything else —
+    /// including a synonym, and including the right word in the wrong case.
+    pub fn of_label(head: &str) -> Option<Speaker> {
+        [Speaker::User, Speaker::Agent, Speaker::System].into_iter().find(|s| s.label() == head)
+    }
+}
+
+/// One line a speaker said, as the `transcript` column holds it.
+pub fn line(speaker: Speaker, text: &str) -> String {
+    format!("{}: {text}", speaker.label())
+}
+
+/// A source's own `Speaker: line` text with every speaker rewritten to ours.
+///
+/// `who` is the source's mapping from what it writes before the colon to a [`Speaker`];
+/// it is handed the head trimmed and nothing else is done to it, so case is the source's
+/// to decide. A line whose head `who` does not know is left exactly as it is: it is a
+/// sentence with a colon in it, or the rest of the turn above, and it belongs to whoever
+/// was speaking. Nothing is dropped and nothing is guessed.
+pub fn transcript(raw: &str, who: impl Fn(&str) -> Option<Speaker>) -> String {
+    raw.lines()
+        .map(|row| match row.split_once(':') {
+            Some((head, rest)) => match who(head.trim()) {
+                Some(speaker) => line(speaker, rest.trim()),
+                None => row.to_string(),
+            },
+            None => row.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// What a source's methods return. Spelled out by hand for the reason `decide.rs` gives:
 /// `async fn` in a trait is not `dyn`-compatible, and which source an org uses is decided
 /// at run time. Not `Send`: `sync` runs a source on the thread that holds the database.

@@ -26,15 +26,10 @@ ROOTS = [("brain/src", {".py"}), ("brain/baml_src", {".baml"})]
 GENERATED = "brain/src/baml_client/"
 
 # (file, fragment of the line, why). The same standard as the engine's table: a fragment,
-# never a whole file, and a reason beside each.
-EXCEPTIONS = [
-    (
-        "brain/baml_src/rule.baml",
-        "Raw Vapi ended reasons",
-        "a field description inside a prompt; rewording it changes what a model is sent, "
-        "which is S-153's step and its test",
-    ),
-]
+# never a whole file, and a reason beside each. Empty since S-153 took the last one out,
+# and `test_prompts.py` holds it empty: the brain has no provider, so it has no line with
+# a reason to say one's name.
+EXCEPTIONS: list[tuple[str, str, str]] = []
 
 
 def words() -> list[tuple[str, bool]]:

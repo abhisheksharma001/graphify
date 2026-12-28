@@ -22,6 +22,11 @@ pub struct Kind {
     /// on every call from it, which is a different fact from NULL on one call, and the
     /// only one a screen can act on before any call has arrived.
     pub reports: &'static [Field],
+    /// Whether an org on this provider has a catalog: agents with a prompt and tools of
+    /// their own, which [`Source::catalog`] can list (S-150). `false` is a source whose
+    /// calls arrive with nothing behind them — a file — and a screen that offers to read
+    /// the agent's prompt has to know that before it offers, not after it finds nothing.
+    pub catalog: bool,
     /// The environment variable that overrides each secret, by secret name. Not part of
     /// what `/api/sources` says: a browser has no use for the name of a variable.
     #[serde(skip)]

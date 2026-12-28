@@ -13,7 +13,14 @@ use crate::source::{Catalog, Field, Pending, Probe, Record, Scope, Source, Windo
 pub const NAME: &str = "file";
 
 /// A file has no account to read, so an org filled from one holds no key.
-pub const KIND: super::Kind = super::Kind { provider: NAME, secrets: &[], reports: REPORTS, env: &[] };
+pub const KIND: super::Kind = super::Kind {
+    provider: NAME,
+    secrets: &[],
+    reports: REPORTS,
+    // A file is calls and nothing else: no agent to list, no prompt to read.
+    catalog: false,
+    env: &[],
+};
 
 /// What a `graphify.call/v1` record can carry (S-102), `slim`, which is the call's
 /// timeline and is made from the record's turns and tool calls (S-110), and the per-turn

@@ -18,7 +18,7 @@
 
 use chrono::DateTime;
 use graphify::db::Call;
-use graphify::source::{Catalog, Record, Scope, Source, Window, ENDED_GROUPS};
+use graphify::source::{Catalog, Record, Scope, Source, Speaker, Window, ENDED_GROUPS};
 use std::collections::HashSet;
 
 /// Ask `source` for its catalog and its calls, and say everything that is wrong with
@@ -127,6 +127,18 @@ pub fn record_faults(records: &[Record], window: &Window, scope: &Scope<'_>) -> 
         if let (Some(failed), Some(n)) = (call.tool_failures, call.tool_calls) {
             if failed > n {
                 say(format!("tool_failures is {failed}, more than its {n} tool calls"));
+            }
+        }
+
+        // S-154: the speakers are ours. A transcript in which nobody is `User`, `AI` or
+        // `System` is one the rule engine reads as a single turn nobody claimed, so every
+        // rule that asks who said a thing answers "no" on it without complaint.
+        if let Some(text) = call.transcript.as_deref().filter(|t| !t.trim().is_empty()) {
+            let labelled = text.lines().any(|row| {
+                row.split_once(':').is_some_and(|(head, _)| Speaker::of_label(head).is_some())
+            });
+            if !labelled {
+                say("has a transcript with no `User:`, `AI:` or `System:` line".into());
             }
         }
 

@@ -9714,21 +9714,233 @@ currency (no rate source, no outbound request).
 
 ## WS-E — Patterns across providers
 
-### S-150 — The wizard asks for a source, not for Vapi ☐
+### S-150 — The wizard asks for a source, not for Vapi ☑
 **Depends on:** S-103. Config step reads the org's provider; "read the agent's prompt" is
 offered only when the source has a catalog, else a paste box.
-### S-151 — A rule knows which words are portable `[Rust]` ☐
+
+**Files (as built):** `engine/src/sources/mod.rs` (`Kind.catalog`), `sources/vapi.rs`
+(`true`), `sources/file.rs` (`false`), `engine/tests/catalog.rs` (new, 3 tests);
+`ui/src/api.ts` (`Source.catalog`, `sourceOf`), `ui/src/App.tsx` (asks `/api/sources`
+once, hands the org's source down), `ui/src/patterns/Patterns.tsx` (passes it),
+`ui/src/patterns/Wizard.tsx`, `ui/src/Settings.tsx` (`label` exported, nothing else),
+`ui/src/patterns/WizardSource.test.tsx` (new, 13 tests).
+
+**As built.** `/api/sources` says, per provider, `catalog: true|false` — whether an org on
+it has agents the engine can list. Step 1 of the wizard opens with where the org's calls
+come from, then:
+
+| the org's source | assistants picker | the agent's prompt |
+|---|---|---|
+| has a catalog | shown (empty until a sync fills it) | the checkbox, as before: read on the click that drafts the plan |
+| has none | shown only if the org has assistant rows; otherwise one sentence | a paste box; what is pasted goes as `system_prompt` on the plan request, trimmed, and is absent when empty |
+| not known (list not arrived, or a provider this build does not list) | as "has none" | as "has none" |
+
+**Decided on the owner's behalf:** *not known* is treated as *no catalog*. A paste box
+always works; an offer to read might be an offer of nothing, and it would be made to
+exactly the org nobody has described. A pasted prompt takes the path a read one always
+took — one field on the `plan` request, priced inside that message's ceiling and refused
+above the cap — and is stored nowhere: there is no new route, no new column and no new
+model call. Nothing is sent when it is typed; a test holds that the first request is the
+plan the person asked for.
+
+**Learned:** "has a catalog" could not be read off anything the browser already had. The
+obvious proxy — the org has no assistants — is also true of a pulled org that has not
+synced yet, and would have swapped that org's checkbox for a paste box until its first
+sync. It is a fact about the provider, so the provider says it (`Kind.catalog`), and
+`a_provider_with_no_catalog_lists_nothing` holds the flag to what `Source::catalog`
+returns. The wizard already had a piece of state called `source` (newest-N or pasted
+ids); the prop is `source` outside and `kind` inside.
+
+**Break:** `hasCatalog` forced `true` in `Wizard.tsx` → 5 of `WizardSource.test.tsx` red.
+### S-151 — A rule knows which words are portable `[Rust]` ☑
 **Depends on:** S-101. `ended_reasons` are a provider's codes; `rule-check` warns when a
 rule using them is applied to another provider's org, and `SynthesizeRule` is told to
 prefer `ended_groups`.
-### S-152 — Copy a pattern to another org ☐
+
+**Files (as built):** `engine/src/rules.rs` (`Checked::provider_codes`,
+`Checked::tool_names`, `portability`), `engine/src/cli.rs` (`rule-check --written-on
+--applied-to`), `engine/tests/portable.rs` (new, 7 tests), `engine/tests/cli.rs` (the
+written-down flag surface), `brain/baml_src/rule.baml`, `brain/src/graphify_brain/plan.py`
+(`DSL`), `brain/src/graphify_brain/synth.py` (two ceilings), `brain/tests/test_prompts.py`
+(+3).
+
+**The rule as built.** A checked rule can say which of its words are a provider's:
+`provider_codes()` is `ended_reasons`, blanks out. Everything else in the DSL is ours on
+every source. `rules::portability(rule, written_on, applied_to)` is `None` when the two
+providers are the same or the rule holds no codes, and otherwise one sentence naming the
+codes, whose they are, and `ended_groups` as the way out. `rules.rs` is handed the two
+provider words and holds none (a test reads the file). `tool_names()` is beside it for
+S-152: tool names are an *org's* words, not a provider's, and get their own check there.
+
+**`rule-check`.** `--written-on P --applied-to Q`, both or neither (clap `requires`), each
+a provider this build knows or an error naming the ones it does. The warning goes to
+**stderr**; stdout is still the matching ids and nothing else, because the brain reads it.
+Exit 0: two sources may share a code and a file may use any codes its author likes, so
+this is a warning and never a refusal. `rule-check` still opens no database — which is why
+the providers are flags and not looked up from an org.
+
+**What a model is now told** (not evaluated against one — no key here, and a model call
+needs a shown cost and a go). `plan.DSL`, which all four pattern functions are shown,
+gained two sentences after the list of groups: the groups mean the same on every call
+wherever it came from; a raw reason is one source's code and a rule naming one matches
+nothing on another's calls. `SynthesizeRule` gained a bullet — `ended_groups` before
+`ended_reasons`, a raw reason only when its group is too wide, and say so in `reason` —
+and `RefineRule` a two-line paragraph to the same effect, since it returns a whole rule.
+
+**Learned:** the prompt guard did its job in the direction that matters. The added bullet
+took `SynthesizeRule`'s fixed prompt to 3,739 characters against a measured ceiling of
+3,600, and `test_both_prompts_are_no_bigger_than_the_estimate_allows` went red: the quote
+shown before a synthesis would have been an under-count. `SYNTHESIZE_PROMPT_CHARS` is now
+4,000 and `REFINE_PROMPT_CHARS` 3,600 (measured 3,739 and 3,299), so the shown cost rises
+by about 130 input tokens per call and stays a ceiling.
+
+**Break:** the provider comparison removed from `portability` →
+`the_warning_is_for_a_providers_codes_on_another_providers_calls_and_nothing_else` and
+`rule_check_is_quiet_when_there_is_nothing_to_say`.
+### S-152 — Copy a pattern to another org `[Rust]` ☑
 **Depends on:** S-151. Re-validated against that org's own sample (labels cost money:
 cost shown, go required); agreement recorded per org.
-### S-153 — No provider's name in a prompt ☐
+
+**Files (as built):** `engine/src/copy.rs` (new: `copy`, `check`, `record`),
+`engine/src/db.rs` (`copy_pattern`, `record_agreement`, `CheckedLabel` — the only writes),
+`engine/src/server.rs` (three routes; `spawn` split so a caller can keep the job id),
+`engine/src/rules.rs` (`subjects` is `pub(crate)`), `engine/src/lib.rs`,
+`engine/tests/copy.rs` (new, 14 tests); `ui/src/patterns/Elsewhere.tsx` (new),
+`ui/src/patterns/Elsewhere.test.tsx` (new, 13 tests), `ui/src/api.ts`, `ui/src/index.css`,
+`ui/src/patterns/Patterns.tsx` and `ui/src/App.tsx` (the org list handed down).
+**No migration.** `agreement` and `sample_size` were already one figure per pattern row,
+and a pattern row is one org's: "per org" needed no column.
+
+**As built.** Three routes, and only the middle one can lead to a model.
+
+| route | does | costs |
+|---|---|---|
+| `POST /api/patterns/{id}/copy` `{org}` | one new `patterns` row in the other org, then the rule run over *that* org's calls. Answers the new pattern, `matched`/`of` there, and `warnings` | nothing: no job, no brain |
+| `POST /api/patterns/{id}/check` `{model, max_usd, last?}` | starts an ordinary `label` job over the pattern's own org's newest calls with a transcript (25 by default, 200 at most), built by the engine from the pattern's stored criterion and plan | parks on `ESTIMATE`; reads nothing until `POST /api/jobs/{id}/go` |
+| `POST /api/patterns/{id}/agreement` `{job}` | scores the stored rule against that finished job's labels and writes `pattern_labels`, `agreement`, `sample_size` on this pattern | nothing: the labels are already bought |
+
+**What crosses, and what does not.** Name, criterion, plan, rule, chart, the model's name
+and `created_at` (the screen calls it "learned on", and it was). Not `agreement` and not
+`sample_size`: both NULL on the copy, drawn "—". Not `assistant_ids` (`[]`: those ids are
+the first org's agents). Not mode or cap: a copy is `free` at the default cap whatever the
+original spends. No row of `pattern_labels` or `pattern_matches` is read or written for
+the original; the copy's matches are made by `rules::apply_one` from the other org's calls.
+A rule's phrases do cross — they are the rule — and were written from the first org's
+transcripts; the screen shows the rule above the button that copies it.
+
+**Warnings on a copy.** S-151's `portability` when the two orgs' providers differ, and
+one of this step's own: tool names in the rule that no agent and no call in the other org
+has. A tool name is an org's word, not a provider's, so two orgs on the same source can
+still disagree about it.
+
+**Decided on the owner's behalf.**
+- *Copy is free and the check is separate*, not one paid action. A copy that could only be
+  made by paying would put a model call behind "copy"; a copy that silently kept the old
+  agreement would show a figure nobody measured there. So: copy, see "—", and the check is
+  the same priced button the wizard has.
+- *The check's request is built by the engine*, from the stored pattern. The browser sends
+  a model, a cap and a count — never a criterion, a plan or call ids — so a check cannot be
+  pointed at another org's calls or another question.
+- *`agreement` is recorded only from a job that proves what it is*: kind `label`, status
+  `done`, `jobs.org_id` equal to the pattern's org, and the same criterion and plan as the
+  pattern has now. Anything else is a 409 and writes nothing. Labels bought on one org's
+  calls can therefore never be written on another org's pattern, whoever asks.
+- *A labelled call that retention took before the record* is left out of both sides of the
+  figure and counted as `gone`.
+- *Leaving the screen with a price unanswered is a no*: the parked job is stopped, having
+  read nothing, so it does not hold the engine's slot for the half hour it would wait.
+- *No `copied_from` column.* Nothing reads it yet, and it would be the one thing on the
+  copy that points back into the first org.
+
+**Known gap.** The record is a third request from the browser. A tab closed after the go
+and before it leaves paid labels in the job row and nothing on the pattern;
+`POST …/agreement {job}` with that id still records them, and is idempotent. Folding the
+record into the job's own finish is the fix and is not in this step.
+
+**Learned:** the Must-never here is mostly about ids. A call id names a call only inside
+an org, both orgs can hold the same one, and `pattern_labels` is keyed by pattern and call
+— so "the copy has its own labels" is only true if every label is checked against the
+copy's org before it is scored. The test world holds a call `shared` in both orgs, matching
+in one and not in the other, for exactly that. Second: agreement on the screen reads as a
+property of the rule, and it is a property of a rule *and a sample*; the copy card says
+"Agreement there: —" in the same sentence as the count it did measure.
+**Not evaluated against a model.** No prompt changed in this step, and no model was called
+building it: the engine tests use a shell script for a brain, and the browser run stopped
+at the price.
+
+**Break:** `Db::copy_pattern` made to carry `agreement` and `sample_size`, and the org
+comparison in `copy::record` switched off → 4 of `engine/tests/copy.rs` red
+(`a_copy_carries_the_definition_and_nothing_the_pattern_found`,
+`another_orgs_labels_are_never_recorded_on_this_orgs_pattern`,
+`a_job_that_is_not_a_finished_labelling_of_this_question_is_not_recorded`,
+`a_copy_is_free_and_its_check_reads_nothing_until_the_go`).
+### S-153 — No provider's name in a prompt ☑
 **Depends on:** S-106. The brain's BAML and Python name no provider; a test holds it.
-### S-154 — Speakers are normalised at the seam `[Rust]` ☐
+
+**Files (as built):** `brain/baml_src/rule.baml` (one field description),
+`brain/tests/test_prompts.py` (new, 16 tests), `brain/tests/test_vocabulary.py` and
+`engine/tests/vocabulary.rs` (the `rule.baml` exception deleted from both; the brain's
+list is now empty and a test holds it empty).
+
+**What changed in what a model is sent.** One sentence, in the output schema of
+`SynthesizeRule` and `RefineRule`: `ended_reasons` was "Raw Vapi ended reasons, any one of
+which counts." and is "The calls' own raw codes for how a call ended, verbatim, any one of
+which counts." Nothing else in any prompt named a provider.
+
+**The test.** `test_vocabulary.py` reads `baml_src/` as files. `test_prompts.py` reads
+what leaves: every function is rendered with `b.request.X(...)` (built, never sent) with
+the real `plan.DSL` in it, and the body may name none of the voice platforms "Expansion"
+researches — built or only planned, whole words, any case. The same list is walked over
+`brain/src` and `brain/baml_src`. The companies whose *models* the brain calls are not on
+it: `clients.baml` has to name those.
+
+**Learned:** S-106's guard could only ever hold the brain to the providers that exist,
+because its words are read out of the engine's table, and that table gains a row when a
+connector lands — i.e. after the prompt that names it. A prompt is the one place where
+that order is the wrong way round, so this test carries its own list.
+**Not evaluated against a model.** There is no key on the build machine and a model call
+needs a shown cost and a go. The rewording is checked for what it says, not for what a
+model does with it; the first paid synthesis after this step is the first evidence.
+
+**Break:** `Raw Vapi codes` put back in `rule.baml` → 4 red:
+`test_no_prompt_names_a_platform[SynthesizeRule]`, `[RefineRule]`,
+`test_no_source_file_of_the_brain_names_a_platform`, `test_no_providers_word_is_in_the_brain`.
+### S-154 — Speakers are normalised at the seam `[Rust]` ☑
 **Depends on:** S-110. Each source maps its roles to `User` / `AI`; `rules.rs` stops
 accepting synonyms.
+
+**Files (as built):** `engine/src/source.rs` (`Speaker`, `line`, `transcript`),
+`engine/src/rules.rs` (`side` reads `Speaker::of_label` and nothing else),
+`engine/src/extract.rs` and `engine/src/import.rs` (each source's own mapping),
+`engine/tests/speakers.rs` (new, 8 tests), `engine/tests/kit/mod.rs` +
+`engine/tests/conformance.rs` (one new check and the record made to break it),
+`docs/templates/connector.rs`, `docs/connectors.md`.
+
+**The rule as built.** `source::Speaker` is `User` / `Agent` / `System`, written `User`,
+`AI`, `System` — exact, one case. A source with turns writes `source::line(speaker, text)`;
+a source that is handed text runs it through `source::transcript(raw, who)`, where `who`
+is its own table from what it writes before a colon to a `Speaker`. A head `who` does not
+know is left exactly as it was: it is the rest of the turn above. `rules::side` no longer
+lower-cases, trims or lists anything; the pulled source keeps the spellings `rules.rs`
+used to accept for it (`ai|bot|assistant`, `user|human`, `system`, any case), and the file
+source accepts the same plus `agent`, the format's own role word, for a hand-written
+`transcript`. `turns` was already the format's three roles.
+
+**Learned:** the synonyms were not only vocabulary in the wrong file, they were a
+mis-parse: `User: two things.\nAssistant: that is who I asked for` was two turns, the
+second by the agent, so a rule about the caller missed the caller's own sentence. With
+exact labels it is one turn (`a_sentence_that_opens_with_an_old_synonym_stays_with_its_speaker`).
+The other direction is the cost: a transcript nobody normalised is now one unclaimed turn
+and every `speaker` rule says "no" on it without complaint — which is why the conformance
+kit gained a check (`has a transcript with no User:, AI: or System: line`).
+**Not migrated:** rows already stored. A pulled row has only ever carried `AI:` / `User:`
+(every fixture and the probe); an *imported* row whose file spelled a speaker `Bot:` or
+`Human:` before this step keeps that text until the file is imported again (an import is
+an upsert). No migration was added for it: rewriting stored transcripts in SQL would need
+the mapping in a second place.
+
+**Break:** `"bot"` put back into `rules::side` →
+`the_rule_engine_reads_three_spellings_and_no_synonyms`: `Bot is read as the agent`.
 
 ---
 

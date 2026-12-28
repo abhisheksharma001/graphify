@@ -40,6 +40,20 @@ export type Source = {
   /** The columns of a call this source can fill, by name. One that is not here is absent
    * from every call the source will ever send — "not reported", which is not "none". */
   reports: string[]
+  /** Whether an org on this source has agents the engine can list — their names, their
+   * prompts, their tools. A file of calls has none, and nothing may offer to read one. */
+  catalog: boolean
+}
+
+/** The source an org is on, or null when the engine has not said (the list has not
+ * arrived, or the org is on a provider this build does not list). An org whose provider
+ * was never written down is on the first one listed: that is the engine's own rule, and
+ * the list comes in the engine's order. Null is not "has no catalog" — it is "not known",
+ * and a caller has to decide what to offer when it does not know. */
+export const sourceOf = (org: Org | undefined, sources: Source[]): Source | null => {
+  if (org === undefined) return null
+  if (org.provider === null) return sources[0] ?? null
+  return sources.find((s) => s.provider === org.provider) ?? null
 }
 
 /** What the settings screen is allowed to know about a key: that there is one, and its
@@ -610,3 +624,41 @@ export const savePattern = (
 /** Re-run the rule over the org's calls. Free in every mode: this is the rule half. */
 export const applyPattern = (id: number) =>
   send<{ matched: number; of: number }>('POST', `/api/patterns/${id}/apply`, null)
+
+// --- a pattern in another org (S-152) -----------------------------------------------------
+
+/** What a copy made: the new pattern in the other org, how many of *that* org's calls its
+ * rule matched just now, and what will not mean there what it meant here. */
+export type Copied = {
+  pattern: Pattern
+  matched: number
+  of: number
+  warnings: string[]
+}
+
+/** Write a pattern's definition into another org. Free: no model, no job. The copy has no
+ * agreement — that is a measurement, and nothing has been measured there yet. */
+export const copyPattern = (id: number, org: number) =>
+  send<Copied>('POST', `/api/patterns/${id}/copy`, { org })
+
+/** Start a check of a pattern's rule against its own org's newest calls. A labelling job:
+ * it parks on its price and reads nothing until `go`. `calls` is how many the price is
+ * for. */
+export const checkPattern = (id: number, body: { model: string; max_usd: number; last: number }) =>
+  send<Started & { calls: number }>('POST', `/api/patterns/${id}/check`, body)
+
+/** What a finished check measured, as the engine wrote it on the pattern. */
+export type Agreement = {
+  agreement: number
+  agreed: number
+  of: number
+  matched_by_rule: number
+  matched_by_model: number
+  /** Labelled calls retention removed before they could be measured. In no figure above. */
+  gone: number
+  pattern: Pattern
+}
+
+/** Measure the rule against a finished check's labels and write it down. Free. */
+export const recordAgreement = (id: number, job: number) =>
+  send<Agreement>('POST', `/api/patterns/${id}/agreement`, { job })

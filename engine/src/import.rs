@@ -15,7 +15,7 @@
 use crate::db::{Call, Db, Org, ToolCall};
 use crate::jobs;
 use crate::rules;
-use crate::source::{Record, ENDED_GROUPS};
+use crate::source::{self, Record, Speaker, ENDED_GROUPS};
 use crate::sources::{self, file};
 use crate::sync::{self, MAX_KEEP_DAYS};
 use anyhow::{anyhow, bail, Context, Result};
@@ -329,7 +329,7 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
 
     let transcript = match (r.text("transcript")?, r.turns()?) {
         (Some(_), Some(_)) => bail!("has both transcript and turns; send one"),
-        (t, None) => t,
+        (text, None) => text.map(|t| source::transcript(&t, written_speaker)),
         (None, turns) => turns,
     };
 
@@ -529,15 +529,15 @@ impl Reader<'_> {
                 }
             }
             let speaker = match map.get("role").and_then(Value::as_str) {
-                Some("user") => "User",
-                Some("agent") => "AI",
-                Some("system") => "System",
+                Some("user") => Speaker::User,
+                Some("agent") => Speaker::Agent,
+                Some("system") => Speaker::System,
                 other => bail!("{at}.role is {other:?}; it must be user, agent or system"),
             };
             let Some(text) = map.get("text").and_then(Value::as_str) else {
                 bail!("{at}.text must be a string");
             };
-            lines.push(format!("{speaker}: {text}"));
+            lines.push(source::line(speaker, text));
         }
         Ok(Some(lines.join("\n")))
     }
@@ -574,6 +574,20 @@ impl Reader<'_> {
             });
         }
         Ok(Some(out))
+    }
+}
+
+/// What a file's `transcript` text may put before a colon, in any case, and who that is
+/// (S-154). A file is written by hand or by somebody's script, so the usual words for
+/// each side are accepted here — and only here: the row that is stored says `User`, `AI`
+/// or `System`, and the rule engine reads nothing else. `turns` needs none of this; its
+/// roles are the format's own three.
+fn written_speaker(head: &str) -> Option<Speaker> {
+    match head.to_ascii_lowercase().as_str() {
+        "user" | "human" => Some(Speaker::User),
+        "ai" | "agent" | "bot" | "assistant" => Some(Speaker::Agent),
+        "system" => Some(Speaker::System),
+        _ => None,
     }
 }
 

@@ -55,8 +55,8 @@ MAX_DISAGREEMENTS = 30
 #: The prompts around the criterion, the plan and the labels, measured from a rendered
 #: request and rounded up. `test_synth.py` re-measures both and fails if either has grown
 #: past its number, so an edit to a prompt cannot quietly make every estimate too small.
-SYNTHESIZE_PROMPT_CHARS = 3_600
-REFINE_PROMPT_CHARS = 3_200
+SYNTHESIZE_PROMPT_CHARS = 4_000
+REFINE_PROMPT_CHARS = 3_600
 
 #: The engine binary. `graphify` on PATH unless told otherwise — the same shape S-25 uses
 #: to find the brain from the engine, pointing the other way.

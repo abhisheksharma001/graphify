@@ -10,6 +10,7 @@
 //! `apply` is the driver under the `graphify apply` subcommand, and owns the only SQL.
 
 use crate::db::Db;
+use crate::source::Speaker;
 use anyhow::{bail, Context, Result};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -150,6 +151,63 @@ pub fn validate(json: &str, name: &str) -> Result<Checked> {
     })
 }
 
+impl Checked {
+    /// The words in this rule that belong to one provider (S-151): the raw codes in
+    /// `ended_reasons`, as written, blanks left out.
+    ///
+    /// Everything else a rule can say is graphify's own. A phrase is what a person said.
+    /// `ended_groups` are the same eleven for every source, `transferred` and the
+    /// durations are normalised columns, and `speaker` is one of three words the seam
+    /// writes. A raw reason is the one condition whose meaning stops at the provider it
+    /// was read from: the same call, ended the same way, carries a different code on
+    /// another platform, so the condition does not fail there — it silently never holds.
+    pub fn provider_codes(&self) -> Vec<&str> {
+        self.rule
+            .ended_reasons
+            .iter()
+            .map(|code| code.trim())
+            .filter(|code| !code.is_empty())
+            .collect()
+    }
+
+    /// The tool names this rule asks about, in `tool_called` and `tool_not_called`. They
+    /// are an org's own words rather than a provider's — whoever built the agent named
+    /// them — so they travel between two orgs only when both agents have the tool.
+    pub fn tool_names(&self) -> Vec<&str> {
+        self.rule
+            .tool_called
+            .iter()
+            .chain(&self.rule.tool_not_called)
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+}
+
+/// What to tell somebody who is about to run a rule written on one provider's calls over
+/// another's, or `None` when there is nothing to tell: the providers are the same, or the
+/// rule uses no provider's codes and so means the same everywhere.
+///
+/// A warning and not a refusal. Two providers may well share a code, and a file of calls
+/// is free to use whatever codes its author likes; the rule is still a valid rule and
+/// still runs. What must not happen is that it runs, matches nothing, and looks like a
+/// pattern that simply did not occur.
+///
+/// The providers are passed in as the words `orgs.provider` holds. This module knows
+/// none of them.
+pub fn portability(rule: &Checked, written_on: &str, applied_to: &str) -> Option<String> {
+    let codes = rule.provider_codes();
+    if codes.is_empty() || written_on.trim().eq_ignore_ascii_case(applied_to.trim()) {
+        return None;
+    }
+    Some(format!(
+        "ended_reasons {codes:?} are {written_on}'s own codes for how a call ended. On \
+         {applied_to} calls that condition holds only where {applied_to} happens to use the \
+         same code, and otherwise matches nothing without saying so. ended_groups mean the \
+         same on every source: use them where they are narrow enough."
+    ))
+}
+
 /// Does this call match this rule?
 ///
 /// The text half and the structural half, both of which must hold. Spelled out in the
@@ -246,16 +304,17 @@ fn called(call: &Subject, names: &[String]) -> bool {
         .any(|t| listed(names, t.name.as_deref()))
 }
 
-/// Who a transcript puts in front of a line. `timeline.rs` reads turns through this same
-/// parser, so the drawer a reader checks a match against and the rule that produced it
-/// cannot disagree on who said what.
+/// Who a transcript puts in front of a line. Three spellings and no synonyms (S-154): a
+/// source wrote this text through `source::Speaker`, so anything else before a colon is
+/// part of a sentence. `timeline.rs` reads turns through this same parser, so the drawer a
+/// reader checks a match against and the rule that produced it cannot disagree on who
+/// said what.
 fn side(head: &str) -> Option<Side> {
-    match head.trim().to_ascii_lowercase().as_str() {
-        "user" | "human" => Some(Side::User),
-        "ai" | "bot" | "assistant" => Some(Side::Bot),
-        "system" => Some(Side::Other),
-        _ => None,
-    }
+    Speaker::of_label(head).map(|speaker| match speaker {
+        Speaker::User => Side::User,
+        Speaker::Agent => Side::Bot,
+        Speaker::System => Side::Other,
+    })
 }
 
 /// The transcript as turns. It is one string of `Speaker: line` rows; a line whose
@@ -490,7 +549,7 @@ fn rejected(db: &Db, pattern_id: i64) -> Result<HashSet<String>> {
 }
 
 /// Every call in the org, with the six columns a rule can read and its tool calls.
-fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
+pub(crate) fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
     let conn = db.conn();
     let mut stmt = conn.prepare(
         "SELECT id, transcript, ended_reason, ended_group, transferred, duration_s
