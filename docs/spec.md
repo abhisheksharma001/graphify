@@ -10687,6 +10687,57 @@ the sections went stale.
 **Verified:** every column in the block was read off the migrations; `cargo test -q`
 593 passed (the suites that read this file's paths and wording are among them).
 
+### S-167 — A round trip that does not depend on the millisecond ☑
+**PR:** one. **Depends on:** S-136, S-139. **Files:** `engine/tests/export.rs`,
+`docs/backlog/bugs.md`. No `engine/src` change, no migration, no brain, no UI.
+
+**Today:** `an_export_imports_back_as_the_same_rows` is red about one run in a hundred
+(`docs/backlog/bugs.md`, 2026-12-28), always on the comparison of `tool_calls` in rowid
+order. **Change:** find which side is wrong before touching either; fix that side.
+**Acceptance:** the cause is reproduced and named; green over several hundred isolated
+runs and under parallel load. **Must not:** skip, ignore or loosen the round trip.
+
+**Cause (reproduced, 2 of 800 isolated runs; 6 of 800 with four loops running at once;
+every failure at the same line with the same two lists):** the test is at fault and the
+export is not. The fixture stamps each record with its own `graphify::now()`, which is
+to the millisecond, and builds the `unknown` call *before* `full()` while importing it
+*after*. The export writes calls `ORDER BY created_at, id` — oldest first, as S-136
+says. When all five stamps fall in one millisecond the tie is broken by id and `full-1`
+precedes `unknown`, which happens to be the order they were stored in. When the clock
+ticks between the two constructions, `unknown` is the older call, leaves first, and is
+stored first in the copy: the copy's `tool_calls` rowids then start with `unknown`'s row
+and the original's with `full-1`'s. Inside each call the rows were identical and in the
+same order in both lists of both failures. The assertion compared one global rowid order
+across calls, which no part of the program promises: `replace_tool_calls` deletes and
+re-inserts one call's rows in one transaction, in the order the record listed them, and
+`export::run` reads them back `WHERE call_id … ORDER BY rowid`.
+
+**What changed:** the round trip compares every tool row of every call `ORDER BY call_id,
+rowid` — each call's rows, in the order received, every column. A second test,
+`a_call_stored_later_and_dated_earlier_keeps_its_tools_in_the_order_received`, builds the
+case from data instead of waiting for the clock: the call stored first is dated four
+minutes after the call stored second, each has several tools whose names are out of
+alphabetical order (one repeated), and it asserts the file is oldest first, each line's
+list is the list received, the two databases really do number rows across calls in
+opposite orders, and inside a call nothing moved.
+
+**Break:** `ORDER BY rowid DESC` in the export's tool query → both tests red, the other
+ten in `--test export` green; restored with `git checkout --`.
+
+**Verified:** the two tests, 800 isolated runs and 4 × 200 concurrent, 0 failures (before:
+2 / 800 and 6 / 800). `cargo test -q` and clippy green.
+
+**Learned:**
+- **S-111's lesson at a third scale.** Months (S-100), minutes across a midnight (S-111),
+  and now one millisecond between two lines of a fixture. Records stamped by separate
+  reads of the clock are ordered by the clock, not by the source text, and any assertion
+  that leans on their order is a coin with a very heavy side.
+- **A flaky comparison was hiding an untested promise.** Nothing held "a call's tools
+  come back in the order received when the file's call order is not the stored order"
+  except by the accident that failed. It is now a test of its own.
+- **`rowid` is only an order inside what was written together.** Across calls it records
+  history — which call was stored first — and a copy has a different history by design.
+
 ---
 
 ## WS-G — What the research justifies
