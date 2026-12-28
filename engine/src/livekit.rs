@@ -364,8 +364,14 @@ fn refusal(
     body: &str,
     hint: &str,
 ) -> anyhow::Error {
+    // Out of the answer before any of it is quoted: a quotation is cut to a length, and a
+    // token cut in two would no longer match below.
+    let body = match account.token.as_str() {
+        "" => body.to_string(),
+        token => body.replace(token, "[token]"),
+    };
     let mut text = format!("GET {what} returned {status}");
-    if let Some(said) = said(body) {
+    if let Some(said) = said(&body) {
         text.push_str(": ");
         text.push_str(&said);
     }

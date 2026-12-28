@@ -482,6 +482,25 @@ async fn no_error_it_can_return_holds_the_token() {
 
 /// The struct that holds the token cannot be printed, so a `{:?}` in a log line is a
 /// compile error rather than a leak. This is that sentence as a test.
+/// An answer that is not JSON is quoted only as far as a limit, and the limit may fall in
+/// the middle of a token the far end quoted back. Half a token is still a leak.
+#[tokio::test]
+async fn a_token_cut_by_the_quoting_limit_is_not_left_in_part() {
+    let server = MockServer::start().await;
+    for before in 280..300 {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_string(format!("{}{TOKEN} said", "x".repeat(before))),
+            )
+            .mount(&server)
+            .await;
+        let error = source(&server).check().await.expect_err("a 400 is an error");
+        let text = format!("{error:#}");
+        assert!(!text.contains(&TOKEN[..4]), "{before} before it: {text}");
+    }
+}
+
 #[test]
 fn the_account_cannot_be_debug_printed() {
     trait NotDebug<A> {

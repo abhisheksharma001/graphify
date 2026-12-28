@@ -251,3 +251,13 @@ screen does.
 in Chromium, not listened to. Chromium only — no Safari, no Firefox. No forced-colours
 mode. Zoom only as the reflow it comes to at 390 px. The PDFs only for their inks, their
 words and what `pdfinfo` says of the file.
+
+## 2026-12-28 · Half a LiveKit session token could reach an error (S-125)
+
+Found reading `engine/src/livekit.rs` before it was merged. An answer that is not JSON is
+quoted in the error up to 300 characters, and the token was taken out of the finished
+sentence, after the cut. A far end that quoted the token back across the 300th character
+left its first part in the text: `…synthetic-session-to…`. It needs the vendor to echo the
+token, which nothing read says it does. · **Fixed in the merge.** The token comes out of the
+answer before any of it is quoted. `a_token_cut_by_the_quoting_limit_is_not_left_in_part`
+slides the token across the cut and was red before the fix.
