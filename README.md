@@ -201,7 +201,10 @@ every one only reads:
 The last three take the dashboard's filters (`org`, `provider`, `assistant_id`,
 `since`, `until`, `window`, `last`, `ended_group`, `call_id`, `tool_failed`,
 `transferred`, `pattern`), and a filter it does not know is refused rather than
-ignored.
+ignored. So is one it cannot mean: `last` is at most 100,000, a `window` at most a
+century (`36525d`), and `since` and `until` are instants with a year from 0000 to
+9999. A message is one line of at most 1 MiB. Whatever a line holds, the server
+answers it — a refusal, if that is what it is — and reads the next.
 
 A client starts the server itself; it is not something you leave running. Most
 take a command, its arguments and an environment, written in their settings

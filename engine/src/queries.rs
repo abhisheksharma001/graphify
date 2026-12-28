@@ -23,6 +23,22 @@ use std::collections::BTreeMap;
 /// whole retention window: the list is something a person scrolls.
 pub const DEFAULT_CALL_LIMIT: usize = 200;
 
+/// The most calls `last` may select (S-182).
+///
+/// `last` is how many of the newest calls to take, and it becomes a `LIMIT`. It was read
+/// as a `usize` and cast to SQLite's `i64`, so 18446744073709551615 arrived as -1 — which
+/// is SQLite for "no limit". A count somebody sends has a ceiling; "every call of the
+/// selection" is a different question, asked by leaving `last` out where a reader allows.
+///
+/// Held twice: the parser refuses a larger one in words, and [`page`] is what a filter
+/// built in code goes through.
+pub const MAX_LAST: usize = 100_000;
+
+/// The longest `window`: a century (S-182). Nothing stored is older than retention allows,
+/// so this refuses no honest question. What it refuses is a number large enough to carry
+/// "now minus the window" off the calendar, which used to be a panic.
+const MAX_WINDOW: Duration = Duration::days(36_525);
+
 /// Longest span that still gets hourly buckets. Above it the chart would be unreadable
 /// and the query pointlessly wide.
 const HOURLY_MAX: Duration = Duration::days(2);
@@ -87,7 +103,7 @@ impl Filters {
                 "since" => f.since = Some(instant(&v)?),
                 "until" => f.until = Some(instant(&v)?),
                 "window" => f.window = Some(v),
-                "last" => f.last = Some(v.parse().context("last must be a whole number")?),
+                "last" => f.last = Some(count(&v)?),
                 "ended_group" => f.ended_group = Some(v),
                 "call_id" => f.call_id = Some(v),
                 "tool_failed" => f.tool_failed = Some(flag(&v)?),
@@ -139,8 +155,41 @@ impl Filters {
         if self.since.is_some() {
             return Ok(self.since.clone());
         }
-        Ok(self.span()?.map(|d| stamp(now - d)))
+        let Some(span) = self.span()? else {
+            return Ok(None);
+        };
+        // `now - span` panics when the answer is not a date. `parse_window` holds a window
+        // to a century, so this is the second lock on that door and not the first.
+        let start = now
+            .checked_sub_signed(span)
+            .context("that window starts before any date there is")?;
+        Ok(Some(stamp(start)))
     }
+}
+
+/// `last`: a whole number of calls, at most [`MAX_LAST`].
+fn count(v: &str) -> Result<usize> {
+    let too_many = || {
+        anyhow::anyhow!(
+            "last may be at most {MAX_LAST}: it is how many of the newest calls to take, \
+             not a way to ask for all of them"
+        )
+    };
+    match v.parse::<usize>() {
+        Ok(n) if n <= MAX_LAST => Ok(n),
+        Ok(_) => Err(too_many()),
+        // Digits that do not fit the type are still a number, and what is wrong with it
+        // is its size.
+        Err(_) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => Err(too_many()),
+        Err(e) => Err(anyhow::Error::new(e).context("last must be a whole number")),
+    }
+}
+
+/// `last` as the `LIMIT` it becomes: never more than [`MAX_LAST`], whoever built the
+/// filter. A cast alone is not that — `usize::MAX as i64` is -1, and `LIMIT -1` is every
+/// row there is.
+fn page(last: usize) -> i64 {
+    last.min(MAX_LAST) as i64
 }
 
 /// `1`, `true` and `yes` are true; `0`, `false` and `no` are false. Nothing else, so a
@@ -164,6 +213,14 @@ fn flag(v: &str) -> Result<bool> {
 /// `2026-09-07T00:00:00+02:00` filters two hours wrong; parsed, it is the instant it names.
 fn instant(v: &str) -> Result<String> {
     let t = parse_instant(v).with_context(|| format!("{v} is not an RFC 3339 instant"))?;
+    // Asked in UTC, because that is how it is written and compared. An instant just inside
+    // year 9999 with an offset is year 10000 there, and `stamp` writes that with a sign:
+    // text that sorts below every stored date — so "since year 10000" matched every call —
+    // and that `parse_instant` cannot read back. S-180 refuses the same instants on their
+    // way into the database.
+    if !(0..=9999).contains(&t.year()) {
+        bail!("{v} is year {} in UTC; an instant has a year from 0000 to 9999", t.year());
+    }
     Ok(stamp(t))
 }
 
@@ -231,16 +288,32 @@ impl Axis {
 }
 
 /// `5h`, `7d`, `36h`. A bare number is not accepted: the unit is the whole point.
+///
+/// Every way this can fail is an error and none is a panic (S-182). It used to cut the
+/// last *byte* off as the unit, which is not a character boundary when the value ends in
+/// `é`, and to build the duration with constructors that panic when the number is too
+/// large to be one.
 fn parse_window(w: &str) -> Result<Duration> {
-    let (n, unit) = w.split_at(w.len().saturating_sub(1));
+    let (n, hours) = match (w.strip_suffix('h'), w.strip_suffix('d')) {
+        (Some(n), _) => (n, true),
+        (_, Some(n)) => (n, false),
+        _ => bail!("window {w} must end in h or d"),
+    };
     let n: i64 = n.parse().with_context(|| format!("bad window {w}"))?;
     if n <= 0 {
         bail!("window {w} must be positive");
     }
-    match unit {
-        "h" => Ok(Duration::hours(n)),
-        "d" => Ok(Duration::days(n)),
-        _ => bail!("window {w} must end in h or d"),
+    let span = if hours {
+        Duration::try_hours(n)
+    } else {
+        Duration::try_days(n)
+    };
+    match span {
+        Some(span) if span <= MAX_WINDOW => Ok(span),
+        _ => bail!(
+            "window {w} is longer than a window may be, which is {} days",
+            MAX_WINDOW.num_days()
+        ),
     }
 }
 
@@ -347,7 +420,7 @@ fn selection(f: &Filters, floor: Option<&str>, limit: i64) -> (String, Vec<Sql>)
 /// same `now` is about the calls `stats_at` counted.
 pub(crate) fn selection_of(f: &Filters, now: DateTime<Utc>) -> Result<(String, Vec<Sql>)> {
     let floor = f.floor(now)?;
-    Ok(selection(f, floor.as_deref(), f.last.map_or(-1, |n| n as i64)))
+    Ok(selection(f, floor.as_deref(), f.last.map_or(-1, page)))
 }
 
 /// One row of `/api/calls`: enough for the table, without the transcript or the slim blob.
@@ -421,7 +494,7 @@ fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
 
 pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let floor = f.floor(Utc::now())?;
-    let limit = f.last.unwrap_or(DEFAULT_CALL_LIMIT) as i64;
+    let limit = page(f.last.unwrap_or(DEFAULT_CALL_LIMIT));
     let (cte, mut params) = selection(f, floor.as_deref(), limit);
     // The reason a model gave, joined in only when the request named the pattern it was
     // given for. Without one there is nothing to join on — a call can be labelled under
@@ -475,8 +548,18 @@ fn providers(db: &Db) -> Result<BTreeMap<i64, String>> {
 /// `DISTINCT`, because a hybrid pattern can have matched the same call twice — once by its
 /// rule and once by the model — and that is one call, not two.
 pub fn pattern_counts(db: &Db, f: &Filters) -> Result<BTreeMap<i64, i64>> {
+    counts_over(db, f, page(f.last.unwrap_or(DEFAULT_CALL_LIMIT)))
+}
+
+/// [`pattern_counts`] for a reader with no page of calls beside it (the MCP tool): with
+/// no `last`, over every call of the selection and not its newest 200. Said by name, so
+/// "the whole selection" is not a very large number passed in as `last`.
+pub fn pattern_counts_whole(db: &Db, f: &Filters) -> Result<BTreeMap<i64, i64>> {
+    counts_over(db, f, f.last.map_or(-1, page))
+}
+
+fn counts_over(db: &Db, f: &Filters, limit: i64) -> Result<BTreeMap<i64, i64>> {
     let floor = f.floor(Utc::now())?;
-    let limit = f.last.unwrap_or(DEFAULT_CALL_LIMIT) as i64;
     let (cte, params) = selection(f, floor.as_deref(), limit);
     let sql = format!(
         "{cte} SELECT m.pattern_id, count(DISTINCT m.call_id)
@@ -511,9 +594,8 @@ pub struct Sample {
 /// an answer's numbers and its quotes are about one set of calls.
 pub fn transcripts(db: &Db, f: &Filters, limit: usize) -> Result<Vec<Sample>> {
     let floor = f.floor(Utc::now())?;
-    let page = f.last.map_or(-1, |n| n as i64);
-    let (cte, mut params) = selection(f, floor.as_deref(), page);
-    params.push(Sql::Integer(limit as i64));
+    let (cte, mut params) = selection(f, floor.as_deref(), f.last.map_or(-1, page));
+    params.push(Sql::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "{cte} SELECT id, length(transcript) FROM sel
           WHERE transcript IS NOT NULL AND trim(transcript) != ''
@@ -1022,7 +1104,7 @@ pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats
     // not depend on what is in it.
     let axis = f.asked(now)?;
     axis.check()?;
-    let limit = f.last.map_or(-1, |n| n as i64);
+    let limit = f.last.map_or(-1, page);
     let (cte, params) = selection(f, floor.as_deref(), limit);
     let conn = db.conn();
 

@@ -205,3 +205,31 @@ cookie belonging to another host; the checks below apply there too. · Found by 
 High). · Fixed by S-181: every request must be addressed to a host this server answers
 to (loopback, the bind host, or `GRAPHIFY_ALLOWED_HOSTS`); one that can change anything
 must come from the dashboard's own origin and be sent as `application/json`.
+
+2026-12-28 · `engine/src/queries.rs` (`parse_window`, `Filters::floor`, the `last` casts),
+`engine/src/mcp.rs` (`serve`) · One argument or one line ends the MCP server, and the same
+argument over HTTP drops the connection. (a) `window: "é"`: `parse_window` cut the unit
+off by byte, which is inside the character — `end byte index 1 is not a char boundary`.
+(b) `window: "9223372036854775807d"`: `Duration::days` panics when the number is not a
+duration. (c) `window: "300000000d"`: `now - d` in `floor` panics, `DateTime - TimeDelta
+overflowed`. In `graphify mcp` each is exit 101 and no later request is answered; a
+client, or a model steered by text in a stored summary, needs one tool call to do it.
+Over HTTP (`/api/stats`, `/api/calls`, `/api/compare`, `/api/patterns`) each is an empty
+reply and a panic on standard error; the server itself goes on. (d) A line that is not
+UTF-8 (`printf '\xff\xfe\n'`) makes `input.lines()` return an error and `serve` return
+with it: exit 1, the ping after it never answered. (e) A line of any length is read into
+memory before it is looked at: one 64 MiB line took the server to 137 MiB. (f) `last` is
+read as a `usize` and cast to SQLite's `i64`, so `last: 18446744073709551615` arrives as
+`LIMIT -1`, which is no limit: 240 calls came back where the page is 200, over HTTP and
+MCP alike. (g) Found while fixing: a `since` just inside year 9999 with an offset
+(`9999-12-31T23:59:59-23:59`) is year 10000 in UTC and was written `+10000-…`, text that
+sorts below every stored date, so "since the year 10000" answered with every call. ·
+Reproduce: `printf '%s\n%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":
+{"name":"stats","arguments":{"window":"é"}}}' '{"jsonrpc":"2.0","id":99,"method":"ping"}'
+| graphify mcp; echo $?` prints nothing and 101; `curl '…/api/stats?window=%C3%A9'` is
+`Empty reply from server`. Seen with the binary built from 48bcf4b. · Found by the
+security review of 2026-12-28 (findings 3, Medium, and 10, Low). · Fixed by S-182: the
+window is read by character and built with the constructors that can fail, and has a
+longest length; `last` has a largest value in the parser and again where it becomes a
+`LIMIT`; the MCP server reads bounded lines as bytes, answers `-32700` for one it cannot
+read, and turns a panic in a tool into an error the caller can read.
