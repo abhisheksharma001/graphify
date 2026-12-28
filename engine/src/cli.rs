@@ -6,7 +6,9 @@ use graphify::{assistants, auth, db, import, jobs, rules, schedule, secrets, ser
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The graphify engine: pulls Vapi calls, stores them, serves the dashboard.
+// A bare `about` is the package description in `Cargo.toml`, whatever a doc comment here
+// says — so what `--help` says graphify is and what the manifest says are one sentence
+// and cannot drift. `engine/tests/positioning.rs` holds both to the README.
 #[derive(Parser)]
 #[command(name = "graphify", version, about)]
 pub struct Cli {

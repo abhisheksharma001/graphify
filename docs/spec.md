@@ -8700,8 +8700,56 @@ accepting synonyms.
 
 ## WS-F — Packaging and docs
 
-### S-160 — Say what it is now ☐
+### S-160 — Say what it is now ☑
 README, `Cargo.toml` description, CLI `about`, `.claude/CLAUDE.md` first paragraph.
+
+**Files (as built):** `README.md` (new opening, "Where calls come from", "Run it from
+source"; the import section retitled), `engine/Cargo.toml` (description),
+`engine/src/cli.rs` (a comment; the `about` was already the manifest's), `.claude/CLAUDE.md`
+(first paragraph only), `engine/tests/positioning.rs` (new, 4 tests).
+
+**What it says now:** open-source, self-hosted call analytics for voice agents; two
+sources built (Vapi pull, file import); ElevenLabs Agents, Twilio Voice, Retell, CSV
+import, the webhook receiver and cross-source charts each named as **planned, not built**.
+No platform or product the research table marks search-level is named anywhere.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | README gains "Works with Vapi, Retell and LiveKit." | `nothing_claims_a_platform_this_build_cannot_read` |
+| 2 | the manifest's description put back to the Vapi-only sentence | `every_source_this_build_knows_is_named` |
+| 3 | `about = "Vapi call analytics"` on `Cli` | `help_says_what_the_manifest_says` |
+| 4 | the rule stops requiring "not built" beside a planned name | `the_rule_catches_what_it_is_for` |
+| 5 | a doc comment put back on `Cli` | **nothing** — see (a) |
+
+**Verified:** `cargo test -q` 442 passed over 25 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched.
+
+**Learned:**
+- **(a) The CLI's `about` never said what the doc comment said.** `#[command(about)]`
+  with no value is the manifest's description, and a doc comment on the struct loses to
+  it. So `--help` has been printing `Cargo.toml`'s sentence since S-3 and "pulls Vapi
+  calls" was read by nobody. Two of the step's four places were already one place; the
+  test pins that instead of pretending to have made it so.
+- **(b) Prose is the one thing in the repo nothing compiles**, so the README could claim
+  a connector the day before it exists and stay green. The guard is two-directional: a
+  name on `sources::PROVIDERS` must be in all three texts, and a planned platform may be
+  named only in a paragraph that says "not built". The second half is crude — it reads
+  paragraphs, not meaning — and that is stated rather than hidden.
+- **(c) Not naming the search-level platforms is the only checkable form of "make no
+  claim about them".** The old README's reasons to import ("a framework with no call
+  log") were claims about products nobody here had opened a page of.
+
+**Not done:**
+- `.claude/CLAUDE.md`'s "Hard rules" still reads "Vapi is GET-only. A unit test greps
+  `engine/src/vapi.rs`", which S-49/S-72 made untrue in detail; the step names the first
+  paragraph only. `brain/pyproject.toml`'s description still says Vapi. The `sync`
+  subcommand's help still says "Pull calls from Vapi" (true for a `vapi` org, silent
+  about a `file` one). `engine/src/cli.rs`'s other help text is WS-A's and WS-C's to move.
+- The README's "Run it from source" was written from the Dockerfile's build order and
+  the CLI's own help, and the release build it names was run (S-162); the Settings-page
+  sentence was not clicked through in a browser for this step.
 ### S-161 — How to write a connector ☐
 `docs/connectors.md`: the checklist in WS-B, a template file, the conformance kit.
 ### S-162 — Releases ☐
