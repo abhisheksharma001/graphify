@@ -10429,6 +10429,7 @@ still disagree about it.
 and before it leaves paid labels in the job row and nothing on the pattern;
 `POST …/agreement {job}` with that id still records them, and is idempotent. Folding the
 record into the job's own finish is the fix and is not in this step.
+**Closed by S-155.**
 
 **Learned:** the Must-never here is mostly about ids. A call id names a call only inside
 an org, both orgs can hold the same one, and `pattern_labels` is keyed by pattern and call
@@ -10514,6 +10515,169 @@ the mapping in a second place.
 
 **Break:** `"bot"` put back into `rules::side` →
 `the_rule_engine_reads_three_spellings_and_no_synonyms`: `Bot is read as the agent`.
+### S-155 — A paid agreement check records itself `[Rust]` ☑
+**PR:** one. **Depends on:** S-152. **Files (as built):** `engine/src/jobs.rs`
+(`start_check`, `finish_check`, `done`; `launch` and `unclosed` are what was already
+there, given names), `engine/src/copy.rs` (`measure`, `Labelled`, `Measured`, `WRITTEN`,
+`unwritten`; `record` is now the row's proof, the measuring `measure` does, and the write),
+`engine/src/db.rs` (`finish_check`, `Agreement`; `close_job` and `write_agreement` are the
+statements `finish_job` and `record_agreement` ran, so both callers run the same ones),
+`engine/src/server.rs` (`check_pattern` calls `jobs::start_check`; `spawn_id` is folded
+back into `spawn` and its guard is `room_for_a_job`), `engine/tests/copy.rs` (12 new
+tests, 26 in all); `ui/src/patterns/Elsewhere.tsx`, `ui/src/patterns/Elsewhere.test.tsx`
+(6 new tests, 19 in all), `ui/src/api.ts` (`recordAgreement` and `Agreement` are gone).
+No migration, no brain change, no prompt change.
+
+**Today:** S-152's known gap. A check is three requests from the browser — start, go,
+record — and the third is the only thing that writes the agreement. A tab closed after
+the go and before it leaves labels that were paid for in the job row and "—" on the
+pattern. **Change:** the job's own finish writes the agreement. A check that ends `done`
+closes its row, books its cost and writes `pattern_labels`, `agreement` and `sample_size`
+in one transaction, under the conditions S-152 set: the pattern's own org, its criterion
+and plan as they are when the job ends, and calls retention took left out and counted.
+`POST …/agreement {job}` stays, idempotent, for a client that still sends it; the screen
+stops sending it. **Acceptance:** with no third request a finished check has written its
+pattern's agreement, once; recording the same job again through the route changes
+nothing; a labelling that was not started as a check writes on no pattern. **Must not:**
+call a model, move the go, write one org's labels on another org's pattern, write 0 where
+nothing was measured, or let a measurement that cannot be written keep a paid job from
+closing and its cost from being booked.
+
+**As built.** A check is the same labelling job and the same two clicks. `check_pattern`
+starts it with `jobs::start_check`, which is `start` with `Kind::Label` and one more fact:
+the pattern it is a check of. That fact rides on the job's own `Spawn` and, for anyone
+reading the table, in the row's `input` envelope (`{"org", "pattern", "body"}`); the brain
+is handed `body` as before and is never told. When the child ends and `classify` reaches
+its `done` arm, a check goes to `finish_check` in place of `finish`:
+
+1. under the database lock, `copy::measure` runs the pattern's rule over the calls the job
+   labelled. It reads, and writes nothing;
+2. `Db::finish_check` writes the day's spend, the job row (`done`, output, cost, note),
+   the `pattern_labels` rows and `agreement` / `sample_size` in one transaction;
+3. if the measurement was refused, or that transaction failed, the job is closed the way
+   any `done` job is — cost booked, labels kept in `output` — with a note saying that
+   nothing was written and why. `POST …/agreement {job}` still takes it afterwards.
+
+| S-152's condition | where the job's own finish holds it |
+|---|---|
+| kind `label` | `start_check` starts no other kind |
+| status `done` | only `classify`'s `done` arm gets here, and the row turns `done` in the transaction that writes the figure |
+| `jobs.org_id` is the pattern's org | the org the job was started and booked under, against the pattern's org as read at the finish |
+| the pattern's criterion and plan, as they are now | the request the brain was sent, against the pattern as read at the finish |
+| a labelled call retention took | left out of both sides, counted, and the count is in the note |
+| no pattern, no rule, or nothing left to measure | nothing written; `agreement` and `sample_size` stay NULL |
+
+**What the row says.** `jobs.note`, the engine's sentence about an ending, in one of two
+forms: `this check is written on pattern 7: the rule and the model agree on 2 of 3 calls;
+the rule matched 1 and the model 2` (then `; 1 labelled call was no longer stored and is in
+neither figure` when one was), or `this check wrote nothing on pattern 7: <the reason the
+route gives>; what it returned is kept in this job`. What `classify` has to say about the
+cost follows after a semicolon. The same sentence goes into the log, after the commit.
+
+**The route** answers as it did. `copy::record` checks that the row is a `done` labelling,
+then measures with what `measure` measures with and writes with the statements the finish
+writes with, so recording a check that already recorded itself rewrites the same rows and
+the same figure.
+
+**The screen** sends the price and the go and nothing after them. When the job is `done`
+it shows the engine's sentence and what the run cost. When the sentence opens with the
+words of a check that wrote, that is the result, and the screen asks for the pattern
+again, whose own row now carries the figure; otherwise it is shown as an error. While the
+calls are being read it says that leaving the page loses nothing.
+
+**Decided on the owner's behalf.**
+- *No migration.* Which pattern a job checks is carried by the job and written in the
+  `input` envelope, where the org already was before `jobs` had a column for it. Nothing
+  reads it back yet; it is there so that a parked, failed or abandoned check still says
+  what it was for.
+- *One transaction, and the close never waits on the measurement.* Close, cost, labels and
+  figure commit together: a `done` check has its figure, and a figure is never on a
+  pattern beside a job that is not `done`. When the measurement cannot be made or cannot
+  be written the job still closes and its cost is still booked. A paid job left `running`
+  over a figure would be the thing `finish` exists to prevent, reached from a new side.
+- *A check that could not be measured ends `done`, not `failed`.* Its labels were bought
+  and are in `output`, and the route records only a `done` job; `failed` would strand them.
+- *Only a job started as a check records itself.* The wizard's labelling asks the same
+  kind of question and is a draft nobody said to write on a pattern. It is left alone, and
+  the route still records it when asked.
+- *The pattern is read at the finish, not at the price.* S-152 said "the same criterion
+  and plan as the pattern has now", and now is when the write happens. A pattern edited
+  while its check ran gets nothing written and a sentence saying so.
+- *The sentence has counts and no percentage.* The screen draws the percentage from the
+  pattern's own row; a second rounding of one fraction is a second figure to disagree with.
+- *The screen reads the engine's sentence, and the job gained no field.* The note is the
+  one place the engine records which way a check ended, and `Job` is a shape four of the
+  screen's test files build by hand. The coupling is one literal (`WRITTEN`):
+  `the_screen_reads_the_opening_the_engine_writes` reads the screen's source and fails
+  when the two stop being the same words, which is `engine/tests/vocabulary.rs`'s method.
+  The check's clause opens the note so that this is a prefix and not a search — a reason
+  can quote a pattern's own name, and a name can say anything.
+- *`recordAgreement` is removed from the browser's client*, not kept unused. The route
+  stays in the engine for a client that still sends it.
+- *One new sentence on the screen* (the hint while the run is reading), and the result
+  line is now the engine's wording, which names the pattern by its number.
+- *The log line is written after the commit*, where `finish` writes it before. "Kept in
+  this job" and "written on pattern" are true only of a row that closed.
+
+**Breaks.** Each made, seen red, and put back.
+1. `start_check` made to start an ordinary labelling → 7 of `engine/tests/copy.rs` red:
+   `a_check_that_finishes_has_written_its_own_agreement_once`,
+   `recording_a_finished_check_again_through_the_route_changes_nothing`,
+   `a_labelled_call_purged_before_the_job_ended_is_left_out_and_counted`,
+   `a_check_whose_pattern_is_no_longer_what_it_was_asked_about_writes_nothing`,
+   `a_check_that_labelled_nothing_says_so_and_leaves_the_pattern_unmeasured`,
+   `an_agreement_that_cannot_be_written_does_not_keep_a_paid_job_open`,
+   `a_check_that_did_not_say_what_it_cost_says_so_after_what_it_wrote`. The same seven are
+   red against the engine as it was before this step, given only the `WRITTEN` constant
+   the test file names so that it compiles.
+2. `Db::finish_check` made two transactions, the close first →
+   `an_agreement_that_cannot_be_written_does_not_keep_a_paid_job_open`: `0.0246` booked
+   for a `0.0123` job, because the fallback closed a row the first half had closed.
+3. The same two transactions, the agreement first →
+   `a_check_whose_row_cannot_be_closed_writes_no_agreement`: `labels were written by a job
+   that never closed`.
+4. The org comparison switched off where it now lives, `copy::labels_of` (S-152's own
+   break) →
+   `another_orgs_labels_are_never_recorded_on_this_orgs_pattern` and
+   `a_check_whose_pattern_is_no_longer_what_it_was_asked_about_writes_nothing`.
+5. The screen's `WRITTEN` given other words →
+   `the_screen_reads_the_opening_the_engine_writes` in the engine's suite and `the second
+   click is the go, and it is the last thing sent` in the screen's.
+
+The screen's tests against the screen as it was: 7 of 19 red.
+
+**Verified.** `cargo test -q` 694 passed, 0 failed (`--test copy` 26); `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 155 passed; the
+brain's `uv run pytest -q` 315 passed with no brain file changed. `--test copy` run on
+repeat: 0 failed of 40 on its own, 0 of 100 across four at once.
+**Not evaluated against a model.** No prompt changed and no model was called: the engine
+tests use a shell script for a brain and the screen's tests stub `fetch`.
+
+**Learned.** The gap was not the third request. It was that "the job is done" and "the
+figure is written" were two facts with a browser between them, and moving the write into
+the engine without the transaction would have kept the gap, a few microseconds wide, where
+no ordinary test can see it. Breaks 2 and 3 are the two orders of two writes, and each
+fails a different test — both are made to fail by a trigger, the way `engine/tests/jobs.rs`
+makes SQLite refuse a statement. Second: "once" needed something to count. Label rows are
+replaced by key, so writing them twice looks exactly like writing them once; the test puts
+a trigger on each table and counts three rows and one figure. Third: the old screen test
+double-clicked the go against a stubbed job that finishes at once, so the second click
+landed on a button that had already gone back to "Price a check" and priced another check.
+Its "sent once" counted goes and never looked at prices: that test, as it was and against
+the screen as it was, fails with one line added (`expect(posts('/check')).toHaveLength(1)`
+finds 2). The main test is now one click and the whole list of what was sent, and a double
+click has its own test with the job held reading for one poll, which is when a real second
+click arrives.
+
+**Not done.**
+- Somebody who left before the end finds the figure on the pattern when they come back,
+  and finds nothing if the check wrote nothing: that sentence is on the job
+  (`GET /api/jobs/{id}`) and no screen lists finished jobs. Nothing retries such a check;
+  the route takes it when asked.
+- `rules::subjects` still reads every call of the org to score a few dozen, as S-152's
+  route did — now in the job's thread, and still under the database lock.
+- A panic inside the measurement is not caught (nothing in the engine catches one) and
+  would leave the row `running` until the next boot closes it `abandoned`.
 
 ---
 
@@ -10962,6 +11126,91 @@ the sections went stale.
 
 **Verified:** every column in the block was read off the migrations; `cargo test -q`
 593 passed (the suites that read this file's paths and wording are among them).
+
+### S-167 — A round trip that does not depend on the millisecond ☑
+**PR:** one. **Depends on:** S-136, S-139. **Files:** `engine/tests/export.rs`,
+`docs/backlog/bugs.md`. No `engine/src` change, no migration, no brain, no UI.
+
+**Today:** `an_export_imports_back_as_the_same_rows` is red about one run in a hundred
+(`docs/backlog/bugs.md`, 2026-12-28), always on the comparison of `tool_calls` in rowid
+order. **Change:** find which side is wrong before touching either; fix that side.
+**Acceptance:** the cause is reproduced and named; green over several hundred isolated
+runs and under parallel load. **Must not:** skip, ignore or loosen the round trip.
+
+**Cause: the test, not the export.** The fixture stamped each record with its own
+`graphify::now()`, which is to the millisecond, and built the `unknown` call *before*
+`full()` while importing it *after*. The export writes calls `ORDER BY created_at, id` —
+oldest first, as S-136 says. With all five stamps in one millisecond the tie is broken by
+id, `full-1` precedes `unknown`, and that happens to be the order they were stored in.
+When the clock ticked between the two constructions, `unknown` was the older call, left
+first, and was stored first in the copy: the copy's `tool_calls` rowids then began with
+`unknown`'s row and the original's with `full-1`'s. Inside each call the rows were the
+same, in the same order, in every failure. Nothing in `engine/src` reads `tool_calls`
+across calls in rowid order: `replace_tool_calls` deletes and re-inserts one call's rows
+in one transaction, in the order the record listed them, and the two readers that care
+about order (`export`, `regression`) read `WHERE call_id … ORDER BY rowid`.
+
+**The evidence** (test binaries built from `48bcf4b`, the commit before this step, and
+run one test per process):
+
+| What was run | Failed | Where |
+|---|---|---|
+| the round trip, 800 times, one at a time | 3 | `tests/export.rs:141`, all three |
+| the round trip, 4 loops of 200 at once | 7 | the same line, the same two lists as the 3 |
+| the same test with the two stamps printed, 2,000 times | 25 | `unknown` was stamped earlier than `full-1` in 25 runs and in no others; exactly those 25 failed; each call's own rows matched in all 2,000 |
+| the same, with 2 ms of sleep put between the two constructions | 300 of 300 | the tick forced |
+| the same, with one reading of the clock given to all five records | 0 of 800 | the tick removed |
+
+**What changed.** Two things, both in the test file.
+- *The round trip dates its records itself.* `oldest_first` takes one reading of the
+  clock and dates the records a second apart in the order they are stored, so the file's
+  order is the stored order — asserted, by id — and the copy is written by the same
+  inserts in the same order as the original. The comparison is the one S-136 wrote,
+  unchanged: every row of `tool_calls`, every column, in rowid order. `full()` and
+  `bare()` still read the clock themselves, for the tests that only need a recent call.
+- *The case that used to arrive by chance is a test of its own.*
+  `a_call_stored_later_and_dated_earlier_keeps_its_tools_in_the_order_received` stores
+  the newer call first. Each call has several tools whose names are out of alphabetical
+  order (one repeated). It asserts that the file is oldest first, that each line's list
+  is the list received, that the two databases really do number rows across calls in
+  opposite orders, and that inside a call nothing moved.
+
+**Reviewed, and one thing put back.** The first cut of this step (`3f357bc`) found the
+cause above and added the second test, and it made the round trip green by changing the
+comparison to `ORDER BY call_id, rowid` — each call's rows, never the table's. That is a
+narrower claim than the one S-136 made, and this step's own "Must not" forbids it; the
+five separate reads of the clock, which were the fault, were still there. The follow-up
+restores the comparison and removes the reads instead.
+
+**Breaks** (each on the working tree, restored with `git checkout --`):
+
+| # | break | went red |
+|---|---|---|
+| 1 | the export reads a call's tools `ORDER BY rowid DESC` | both tests; the other ten in `--test export` green |
+| 2 | the export writes calls newest first (`ORDER BY created_at DESC, id`) | both tests. Against the test file as it was before this step: 11 passed — nothing held "oldest first". Against the first cut: the second test only |
+
+**Verified:** each of the two tests, 800 runs one at a time and 4 loops of 200 at once: 0
+failures (the first cut: also 0 and 0; before the step: 3 and 7). With the 2 ms sleeps
+put into the round trip as it is now: 0 of 300. `cargo test -q` 682 passed, 0 failed
+(`--test export` 12); `cargo clippy --all-targets -- -D warnings` clean.
+
+**Learned:**
+- **S-111's lesson at a third scale.** Months (S-100), minutes across a midnight (S-111),
+  and now one millisecond between two lines of a fixture. Records stamped by separate
+  reads of the clock are ordered by the clock, not by the source text, and any assertion
+  that leans on their order is a coin with a very heavy side. `sync::store` and
+  `import::check` each take one reading for a whole batch for this reason; the fixture
+  now does too, where the order matters.
+- **A comparison can be made green by narrowing it or by building the case it is true
+  in.** Both gave 0 failures in 1,600 runs. Only the second leaves the test proving what
+  it proved, and it needed the premise — the file's order is the stored order — written
+  down as an assertion rather than left to the alphabet and the clock.
+- **A flaky comparison was hiding two untested promises.** "A call's tools come back in
+  the order received when the file's call order is not the stored order" was held only
+  by the accident that failed, and "oldest first" by nothing at all (break 2).
+- **`rowid` is only an order inside what was written together.** Across calls it records
+  history — which call was stored first — and a copy made from a file in another order
+  has another history by design.
 
 ---
 

@@ -157,4 +157,17 @@ of five minutes (`sync::MAX_CLOCK_SKEW_S`). Rows stored before the fix are not s
 suspected flaky · Seen failing 2 of 200 isolated runs while S-144 was built, on the
 comparison of `tool_calls` in rowid order; 6 further isolated runs on the merged tree and
 every full-suite run since were green. · Not reproduced on the base branch, so whether the
-test or the export's ordering is at fault is not known. · Not fixed. No step yet.
+test or the export's ordering is at fault is not known. · Not fixed. No step yet. ·
+Fixed by S-167: reproduced on the commit before the step (3 of 800 runs one at a time, 7
+of 800 with four loops at once, every one at the `tool_calls` comparison with the same two
+lists), and the test was at fault, not the export. Each fixture record read the
+millisecond clock itself, and `unknown` was built before `full()` but imported after it;
+when the clock ticked between them the export — oldest first, by `created_at, id` — wrote
+`unknown` first and the copy's rowids began with the other call. With the two stamps
+printed, 25 of 2,000 runs had the tick and exactly those 25 failed; forcing the tick
+failed 300 of 300; one reading of the clock for all five records failed 0 of 800. Inside
+each call the rows were the same and in the same order every time. The round trip now
+dates its records from one reading of the clock, in the order they are stored, and keeps
+the comparison it had — the whole table in rowid order; a second test stores a
+later-dated call first on every run. After: 0 of 800 one at a time and 0 of 800 at once,
+for each test.

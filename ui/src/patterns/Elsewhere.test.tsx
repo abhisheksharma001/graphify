@@ -2,6 +2,11 @@
 // checked, and — the rule — that nothing which spends leaves before the price is on the
 // button and the button is pressed again.
 //
+// S-155: and that nothing leaves after it. The go is the last request of a check. The
+// engine writes the agreement as the job closes, so the stub below does not serve
+// `POST …/agreement` at all: a screen that still asked for it would fail every test that
+// runs a check to its end.
+//
 // `fetch` is stubbed and nothing above it.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -51,17 +56,31 @@ const job = (over: Partial<Job>): Job => ({
   ...over,
 })
 
+/** The engine's sentence on a check that wrote its agreement as it closed, word for word
+ * as `engine/src/copy.rs` writes it. */
+const WROTE =
+  'this check is written on pattern 7: the rule and the model agree on 2 of 3 calls; the rule matched 1 and the model 2'
+/** And on one that closed, paid for, with nothing to measure. */
+const WROTE_NOTHING =
+  'this check wrote nothing on pattern 7: job 5 labelled no calls; what it returned is kept in this job'
+
 let sent: Sent[]
 let gone: boolean
 /** What a parked check says it would cost. Null is the engine's invariant broken. */
 let estimate: number | null
 let warnings: string[]
+/** What the engine says about the check once it is done. */
+let note: string | null
+/** How many more times the job is found still running after its go. */
+let reading: number
 
 beforeEach(() => {
   sent = []
   gone = false
   estimate = 0.1094
   warnings = []
+  note = WROTE
+  reading = 0
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string, init?: RequestInit) => {
@@ -87,22 +106,14 @@ beforeEach(() => {
       }
       if (method === 'POST' && url === '/api/jobs/5/stop') return answer({ id: 5, status: 'expired' })
       if (url === '/api/jobs/5') {
+        if (!gone) return answer(job({ estimate_usd: estimate }))
+        if (reading > 0) {
+          reading -= 1
+          return answer(job({ status: 'running' }))
+        }
         return answer(
-          gone
-            ? job({ status: 'done', cost_usd: 0.0312, finished_at: '2026-01-01T00:00:09Z' })
-            : job({ estimate_usd: estimate }),
+          job({ status: 'done', cost_usd: 0.0312, note, finished_at: '2026-01-01T00:00:09Z' }),
         )
-      }
-      if (method === 'POST' && url === '/api/patterns/7/agreement') {
-        return answer({
-          agreement: 2 / 3,
-          agreed: 2,
-          of: 3,
-          matched_by_rule: 1,
-          matched_by_model: 2,
-          gone: 0,
-          pattern: { ...PATTERN, agreement: 2 / 3, sample_size: 3 },
-        })
       }
       throw new Error(`asked for something this test does not serve: ${method} ${url}`)
     }),
@@ -121,6 +132,8 @@ const show = (pattern: Pattern = PATTERN, orgs: Org[] = ORGS) => {
 }
 
 const posts = (suffix: string) => sent.filter((r) => r.method === 'POST' && r.url.endsWith(suffix))
+/** Everything sent that was not a read, in the order it went. */
+const asked = () => sent.filter((r) => r.method !== 'GET').map((r) => r.url)
 
 describe('checking a pattern against this org’s calls', () => {
   test('nothing is sent until a button is pressed', () => {
@@ -143,19 +156,103 @@ describe('checking a pattern against this org’s calls', () => {
     expect(posts('/agreement')).toHaveLength(0)
   })
 
-  test('the second click is the go, sent once, and what it measured is written down', async () => {
+  test('the second click is the go, and it is the last thing sent', async () => {
     const user = userEvent.setup()
     const changed = show()
 
     await user.click(screen.getByRole('button', { name: 'Price a check' }))
-    await user.dblClick(await screen.findByRole('button', { name: /^Read 3 calls/ }))
-    await screen.findByText(/The rule agrees with 67% of the sample/)
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+    const said = await screen.findByText(/This check is written on pattern 7/)
 
     expect(posts('/go')).toHaveLength(1)
-    expect(posts('/agreement')).toHaveLength(1)
-    expect(posts('/agreement')[0].body).toEqual({ job: 5 })
-    expect(screen.getByText(/It cost \$0\.0312/)).toBeTruthy()
+    // S-155. The engine wrote the agreement as the job closed; nothing asks it to.
+    expect(posts('/agreement')).toHaveLength(0)
+    // Two requests that are not a read, in the whole check: the price and the go.
+    expect(asked()).toEqual(['/api/patterns/7/check', '/api/jobs/5/go'])
+    // What the engine said it wrote, whole, and what the run cost.
+    expect(said.textContent).toBe(
+      'This check is written on pattern 7: the rule and the model agree on 2 of 3 calls; the rule matched 1 and the model 2. It cost $0.0312.',
+    )
+    expect(said.className).toBe('hint')
+    // The pattern is asked for again, once: its figure is the engine's and has changed.
     expect(changed).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Price a check' })).toBeTruthy()
+  })
+
+  test('a double click on the price is one go', async () => {
+    // Still reading when the second click lands, which is when a second go could be sent.
+    reading = 1
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.dblClick(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+    await screen.findByText(/This check is written on pattern 7/, undefined, { timeout: 3000 })
+
+    expect(asked()).toEqual(['/api/patterns/7/check', '/api/jobs/5/go'])
+  })
+
+  test('a check that closed without writing says so, says why, and says what it cost', async () => {
+    note = WROTE_NOTHING
+    const user = userEvent.setup()
+    const changed = show()
+
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+    const said = await screen.findByText(/This check wrote nothing on pattern 7/)
+
+    // Paid for and not on the pattern is an error, not a result, and nothing is retried.
+    expect(said.className).toBe('error')
+    expect(said.textContent).toBe(
+      'This check wrote nothing on pattern 7: job 5 labelled no calls; what it returned is kept in this job. It cost $0.0312.',
+    )
+    expect(posts('/agreement')).toHaveLength(0)
+    expect(changed).not.toHaveBeenCalled()
+    // Not stuck on a spent button: the next check can be priced.
+    expect(screen.getByRole('button', { name: 'Price a check' })).toBeTruthy()
+  })
+
+  test('a finished check the engine said nothing about is not reported as written', async () => {
+    note = null
+    const user = userEvent.setup()
+    const changed = show()
+
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+    const said = await screen.findByText(/the engine did not say what it wrote/)
+
+    expect(said.className).toBe('error')
+    expect(said.textContent).toContain('It cost $0.0312.')
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  test('a sentence that only mentions a written check is not one', async () => {
+    // The engine's words open the note or they are not the engine's verdict: a reason
+    // quoting a pattern's own name can hold anything.
+    note = `this check wrote nothing on pattern 7: rule of "${WROTE}" is not valid; what it returned is kept in this job`
+    const user = userEvent.setup()
+    const changed = show()
+
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+    const said = await screen.findByText(/This check wrote nothing on pattern 7/)
+
+    expect(said.className).toBe('error')
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  test('while the calls are being read the screen says leaving loses nothing', async () => {
+    reading = 1
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+
+    expect(await screen.findByText(/leaving this page does not lose it/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop this run' })).toBeTruthy()
+    await screen.findByText(/This check is written on pattern 7/, undefined, { timeout: 3000 })
+    expect(screen.queryByText(/leaving this page does not lose it/)).toBeNull()
   })
 
   test('“Not now” hands the slot back, and nothing was read or recorded', async () => {
@@ -185,10 +282,30 @@ describe('checking a pattern against this org’s calls', () => {
     show()
     await user.click(screen.getByRole('button', { name: 'Price a check' }))
     await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
-    await screen.findByText(/The rule agrees with/)
+    await screen.findByText(/This check is written on pattern 7/)
     cleanup()
 
     expect(posts('/stop')).toHaveLength(1)
+  })
+
+  test('leaving while the calls are being read stops nothing and asks for nothing', async () => {
+    // The tab closed between the go and the end: S-152's gap. Nothing was ever going to
+    // be sent from here after this, which is why the record cannot be this screen's job.
+    reading = 1000
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Price a check' }))
+    await user.click(await screen.findByRole('button', { name: /^Read 3 calls/ }))
+    await screen.findByRole('button', { name: 'Stop this run' })
+
+    cleanup()
+    const after = sent.length
+    await new Promise((later) => setTimeout(later, 900))
+
+    // Not one request more: no stop, no record, and the watch itself has given up.
+    expect(sent).toHaveLength(after)
+    expect(posts('/stop')).toHaveLength(0)
+    expect(posts('/agreement')).toHaveLength(0)
   })
 
   test('a check that parked without a price cannot be approved', async () => {

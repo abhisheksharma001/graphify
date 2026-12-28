@@ -6,8 +6,10 @@
 //! 2. [`check`] — a sample of **that org's own** calls, to be labelled against the
 //!    pattern's criterion. This only builds the request; the caller starts it as an
 //!    ordinary labelling job, which parks on its price and reads nothing until a go.
-//! 3. [`record`] — the rule is run over the calls that were labelled and the agreement
-//!    is written on the pattern. Free: the labels were bought in step 2.
+//! 3. The record — the rule is run over the calls that were labelled and the agreement
+//!    is written on the pattern. Free: the labels were bought in step 2. The job does it
+//!    itself as it closes ([`measure`], in the transaction that closes it — S-155), and
+//!    [`record`] is the same thing by request, for a job that is already closed.
 //!
 //! **What crosses and what does not.** A copy carries what the pattern *is*: its name,
 //! its criterion, its plan, its rule, its chart, the model that learned it. It carries
@@ -23,7 +25,7 @@
 //! This file names no provider. It reads which one each org is on and hands the two words
 //! to `rules::portability`.
 
-use crate::db::{CheckedLabel, Db, Job, Pattern};
+use crate::db::{Agreement, CheckedLabel, Db, Pattern};
 use crate::rules;
 use crate::sources;
 use anyhow::{anyhow, Context, Result};
@@ -60,6 +62,17 @@ impl From<anyhow::Error> for Refused {
 impl From<rusqlite::Error> for Refused {
     fn from(e: rusqlite::Error) -> Self {
         Refused::Failed(e.into())
+    }
+}
+
+/// The reason, as one line. A route turns a refusal into a status and this text; a job
+/// that closes without its measurement puts the same text in the sentence that says so.
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Missing(said) | Refused::Bad(said) | Refused::Conflict(said) => f.write_str(said),
+            Refused::Failed(e) => write!(f, "{e:#}"),
+        }
     }
 }
 
@@ -171,8 +184,8 @@ pub struct Check {
 /// starts it as a labelling job, which is the kind that parks on its price.
 ///
 /// The criterion and the plan are the pattern's own, read here from the row. A browser
-/// does not get to say what question the labels answer: [`record`] writes them down as
-/// this pattern's agreement, and they have to have been about this pattern.
+/// does not get to say what question the labels answer: they are written down as this
+/// pattern's agreement when the job closes, and they have to have been about this pattern.
 pub fn check(db: &Db, pattern_id: i64, ask: &Ask<'_>) -> Result<Check, Refused> {
     let (found, org_id) = pattern(db, pattern_id)?;
     if !(ask.max_usd > 0.0 && ask.max_usd.is_finite()) {
@@ -244,25 +257,155 @@ pub struct Recorded {
     pub gone: usize,
 }
 
+#[derive(Debug)]
 struct Label {
     call_id: String,
     matched: bool,
     evidence: Option<String>,
 }
 
-/// Run the pattern's rule over the calls a finished labelling job read, and write the
-/// agreement on the pattern.
+/// A labelling job, as far as a pattern is measured against one: whose calls it read,
+/// what it was asked, and what it answered.
 ///
-/// Refuses any job that is not a finished labelling of **this pattern's org** asking
-/// **this pattern's question**. That is the whole of what keeps one org's labels off
-/// another org's pattern: the job row says whose calls it read and what it was asked,
-/// and both have to be the pattern's.
+/// [`record`] reads these off a row that says `done`. The job's own finish has them in
+/// hand a moment earlier, while the row still says `running` and holds no output (S-155).
+/// Both are held to the same proof, so both come through this.
+#[derive(Debug)]
+pub struct Labelled<'a> {
+    pub job: i64,
+    /// `jobs.org_id`: whose calls it read. `None` for a row that never said.
+    pub org: Option<i64>,
+    /// What it was asked, as the JSON it was written as: the row's `input`, or the request
+    /// on its own.
+    pub asked: Option<&'a str>,
+    /// The brain's last line.
+    pub output: Option<&'a str>,
+}
+
+/// How the note of a check that wrote its agreement begins, and how no other note does.
+///
+/// A person reads the whole sentence. A program that has to tell the two endings of a
+/// `done` check apart reads these words at the start of `note`, and the screen that
+/// started the check is such a program: `engine/tests/copy.rs` holds it to this constant.
+pub const WRITTEN: &str = "this check is written on pattern";
+
+/// What a labelling says about a pattern's rule: worked out, and not yet written.
+#[derive(Debug)]
+pub struct Measured {
+    pattern_id: i64,
+    org_id: i64,
+    /// Each labelled call that is still stored, with what the rule says about it.
+    rows: Vec<(Label, bool)>,
+    figures: Recorded,
+}
+
+impl Measured {
+    /// The label rows and the figure, as the database writes them: together.
+    pub fn agreement(&self) -> Agreement<'_> {
+        Agreement {
+            pattern_id: self.pattern_id,
+            org_id: self.org_id,
+            labels: self
+                .rows
+                .iter()
+                .map(|(label, hit)| CheckedLabel {
+                    call_id: &label.call_id,
+                    llm_match: label.matched,
+                    rule_match: *hit,
+                    evidence: label.evidence.as_deref(),
+                })
+                .collect(),
+            agreement: self.figures.agreement,
+        }
+    }
+
+    /// The engine's sentence about a job that wrote this on the pattern as it closed. It
+    /// opens with [`WRITTEN`].
+    ///
+    /// Counts, and no percentage. The screen draws the percentage from the pattern's own
+    /// row, and a second rounding of the same fraction is a second figure for it to
+    /// disagree with.
+    pub fn said(&self) -> String {
+        let Recorded { agreed, of, matched_by_rule, matched_by_model, gone, .. } = self.figures;
+        let mut said = format!(
+            "{WRITTEN} {}: the rule and the model agree on {agreed} of {of} calls; the rule \
+             matched {matched_by_rule} and the model {matched_by_model}",
+            self.pattern_id
+        );
+        match gone {
+            0 => {}
+            1 => said.push_str("; 1 labelled call was no longer stored and is in neither figure"),
+            n => said.push_str(&format!(
+                "; {n} labelled calls were no longer stored and are in neither figure"
+            )),
+        }
+        said
+    }
+}
+
+/// The engine's sentence about a check that closed and wrote nothing on its pattern.
+///
+/// "Kept" is the half a person has to be told: the labels were paid for, they are still in
+/// the job's output, and [`record`] will take them once whatever `why` names is put right.
+pub fn unwritten(pattern_id: i64, why: &str) -> String {
+    format!(
+        "this check wrote nothing on pattern {pattern_id}: {why}; what it returned is kept in \
+         this job"
+    )
+}
+
+/// Run a pattern's rule over the calls a labelling read, and write nothing.
+///
+/// Refuses a labelling that is not of **this pattern's org** asking **this pattern's
+/// question**, both as the pattern stands now. That is the whole of what keeps one org's
+/// labels off another org's pattern: the labelling says whose calls it read and what it
+/// was asked, and both have to be the pattern's.
+pub fn measure(db: &Db, pattern_id: i64, labelled: &Labelled<'_>) -> Result<Measured, Refused> {
+    let (found, org_id) = pattern(db, pattern_id)?;
+    measured_on(db, pattern_id, &found, org_id, labelled)
+}
+
+/// Measure a finished labelling job against a pattern and write the agreement on it.
+///
+/// What a check does for itself as it closes, asked for by request: for an older client
+/// that still sends the request, and for a labelling that was not started as a check. On
+/// top of [`measure`]'s two conditions the row has to prove what it is — a labelling, and
+/// `done`.
 ///
 /// Costs nothing and can be repeated: the same job recorded twice writes the same rows.
 pub fn record(db: &mut Db, pattern_id: i64, job_id: i64) -> Result<Recorded, Refused> {
     let (found, org_id) = pattern(db, pattern_id)?;
     let job = db.job(job_id)?.ok_or_else(|| Refused::Missing(format!("no job {job_id}")))?;
-    let labels = labels_for(&found, org_id, &job, db)?;
+    if job.kind != crate::jobs::Kind::Label.as_str() {
+        return Err(Refused::Bad(format!("job {job_id} is a {} job, not a labelling", job.kind)));
+    }
+    if job.status != crate::jobs::DONE {
+        return Err(Refused::Conflict(format!(
+            "job {job_id} is {}, and only a finished labelling has labels to measure against",
+            job.status
+        )));
+    }
+    let org: Option<i64> = db
+        .conn()
+        .query_row("SELECT org_id FROM jobs WHERE id = ?1", [job_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let labelled =
+        Labelled { job: job_id, org, asked: job.input.as_deref(), output: job.output.as_deref() };
+
+    let measured = measured_on(db, pattern_id, &found, org_id, &labelled)?;
+    db.record_agreement(&measured.agreement())?;
+    Ok(measured.figures)
+}
+
+fn measured_on(
+    db: &Db,
+    pattern_id: i64,
+    found: &Pattern,
+    org_id: i64,
+    labelled: &Labelled<'_>,
+) -> Result<Measured, Refused> {
+    let labels = labels_of(found, org_id, labelled)?;
 
     let name = found.name.clone().unwrap_or_else(|| format!("#{pattern_id}"));
     let rule_text = found
@@ -278,7 +421,7 @@ pub fn record(db: &mut Db, pattern_id: i64, job_id: i64) -> Result<Recorded, Ref
 
     let mut rows = Vec::new();
     let (mut agreed, mut by_rule, mut by_model, mut gone) = (0, 0, 0, 0);
-    for label in &labels {
+    for label in labels {
         let Some(call) = subjects.get(&label.call_id) else {
             gone += 1;
             continue;
@@ -294,56 +437,29 @@ pub fn record(db: &mut Db, pattern_id: i64, job_id: i64) -> Result<Recorded, Ref
             "none of the calls that job labelled is still stored, so there is nothing to measure".into(),
         ));
     }
-    let agreement = agreed as f64 / rows.len() as f64;
-
-    let checked: Vec<CheckedLabel<'_>> = rows
-        .iter()
-        .map(|(label, hit)| CheckedLabel {
-            call_id: &label.call_id,
-            llm_match: label.matched,
-            rule_match: *hit,
-            evidence: label.evidence.as_deref(),
-        })
-        .collect();
-    db.record_agreement(pattern_id, org_id, &checked, agreement)?;
-
-    Ok(Recorded {
-        agreement,
+    let figures = Recorded {
+        agreement: agreed as f64 / rows.len() as f64,
         agreed,
         of: rows.len(),
         matched_by_rule: by_rule,
         matched_by_model: by_model,
         gone,
-    })
+    };
+    Ok(Measured { pattern_id, org_id, rows, figures })
 }
 
-/// The labels in `job`, once it has been shown to be a finished labelling of this
-/// pattern's org on this pattern's question.
-fn labels_for(found: &Pattern, org_id: i64, job: &Job, db: &Db) -> Result<Vec<Label>, Refused> {
-    let id = job.id;
-    if job.kind != crate::jobs::Kind::Label.as_str() {
-        return Err(Refused::Bad(format!("job {id} is a {} job, not a labelling", job.kind)));
-    }
-    if job.status != crate::jobs::DONE {
-        return Err(Refused::Conflict(format!(
-            "job {id} is {}, and only a finished labelling has labels to measure against",
-            job.status
-        )));
-    }
-    let job_org: Option<i64> = db
-        .conn()
-        .query_row("SELECT org_id FROM jobs WHERE id = ?1", [id], |r| r.get(0))
-        .optional()?
-        .flatten();
-    if job_org != Some(org_id) {
+/// The labels of a labelling, once it has been shown to be of this pattern's org and on
+/// this pattern's question.
+fn labels_of(found: &Pattern, org_id: i64, labelled: &Labelled<'_>) -> Result<Vec<Label>, Refused> {
+    let id = labelled.job;
+    if labelled.org != Some(org_id) {
         return Err(Refused::Conflict(format!(
             "job {id} read another org's calls; a pattern is measured against its own org's"
         )));
     }
 
-    let asked: Value = job
-        .input
-        .as_deref()
+    let asked: Value = labelled
+        .asked
         .and_then(|t| serde_json::from_str(t).ok())
         .ok_or_else(|| Refused::Conflict(format!("job {id} did not keep what it was asked")))?;
     let asked = asked.get("body").unwrap_or(&asked);
@@ -357,9 +473,8 @@ fn labels_for(found: &Pattern, org_id: i64, job: &Job, db: &Db) -> Result<Vec<La
         )));
     }
 
-    let output: Value = job
+    let output: Value = labelled
         .output
-        .as_deref()
         .map(serde_json::from_str)
         .transpose()
         .context("the job's output is not JSON")?

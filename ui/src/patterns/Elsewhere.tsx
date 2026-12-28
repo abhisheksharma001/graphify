@@ -5,8 +5,12 @@
 // **Check** asks how well this pattern's rule does on this org's own calls. That takes a
 // model reading a sample of them, so it is the wizard's two clicks again on one button:
 // the first starts a labelling job that parks on its price having read nothing, the
-// button then carries that price, and the second click is the go. What comes back is
-// written on this pattern as its agreement — here, for this org.
+// button then carries that price, and the second click is the go.
+//
+// The go is the last thing this screen sends (S-155). The engine writes what the run
+// measured on this pattern — here, for this org — as the job closes, so a tab closed
+// after the go loses nothing. What is left to do here is watch, and then say which way it
+// ended in the engine's own words.
 //
 // **Copy** writes the pattern's definition into another org. It is free and it says so,
 // and it says what does not go: no call, no label, no match, and not the agreement, which
@@ -16,17 +20,29 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from '../api'
 import { MODELS, Unauthorized } from '../api'
-import type { Agreement, Copied, Job, JobStatus, Org, Pattern } from '../api'
+import type { Copied, Job, JobStatus, Org, Pattern } from '../api'
 import { DASH } from '../format'
 import { Cancelled, settle } from '../jobs'
 
 const DEFAULT_SAMPLE = '25'
 const DEFAULT_CAP = '2.00'
 
+/** How the engine's note on a finished check opens when the check wrote its agreement on
+ * the pattern, and only then. The words are the engine's (`WRITTEN` in
+ * `engine/src/copy.rs`), and `engine/tests/copy.rs` fails if this line stops matching
+ * them: a sentence is a poor thing to branch on, and this is the one place it is done. */
+const WRITTEN = 'this check is written on pattern '
+
+/** What to say of a finished check with no note at all. This engine always writes one, so
+ * it is the answer to an engine that is not this one — and it is not "written". */
+const UNSAID = 'the check finished and the engine did not say what it wrote'
+
 /** Four places, and a dash for a price nobody reported: the wizard's rule, for its reason. */
 const money = (usd: number | null) => (usd === null ? DASH : `$${usd.toFixed(4)}`)
 const percent = (x: number) => `${Math.round(x * 100)}%`
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+/** The engine's note is a clause: lower case, no full stop. On a screen it is a sentence. */
+const sentence = (said: string) => `${said.charAt(0).toUpperCase()}${said.slice(1)}.`
 
 /** A check in flight: the job, and how many calls its price is for. */
 type Run = { job: Job; calls: number }
@@ -40,7 +56,7 @@ export default function Elsewhere({
   pattern: Pattern
   /** Every org, so the ones this pattern is not in can be offered. */
   orgs: Org[]
-  /** Something stored changed: the agreement was written, or a copy was made. */
+  /** Something stored changed: a check wrote its agreement, or a copy was made. */
   onChanged: () => void
   onError: (e: unknown) => void
 }) {
@@ -50,7 +66,8 @@ export default function Elsewhere({
   const [cap, setCap] = useState(DEFAULT_CAP)
   const [sample, setSample] = useState(DEFAULT_SAMPLE)
   const [run, setRun] = useState<Run | null>(null)
-  const [measured, setMeasured] = useState<(Agreement & { usd: number | null }) | null>(null)
+  /** What the last check wrote on this pattern, in the engine's words, and what it cost. */
+  const [measured, setMeasured] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
 
@@ -112,7 +129,7 @@ export default function Elsewhere({
       setRun({ job: parked, calls: started.calls })
     })
 
-  /** Click two: the go, then write down what it measured. */
+  /** Click two: the go. Nothing is sent after it. */
   const spend = () =>
     during('Reading the calls…', async () => {
       if (run === null || went.current) return
@@ -121,17 +138,22 @@ export default function Elsewhere({
       const end = await watch(run.job.id, ['done', 'stopped'], (job) =>
         setRun((r) => (r === null ? r : { ...r, job })),
       )
+      setRun(null)
       if (end.status === 'stopped') {
         went.current = false
-        setRun(null)
         setRefused(`Stopped. It cost ${money(end.cost_usd)} and nothing was written down.`)
         return
       }
-      // Free: the labels are bought. This is the rule run over the same calls.
-      const result = await api.recordAgreement(pattern.id, end.id)
-      setMeasured({ ...result, usd: end.cost_usd })
-      setRun(null)
-      onChanged()
+      // The job wrote the agreement itself as it closed, or closed saying why it could
+      // not. Either way that happened in the engine and is over; this only reports it.
+      const cost = `It cost ${money(end.cost_usd)}.`
+      if (end.note?.startsWith(WRITTEN)) {
+        setMeasured(`${sentence(end.note)} ${cost}`)
+        onChanged()
+      } else {
+        // Finished, and not on the pattern: an error, with the reason and what it cost.
+        setRefused(`${sentence(end.note ?? UNSAID)} ${cost}`)
+      }
     })
 
   /** The other answer to the price: nothing was read, and the slot goes back. */
@@ -259,15 +281,13 @@ export default function Elsewhere({
             {run.job.progress.done} of {run.job.progress.of}
           </p>
         )}
-        {measured !== null && (
+        {run?.job.status === 'running' && (
           <p className="hint">
-            The rule agrees with {percent(measured.agreement)} of the sample &mdash;{' '}
-            {measured.agreed} of {measured.of}. It matched {measured.matched_by_rule} where
-            the model matched {measured.matched_by_model}. It cost {money(measured.usd)}.
-            {measured.gone > 0 &&
-              ` ${measured.gone} labelled calls were no longer stored and are in neither figure.`}
+            The engine writes what this run measures on the pattern when the run ends, so
+            leaving this page does not lose it.
           </p>
         )}
+        {measured !== null && <p className="hint">{measured}</p>}
       </section>
 
       <section className="card elsewhere">
