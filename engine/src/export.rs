@@ -57,7 +57,7 @@ const COLUMNS: [(&str, &str, Col); 27] = [
     ("cost_stt", "cost_stt", Col::Real),
     ("cost_llm", "cost_llm", Col::Real),
     ("cost_tts", "cost_tts", Col::Real),
-    ("cost_platform", "cost_vapi", Col::Real),
+    ("cost_platform", "cost_platform", Col::Real),
     ("cost_transport", "cost_transport", Col::Real),
     ("cost_analysis", "cost_analysis", Col::Real),
     ("llm_prompt_tokens", "llm_prompt_tokens", Col::Whole),
@@ -142,7 +142,7 @@ pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
     let mut calls = conn.prepare(&sql)?;
     let mut tools = conn.prepare(
         "SELECT name, seconds_from_start, failed, arguments, result_excerpt
-           FROM tool_calls WHERE call_id = ?1 ORDER BY rowid",
+           FROM tool_calls WHERE call_id = ?1 AND org_id = ?2 ORDER BY rowid",
     )?;
 
     let mut lines = Vec::new();
@@ -190,7 +190,7 @@ pub fn run(db: &Db, org: &str, out: &mut impl Write) -> Result<Report> {
         // of zero, is a list — an empty one is a statement, and it round-trips as one.
         if r.get::<_, bool>(n + 3)? {
             let list = tools
-                .query_map(params![id], tool)?
+                .query_map(params![id, row.id], tool)?
                 .collect::<rusqlite::Result<Vec<Value>>>()?;
             rec.insert("tool_calls".into(), Value::Array(list));
         }

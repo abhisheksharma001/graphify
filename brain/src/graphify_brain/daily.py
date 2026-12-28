@@ -128,6 +128,8 @@ def _one(conn: Any, pattern: Pattern, budget: float, stdout: TextIO, stderr: Tex
         "model": pattern.model,
         "max_usd": budget,
         "pattern_id": pattern.id,
+        # Whose calls these are: an id names a call only inside an org.
+        "org_id": pattern.org_id,
     }
     # Read before the call so the difference afterwards is this pattern's alone. A `daily`
     # run labels several patterns in one process and they share the ledger.
@@ -140,7 +142,7 @@ def _one(conn: Any, pattern: Pattern, budget: float, stdout: TextIO, stderr: Tex
         applied = _salvage(conn, pattern, calls, stderr)
         return _report(pattern, applied, usd, None, f"{type(e).__name__}: {e}")
 
-    _store(conn, pattern.id, got["labels"])
+    _store(conn, pattern, got["labels"])
     return _report(pattern, got["labels"], got["usd"], got["stopped"], None)
 
 
@@ -219,7 +221,7 @@ def _salvage(
         # Back into the order they were asked about in, for the reason `label.run` sorts its
         # own wave: a list that reorders itself run to run is one nobody can diff.
         labels = [{"call_id": i, "match": verdicts[i]} for i in asked if i in verdicts]
-        _store(conn, pattern.id, labels)
+        _store(conn, pattern, labels)
         if labels:
             print(
                 f"pattern {pattern.id} {pattern.name}: failed after reading {len(labels)} "
@@ -257,7 +259,7 @@ def _report(
     }
 
 
-def _store(conn: Any, pattern_id: int, labels: Sequence[dict[str, Any]]) -> None:
+def _store(conn: Any, pattern: Pattern, labels: Sequence[dict[str, Any]]) -> None:
     """Turn a wave of verdicts into matches.
 
     A confirmed call gets a `source='llm'` row of its own. In hybrid it will now have two
@@ -269,12 +271,15 @@ def _store(conn: Any, pattern_id: int, labels: Sequence[dict[str, Any]]) -> None
     a bill for a number that did not move. `engine/src/rules.rs` will not put the row back
     the next time the rule is run, for the same reason.
     """
+    pattern_id = pattern.id
     matched = [x["call_id"] for x in labels if x["match"]]
     missed = [x["call_id"] for x in labels if not x["match"]]
     if matched:
+        # A match says whose call it is about, as every row keyed to a call does: the
+        # engine's purge and its joins both name a call by org and id.
         conn.executemany(
-            "INSERT INTO pattern_matches (pattern_id, call_id, source) VALUES (?, ?, 'llm')",
-            [(pattern_id, i) for i in matched],
+            "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source) VALUES (?, ?, ?, 'llm')",
+            [(pattern_id, pattern.org_id, i) for i in matched],
         )
     for chunk in _chunks(missed, SQL_VARS):
         conn.execute(

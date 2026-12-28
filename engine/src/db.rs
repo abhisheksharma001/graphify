@@ -12,6 +12,8 @@ const INIT: &str = include_str!("../migrations/0001_init.sql");
 const GLOBAL_SECRETS: &str = include_str!("../migrations/0002_global_secrets.sql");
 const JOBS_ORG: &str = include_str!("../migrations/0003_jobs_org.sql");
 const JOBS_NOTE: &str = include_str!("../migrations/0004_jobs_note.sql");
+const CALL_ORG_KEY: &str = include_str!("../migrations/0005_call_org_key.sql");
+const COST_PLATFORM: &str = include_str!("../migrations/0006_cost_platform.sql");
 
 /// How long an open connection waits for another one to let go before giving up. Long
 /// enough to cover any statement this file runs; short enough that a genuinely stuck
@@ -142,7 +144,7 @@ fn pattern_row(r: &Row) -> rusqlite::Result<Pattern> {
     })
 }
 
-/// A `calls` row. Every field Vapi may omit is an `Option`: missing stays NULL, never 0.
+/// A `calls` row. Every field a source may omit is an `Option`: missing stays NULL, never 0.
 #[derive(Debug, Default)]
 pub struct Call {
     pub id: String,
@@ -162,7 +164,7 @@ pub struct Call {
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub llm_prompt_tokens: Option<i64>,
@@ -201,7 +203,7 @@ pub struct ToolCall {
     pub result_excerpt: Option<String>,
 }
 
-/// One `tools` row. `kind` is Vapi's top-level `type`, which is a Rust keyword.
+/// One `tools` row. `kind` is the column `type`, which is a Rust keyword.
 #[derive(Debug, Default)]
 pub struct Tool {
     pub id: String,
@@ -280,6 +282,8 @@ impl Db {
             M::up(GLOBAL_SECRETS),
             M::up(JOBS_ORG),
             M::up(JOBS_NOTE),
+            M::up(CALL_ORG_KEY),
+            M::up(COST_PLATFORM),
         ])
             .to_latest(&mut conn)
             .context("running migrations")?;
@@ -317,15 +321,6 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Which org holds the call with this id, if any does. `calls.id` is a key on its own
-    /// (until S-104), so a write under an id another org holds would move that org's row.
-    pub fn call_org(&self, id: &str) -> Result<Option<i64>> {
-        Ok(self
-            .conn
-            .query_row("SELECT org_id FROM calls WHERE id = ?1", params![id], |r| r.get(0))
-            .optional()?)
-    }
-
     pub fn list_orgs(&self) -> Result<Vec<Org>> {
         let mut stmt = self
             .conn
@@ -334,14 +329,16 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Insert the call, or overwrite it wholesale if the id is already stored.
-    /// `INSERT OR REPLACE` is safe here because nothing references `calls` by foreign key.
+    /// Insert the call, or overwrite it wholesale if this org already stores the id.
+    /// `INSERT OR REPLACE` is safe here because nothing references `calls` by foreign key,
+    /// and since S-104 the key it replaces on is `(org_id, id)`: another org's call with the
+    /// same id is another row and is left exactly as it was.
     pub fn upsert_call(&self, c: &Call) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO calls (
                 id, org_id, assistant_id, assistant_version, phone_number_id, call_type, status,
                 created_at, started_at, ended_at, duration_s, ended_reason, ended_group,
-                cost, cost_stt, cost_llm, cost_tts, cost_vapi, cost_transport, cost_analysis,
+                cost, cost_stt, cost_llm, cost_tts, cost_platform, cost_transport, cost_analysis,
                 llm_prompt_tokens, llm_completion_tokens, llm_cached_tokens, tts_characters,
                 transferred, transfer_destination, tool_calls, tool_failures, turns,
                 lat_turn_avg_ms, lat_turn_p50_ms, lat_turn_p95_ms, lat_model_avg_ms,
@@ -375,7 +372,7 @@ impl Db {
                 c.cost_stt,
                 c.cost_llm,
                 c.cost_tts,
-                c.cost_vapi,
+                c.cost_platform,
                 c.cost_transport,
                 c.cost_analysis,
                 c.llm_prompt_tokens,
@@ -408,17 +405,27 @@ impl Db {
     }
 
     /// Swap a call's tool rows for `rows`, atomically. A re-sync must not double them up.
-    pub fn replace_tool_calls(&mut self, call_id: &str, rows: &[ToolCall]) -> Result<()> {
+    /// The call is named by its org and its id, which is what it takes to name one (S-104).
+    pub fn replace_tool_calls(
+        &mut self,
+        org_id: i64,
+        call_id: &str,
+        rows: &[ToolCall],
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM tool_calls WHERE call_id = ?1", params![call_id])?;
+        tx.execute(
+            "DELETE FROM tool_calls WHERE org_id = ?1 AND call_id = ?2",
+            params![org_id, call_id],
+        )?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO tool_calls
-                    (call_id, name, seconds_from_start, failed, arguments, result_excerpt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    (org_id, call_id, name, seconds_from_start, failed, arguments, result_excerpt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for t in rows {
                 stmt.execute(params![
+                    org_id,
                     call_id,
                     t.name,
                     t.seconds_from_start,
@@ -463,7 +470,7 @@ impl Db {
     }
 
     /// Newest `created_at` stored for the org, or NULL if it has no calls yet. Used as the
-    /// incremental cutoff, so it must be the raw Vapi string, not a reformatted one.
+    /// incremental cutoff, so it must be the string as stored, not a reformatted one.
     pub fn newest_call_created_at(&self, org_id: i64) -> Result<Option<String>> {
         Ok(self.conn.query_row(
             "SELECT max(created_at) FROM calls WHERE org_id = ?1",
@@ -472,7 +479,7 @@ impl Db {
         )?)
     }
 
-    /// Names of the org's tools whose `type` is `transferCall`. Empty until S-10 fills
+    /// Names of the org's tools the catalog marked as transfers. Empty until S-10 fills
     /// `tools`, which only means transfers get spotted by ended reason and destination.
     pub fn transfer_tool_names(&self, org_id: i64) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare(
@@ -678,9 +685,18 @@ impl Db {
                 params![org_id, max],
             )?;
         }
+        // An orphan is a row whose own org no longer holds its call (S-104). Matching on
+        // the id alone would let another org's call with the same id keep this one's words
+        // alive. `NOT EXISTS`, so a row with no org at all — one that predates the column
+        // and had no call to take an org from — matches nothing and goes too.
         for table in CALL_CHILDREN {
             tx.execute(
-                &format!("DELETE FROM {table} WHERE call_id NOT IN (SELECT id FROM calls)"),
+                &format!(
+                    "DELETE FROM {table}
+                      WHERE NOT EXISTS (SELECT 1 FROM calls c
+                                         WHERE c.org_id = {table}.org_id
+                                           AND c.id = {table}.call_id)"
+                ),
                 [],
             )?;
         }
@@ -987,9 +1003,10 @@ impl Db {
             params![pattern_id],
         )?;
         {
+            // The org is the pattern's own: a pattern only ever matches its org's calls.
             let mut stmt = tx.prepare(
-                "INSERT INTO pattern_matches (pattern_id, call_id, source)
-                 VALUES (?1, ?2, 'rule')",
+                "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source)
+                 VALUES (?1, (SELECT org_id FROM patterns WHERE id = ?1), ?2, 'rule')",
             )?;
             for id in call_ids {
                 stmt.execute(params![pattern_id, id])?;

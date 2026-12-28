@@ -131,13 +131,6 @@ pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Res
         if !seen.insert(rec.call.id.clone()) {
             bail!("record {n}: id {:?} appears twice in this file", rec.call.id);
         }
-        let holder = db.call_org(&rec.call.id)?;
-        if holder.is_some() && holder != existing.as_ref().map(|o| o.id) {
-            bail!(
-                "record {n}: a call with id {:?} already belongs to another org",
-                rec.call.id
-            );
-        }
         records.push(rec);
     }
 
@@ -272,7 +265,7 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         cost_stt: r.number("cost_stt")?,
         cost_llm: r.number("cost_llm")?,
         cost_tts: r.number("cost_tts")?,
-        cost_vapi: r.number("cost_platform")?,
+        cost_platform: r.number("cost_platform")?,
         cost_transport: r.number("cost_transport")?,
         cost_analysis: r.number("cost_analysis")?,
         llm_prompt_tokens: r.integer("llm_prompt_tokens")?,
@@ -300,6 +293,25 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         success_eval: r.success_eval()?,
         summary: r.text("summary")?,
         structured: r.structured()?,
+        // The timeline every source writes (S-110). A record is already the columns, so
+        // this one is made from them. A record that said nothing of what happened has
+        // no timeline, which is NULL and not an empty list.
+        slim: (transcript.is_some() || tools.is_some()).then(|| {
+            crate::timeline::slim(crate::timeline::from_columns(
+                transcript.as_deref(),
+                &tools
+                    .iter()
+                    .flatten()
+                    .map(|t| crate::timeline::ToolRow {
+                        name: t.name.as_deref(),
+                        seconds_from_start: t.seconds_from_start,
+                        failed: t.failed,
+                        arguments: t.arguments.as_deref(),
+                        result_excerpt: t.result_excerpt.as_deref(),
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        }),
         transcript,
         recording_url,
         ..Call::default()

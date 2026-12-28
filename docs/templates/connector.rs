@@ -20,12 +20,31 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat};
 use graphify::db::{Call, ToolCall};
-use graphify::source::{Catalog, Pending, Record, Scope, Source, Window};
+use graphify::source::{Catalog, Checked, Field, Pending, Probe, Record, Scope, Source, Window};
 use serde_json::Value;
 
 /// What `orgs.provider` holds for an org on this platform, and (once S-103 lands) the name
 /// its key is stored under. One lowercase word. It goes on `sources::PROVIDERS`.
 pub const NAME: &str = "example";
+
+/// What this platform can fill (S-108): exactly the columns `record` below ever sets. A
+/// column missing from this list is NULL on every call from the platform, and the
+/// dashboard says "not reported by this source" for it instead of drawing an empty chart.
+/// Keep the two in step: a field set below and not listed here is a conformance fault.
+pub const REPORTS: &[Field] = &[
+    Field::CreatedAt,
+    Field::StartedAt,
+    Field::EndedAt,
+    Field::DurationS,
+    Field::WhyEnded,
+    Field::EndedGroup,
+    Field::Cost,
+    Field::Transferred,
+    Field::ToolCalls,
+    Field::ToolFailures,
+    Field::Transcript,
+    Field::RecordingUrl,
+];
 
 pub struct Example {
     /// Stand-in for the client. A real connector holds `base`, `key` and a retry policy
@@ -36,6 +55,21 @@ pub struct Example {
 impl Source for Example {
     fn provider(&self) -> &'static str {
         NAME
+    }
+
+    fn reports(&self) -> &'static [Field] {
+        REPORTS
+    }
+
+    /// "Is this key any good" (S-109): one cheap GET of the account, tried once. Never a
+    /// write, never a billed request. This stand-in has no account to ask, so it says so
+    /// as an error rather than as a success that proved nothing.
+    fn check(&self) -> Probe {
+        Box::pin(async {
+            let checked: Result<Checked> =
+                Err(anyhow::anyhow!("the example source has no account to test a connection against"));
+            checked
+        })
     }
 
     /// A platform with no notion of assistants or tools returns an empty catalog. One that

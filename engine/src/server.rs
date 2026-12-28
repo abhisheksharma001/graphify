@@ -1,25 +1,25 @@
 //! The HTTP API. The routes over the local database, plus a login when a password is
 //! configured, plus the dashboard itself on everything left over. Everything here is
-//! read-only against Vapi and write-only against SQLite: the only outbound request the
+//! read-only against a provider and write-only against SQLite: the only outbound request the
 //! whole file can make is the connectivity test, and that one is a `GET`.
 //!
 //! The pattern routes start a brain subprocess and read its row back; the spawning itself
 //! is `jobs`'.
 //!
-//! Bound to loopback unless told otherwise. A dashboard that reaches a Vapi key is not
+//! Bound to loopback unless told otherwise. A dashboard that reaches a provider's key is not
 //! something to put on `0.0.0.0` because a default said so.
 
 use crate::ask;
 use crate::auth::{self, Auth};
-use crate::db::Db;
+use crate::db::{Db, Org};
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
 use crate::queries::{self, Filters};
 use crate::rules;
 use crate::secrets::{self, Secrets};
+use crate::sources;
 use crate::ui;
 use crate::sync;
-use crate::vapi::{self, Retry};
 use anyhow::Result;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{header, StatusCode};
@@ -35,13 +35,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Loopback, always, unless `GRAPHIFY_BIND` says otherwise.
 pub const DEFAULT_BIND: &str = "127.0.0.1:3737";
 
-/// A connectivity test answers now or not at all. The retry policy that serves a sync
-/// well would leave the settings screen spinning for fifteen seconds on a dead endpoint.
-const TEST_RETRY: Retry = Retry {
-    max: 0,
-    base_ms: 0,
-};
-
 /// Everything a handler needs. `Db` holds a `rusqlite::Connection`, which is not `Sync`,
 /// so it lives behind a mutex; the critical sections are single statements and the one
 /// handler that waits on the network takes what it needs and lets go first.
@@ -50,8 +43,9 @@ pub struct App {
     db: Arc<Mutex<Db>>,
     secrets: Arc<Secrets>,
     auth: Arc<Auth>,
-    /// Where the connectivity test points. Configurable so tests can aim at a mock.
-    vapi_base: String,
+    /// Where a source is opened instead of its own address. `None` everywhere but in the
+    /// tests, which aim the connectivity test at a mock.
+    source_base: Option<String>,
     /// The brain jobs that are parked on their go. Shared, because the thread holding a
     /// child and the handler that wakes it are on opposite sides of the process.
     jobs: Arc<Jobs>,
@@ -121,7 +115,7 @@ impl App {
             db: Arc::new(Mutex::new(db)),
             secrets: Arc::new(secrets),
             auth: Arc::new(auth),
-            vapi_base: vapi::DEFAULT_BASE.to_string(),
+            source_base: None,
             jobs: Arc::new(Jobs::new()),
             notices,
             brain: jobs::binary_from_env(),
@@ -151,8 +145,8 @@ impl App {
         self
     }
 
-    pub fn with_vapi_base(mut self, base: impl Into<String>) -> Self {
-        self.vapi_base = base.into();
+    pub fn with_source_base(mut self, base: impl Into<String>) -> Self {
+        self.source_base = Some(base.into());
         self
     }
 
@@ -211,6 +205,7 @@ pub fn router(app: App) -> Router {
     // with no session has to be able to reach.
     let guarded = Router::new()
         .route("/api/orgs", get(list_orgs).post(create_org))
+        .route("/api/sources", get(list_sources))
         .route("/api/orgs/{id}", put(set_limits))
         .route("/api/orgs/{id}/secrets", get(list_secrets))
         .route("/api/orgs/{id}/secrets/{name}", put(set_secret))
@@ -309,6 +304,17 @@ async fn list_orgs(State(app): State<App>) -> Result<Response, ApiError> {
 #[derive(Deserialize)]
 struct NewOrg {
     name: String,
+    /// Where this org's calls come from. Absent means the first provider there was, which
+    /// is what the column's default has always said and what every client that predates
+    /// the field sends.
+    provider: Option<String>,
+}
+
+/// The providers this build can read, and the secrets an org on each one holds. What the
+/// settings screen builds its picker and its key fields from, so neither is a list kept in
+/// the browser.
+async fn list_sources() -> Response {
+    Json(sources::KINDS).into_response()
 }
 
 async fn create_org(
@@ -328,7 +334,19 @@ async fn create_org(
             format!("an org named {name} already exists"),
         ));
     }
-    let id = db.create_org(&name)?;
+    // Said once, at creation, and never again: there is no route that changes it. An org's
+    // calls, its catalog and its key are all in one provider's shape.
+    let provider = body.provider.as_deref().map_or(sources::PROVIDERS[0], str::trim);
+    if !sources::PROVIDERS.contains(&provider) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown provider {provider}; this build knows {}",
+                sources::PROVIDERS.join(", ")
+            ),
+        ));
+    }
+    let id = db.create_org_as(&name, provider)?;
     // The stored row, not an echo of the request: the caller gets the retention defaults
     // it did not send, and the settings screen gets the same shape `/api/orgs` returns.
     Ok((StatusCode::CREATED, Json(db.org_by_id(id)?)).into_response())
@@ -340,6 +358,9 @@ async fn create_org(
 struct Limits {
     keep_days: Option<i64>,
     max_calls: Option<i64>,
+    /// Not a setting. Read only so that a request trying to change it is refused out loud
+    /// rather than answered with a 200 that ignored half of what it asked.
+    provider: Option<String>,
 }
 
 async fn set_limits(
@@ -366,7 +387,17 @@ async fn set_limits(
         ));
     }
     let db = app.db();
-    known_org(&db, id)?;
+    let org = known_org(&db, id)?;
+    if body
+        .provider
+        .as_deref()
+        .is_some_and(|p| p != sources::provider_of(&org))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "an org's provider is fixed when it is created; make a new org instead",
+        ));
+    }
     db.set_org_limits(id, body.keep_days, body.max_calls)?;
     // The stored row, so the caller never has to assume what landed.
     Ok(Json(db.org_by_id(id)?).into_response())
@@ -389,9 +420,9 @@ async fn set_secret(
     Path((id, name)): Path<(i64, String)>,
     Json(body): Json<NewSecret>,
 ) -> Result<Response, ApiError> {
-    let value = named(&secrets::ORG_NAMES, &name, &body)?;
     let db = app.db();
-    known_org(&db, id)?;
+    let org = known_org(&db, id)?;
+    let value = named(secrets::org_names(sources::provider_of(&org)), &name, &body)?;
     app.secrets.set(&db, Some(id), &name, value)?;
     // The new status, not the value: this response goes straight back to a browser.
     Ok(Json(app.secrets.status(&db, Some(id))?).into_response())
@@ -420,12 +451,14 @@ fn named<'a>(allowed: &[&str], name: &str, body: &'a NewSecret) -> Result<&'a st
     if !allowed.contains(&name) {
         // Named against this scope, not against every secret there is: "anthropic" is a
         // real key and putting it on an org is still the wrong place for it.
+        let expected = if allowed.is_empty() {
+            "this org's source takes no key".to_string()
+        } else {
+            format!("expected one of {}", allowed.join(", "))
+        };
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            format!(
-                "unknown secret {name} here; expected one of {}",
-                allowed.join(", ")
-            ),
+            format!("unknown secret {name} here; {expected}"),
         ));
     }
     let value = body.value.trim();
@@ -438,32 +471,41 @@ fn named<'a>(allowed: &[&str], name: &str, body: &'a NewSecret) -> Result<&'a st
     Ok(value)
 }
 
-/// One `GET /assistant` with the org's key, to answer "is this key any good".
+/// "Is this key any good": one cheap read of the org's account, through its source.
+///
+/// Which provider that is, what the read is, and what its key is called are the source's
+/// to know (S-109). This handler knows there is an org, that it has a source, and that the
+/// answer is a number of assistants or a reason.
 async fn test_key(State(app): State<App>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     // The lock is taken and dropped before the request goes out: no handler waits on the
-    // network while holding the database.
-    let key = {
+    // network while holding the database. The source is opened — which is where the key
+    // is read — and asked for its question under the lock; the question is awaited after.
+    let probe = {
         let db = app.db();
-        known_org(&db, id)?;
-        app.secrets.get(&db, Some(id), "vapi")?
-    };
-    let Some(key) = key else {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "this org has no Vapi key",
-        ));
+        let org = known_org(&db, id)?;
+        // An org whose source holds no key has no connection to test, and must not borrow
+        // one from the environment that was set for some other org's provider.
+        if secrets::org_names(sources::provider_of(&org)).is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "this org's source takes no key, so there is no connection to test",
+            ));
+        }
+        // A source that cannot be opened is a request that cannot be made: no key stored,
+        // or a provider this build does not know. The source's own sentence says which.
+        sources::open_at(&db, &app.secrets, &org, app.source_base.as_deref())
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+            .check()
     };
 
     // A failure is an answer, not an error: "your key does not work" is what was asked.
-    // Vapi's own message is safe to pass on — the key travels in a header, never in the
-    // URL or the body that a message could quote back.
-    Ok(
-        match vapi::fetch_all_at(&app.vapi_base, key.expose(), "assistant", TEST_RETRY).await {
-            Ok(list) => Json(json!({ "ok": true, "assistants": list.len() })),
-            Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
-        }
-        .into_response(),
-    )
+    // The provider's own message is safe to pass on — the key travels in a header, never
+    // in the URL or the body that a message could quote back.
+    Ok(match probe.await {
+        Ok(found) => Json(json!({ "ok": true, "assistants": found.assistants })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+    .into_response())
 }
 
 async fn list_assistants(
@@ -508,8 +550,36 @@ async fn list_calls(
     Ok(Json(queries::calls(&app.db(), &filters)?).into_response())
 }
 
-async fn get_call(State(app): State<App>, Path(id): Path<String>) -> Result<Response, ApiError> {
-    match queries::call(&app.db(), &id)? {
+/// One call, by org and id. `?org=` says which org; without it the id has to belong to
+/// exactly one, because since S-104 an id alone does not name a call, and guessing between
+/// two orgs' calls would be showing one client another's transcript.
+async fn get_call(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let db = app.db();
+    let org = match filters(query.as_deref())?.org {
+        Some(org) => Some(org),
+        None => match queries::orgs_holding(&db, &id)?.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            several => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "{} orgs hold a call with id {id}; say which with ?org=",
+                        several.len()
+                    ),
+                ))
+            }
+        },
+    };
+    let found = match org {
+        Some(org) => queries::call(&db, org, &id)?,
+        None => None,
+    };
+    match found {
         Some(call) => Ok(Json(call).into_response()),
         None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -687,9 +757,9 @@ impl From<ask::Error> for ApiError {
 
 /// Checked before a secret is written or read, so a typo'd org id is a 404 rather than a
 /// secret quietly filed under an org that does not exist.
-fn known_org(db: &Db, id: i64) -> Result<(), ApiError> {
+fn known_org(db: &Db, id: i64) -> Result<Org, ApiError> {
     match db.org_by_id(id)? {
-        Some(_) => Ok(()),
+        Some(org) => Ok(org),
         None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             format!("no org {id}"),
@@ -743,13 +813,19 @@ fn start(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let org = org_param(query.as_deref())?;
-    if !body.is_object() {
+    let Value::Object(mut body) = body else {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "a brain request is a JSON object",
         ));
+    };
+    // The two kinds that read calls by id are told whose calls they are (S-104): an id is
+    // only a call inside an org. It is the org of the request and not a field the browser
+    // chose, so a body cannot ask for one org's calls under another org's URL.
+    if kind.reads_calls_by_id() {
+        body.insert("org_id".into(), json!(org));
     }
-    spawn(&app, kind, org, &body)
+    spawn(&app, kind, org, &Value::Object(body))
 }
 
 /// Check there is room for another child, then start one. Split out of `start` because the
@@ -887,6 +963,8 @@ async fn start_ask(
         "model": quote.model,
         "call_ids": quote.call_ids,
         "max_usd": body.max_usd,
+        // Whose calls those ids are (S-104).
+        "org_id": org,
     });
     spawn(&app, Kind::Ask, org, &request)
 }

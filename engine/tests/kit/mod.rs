@@ -190,7 +190,7 @@ fn amounts(c: &Call) -> Vec<(&'static str, Option<f64>)> {
         ("cost_stt", c.cost_stt),
         ("cost_llm", c.cost_llm),
         ("cost_tts", c.cost_tts),
-        ("cost_platform", c.cost_vapi),
+        ("cost_platform", c.cost_platform),
         ("cost_transport", c.cost_transport),
         ("cost_analysis", c.cost_analysis),
         ("llm_prompt_tokens", int(c.llm_prompt_tokens)),

@@ -465,3 +465,36 @@ def test_the_columns_this_reads_are_the_ones_the_engine_makes():
     for column in ["transcript", "duration_s", "ended_reason", "ended_group", "transferred",
                    "tool_calls", "tool_failures"]:
         assert column in schema, column
+
+
+# --- a call id belongs to its org (S-104) -----------------------------------------------
+
+
+def test_a_question_reads_the_asking_orgs_calls_and_refuses_to_guess(store):
+    """The engine prices a question against one org's calls and names that org. Two orgs
+    holding the same id is then two different transcripts, and the one read is the asking
+    org's; with no org named there is no right one to read, so nothing is."""
+    conn = sqlite3.connect(store)
+    conn.executescript(
+        """
+        DROP TABLE calls;
+        CREATE TABLE calls (
+          id TEXT, org_id INTEGER, assistant_id TEXT, created_at TEXT, transcript TEXT,
+          duration_s REAL, ended_reason TEXT, ended_group TEXT, transferred INTEGER,
+          tool_calls INTEGER, tool_failures INTEGER, PRIMARY KEY (org_id, id)
+        );
+        ALTER TABLE tool_calls ADD COLUMN org_id INTEGER;
+        INSERT INTO calls (id, org_id, transcript) VALUES ('shared', 1, 'user: ours'),
+                                                          ('shared', 2, 'user: theirs');
+        """
+    )
+    conn.commit()
+    conn.row_factory = sqlite3.Row
+    payload = {"question": "what did they ask for?", "stats": "{}", "model": "sonnet",
+               "call_ids": ["shared"], "max_usd": 1.0}
+
+    job = asking.prepare(payload | {"org_id": 2}, conn)
+
+    assert [c.transcript for c in job.calls] == ["user: theirs"]
+    with pytest.raises(ValueError, match="held by more than one org"):
+        asking.prepare(payload, conn)

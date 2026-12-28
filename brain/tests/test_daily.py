@@ -95,11 +95,14 @@ def store(tmp_path):
     conn.executescript(
         """
         CREATE TABLE calls (
-          id TEXT PRIMARY KEY, org_id INTEGER, assistant_id TEXT, created_at TEXT,
+          id TEXT, org_id INTEGER, assistant_id TEXT, created_at TEXT,
           transcript TEXT, duration_s REAL, ended_reason TEXT, ended_group TEXT,
-          transferred INTEGER, tool_calls INTEGER, tool_failures INTEGER
+          transferred INTEGER, tool_calls INTEGER, tool_failures INTEGER,
+          PRIMARY KEY (org_id, id)
         );
-        CREATE TABLE tool_calls (call_id TEXT, name TEXT, seconds_from_start REAL, failed INTEGER);
+        CREATE TABLE tool_calls (
+          call_id TEXT, org_id INTEGER, name TEXT, seconds_from_start REAL, failed INTEGER
+        );
         CREATE TABLE patterns (
           id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, criterion TEXT,
           assistant_ids JSON, plan JSON, rule JSON, chart JSON, model TEXT,
@@ -107,9 +110,10 @@ def store(tmp_path):
           agreement REAL, created_at TEXT
         );
         CREATE TABLE pattern_labels (
-          pattern_id INTEGER, call_id TEXT, llm_match INTEGER, rule_match INTEGER, evidence TEXT
+          pattern_id INTEGER, org_id INTEGER, call_id TEXT, llm_match INTEGER,
+          rule_match INTEGER, evidence TEXT
         );
-        CREATE TABLE pattern_matches (pattern_id INTEGER, call_id TEXT, source TEXT);
+        CREATE TABLE pattern_matches (pattern_id INTEGER, org_id INTEGER, call_id TEXT, source TEXT);
         """
     )
     conn.commit()

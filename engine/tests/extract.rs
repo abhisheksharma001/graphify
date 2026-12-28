@@ -28,7 +28,7 @@ fn the_fixture_extracts_the_numbers_the_spec_names() {
     assert_eq!(c.turns, Some(2));
     assert_eq!(c.lat_turn_avg_ms, Some(4553.5));
     assert_eq!(c.lat_turn_p95_ms, Some(6030.0));
-    assert_eq!(c.cost_vapi, Some(0.0248));
+    assert_eq!(c.cost_platform, Some(0.0248));
     assert_eq!(c.success_eval.as_deref(), Some("true"));
 
     let structured: Value = serde_json::from_str(c.structured.as_ref().unwrap()).unwrap();
@@ -63,130 +63,162 @@ fn the_fixture_extracts_the_numbers_the_spec_names() {
     assert_eq!(t.result_excerpt.as_deref(), Some("Transfer initiated."));
 }
 
-#[test]
-fn slim_keeps_only_what_it_names() {
-    let (c, _) = extract(&fixture(), 1, &transfer_tools()).unwrap();
+// --- `slim` is the call's timeline, and nothing else (S-110) -----------------------------
+
+fn timeline_of(raw: &Value) -> (String, Vec<Value>) {
+    let (c, _) = extract(raw, 1, &transfer_tools()).unwrap();
     let slim = c.slim.unwrap();
+    let s: Value = serde_json::from_str(&slim).unwrap();
+    let events = s["timeline"].as_array().unwrap().clone();
+    (slim, events)
+}
+
+/// Two keys at the top, five on every event, and no others anywhere. The five are
+/// always all there: a field the provider did not report is `null`, not missing.
+#[test]
+fn slim_holds_a_version_and_a_timeline_of_five_keys() {
+    let (slim, events) = timeline_of(&fixture());
     assert!(slim.len() < 6_144, "slim was {} bytes", slim.len());
 
     let s: Value = serde_json::from_str(&slim).unwrap();
     let top: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(top, ["analysis", "artifact", "costs", "destination", "transcript"]);
+    assert_eq!(top, ["timeline", "v"]);
+    assert_eq!(s["v"], 2);
 
-    let art: Vec<&str> = s["artifact"].as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(
-        art,
-        [
-            "assistantActivations",
-            "messages",
-            "performanceMetrics",
-            "recording",
-            "recordingUrl",
-            "stereoRecordingUrl",
-        ]
-    );
+    assert!(!events.is_empty());
+    for e in &events {
+        let keys: Vec<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["at_s", "failed", "name", "role", "text"], "{e}");
+    }
 }
 
-/// The reason this file is an allowlist. Vapi adds a field, nobody here hears about it,
-/// and a denylist stores it — which is how `customer` got in. The key below is the shape
-/// of a field released after this code was written; it must not survive on either level.
+/// The fixture call, as it happened: greeted, asked, answered, asked again, transferred.
+#[test]
+fn the_timeline_is_the_call_in_order_and_in_our_words() {
+    let (_, events) = timeline_of(&fixture());
+
+    let roles: Vec<&str> = events.iter().map(|e| e["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        ["agent", "user", "agent", "user", "tool_call", "agent", "tool_result"]
+    );
+
+    assert_eq!(events[1]["at_s"], 7.274);
+    assert_eq!(events[1]["text"], "Can I speak with someone at the front desk, please?");
+    assert_eq!(events[1]["name"], Value::Null);
+    assert_eq!(events[1]["failed"], Value::Null, "speech does not fail");
+
+    let call = &events[4];
+    assert_eq!(call["name"], "acmeTransferAssistant_SpringfieldProd");
+    assert_eq!(call["at_s"], 27.333);
+    assert_eq!(call["text"], r#"{"destination": "+15550000001"}"#);
+    assert_eq!(call["failed"], false);
+
+    let result = &events[6];
+    assert_eq!(result["name"], "acmeTransferAssistant_SpringfieldProd");
+    assert_eq!(result["text"], "Transfer initiated.");
+    assert_eq!(result["at_s"], 29.661);
+    assert_eq!(result["failed"], false);
+}
+
+/// The reason this is an allowlist (S-48). The provider adds a field, nobody here hears
+/// about it, and a blob built by removals stores it. Neither a new key on the call, nor
+/// one on a message, nor a message of a kind nobody has named, reaches the column.
 #[test]
 fn a_field_nobody_has_heard_of_does_not_survive() {
     let mut raw = fixture();
-    raw["somethingVapiShippedOnTuesday"] = json!({ "secret": "x" });
-    raw["artifact"]["somethingVapiShippedOnTuesday"] = json!({ "secret": "x" });
+    raw["somethingShippedOnTuesday"] = json!({ "secret": "tuesday-top" });
+    raw["artifact"]["somethingShippedOnTuesday"] = json!({ "secret": "tuesday-artifact" });
+    raw["artifact"]["messages"][1]["somethingShippedOnTuesday"] = json!("tuesday-message");
+    raw["artifact"]["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "role": "whisper", "message": "tuesday-role", "secondsFromStart": 30 }));
 
-    let (c, _) = extract(&raw, 1, &transfer_tools()).unwrap();
-    let s: Value = serde_json::from_str(&c.slim.unwrap()).unwrap();
+    let (slim, events) = timeline_of(&raw);
 
-    assert!(s.get("somethingVapiShippedOnTuesday").is_none(), "top level: {s}");
-    assert!(s["artifact"].get("somethingVapiShippedOnTuesday").is_none(), "artifact: {s}");
+    assert!(!slim.contains("tuesday"), "something unnamed was stored: {slim}");
+    assert!(!slim.contains("somethingShippedOnTuesday"));
+    assert_eq!(events.len(), timeline_of(&fixture()).1.len());
 }
 
-/// The caller's number is not one of the 45 columns of `Call`, on purpose. It must not
-/// reach the database through the blob either, and the same goes for the number a call was
-/// forwarded from. `destination` stays: the transfer target is a business number the
-/// analyst is looking at, and `transfer_destination` is already a column beside it.
+/// The caller's number is not one of the columns of `Call`, on purpose, and there is no
+/// key in a timeline it could sit under. Nor is anything else the provider knows about
+/// the caller, the line or the session.
 #[test]
 fn the_callers_number_does_not_land() {
-    let (c, _) = extract(&fixture(), 1, &transfer_tools()).unwrap();
-    let slim = c.slim.unwrap();
+    let (slim, _) = timeline_of(&fixture());
 
-    for gone in ["customer", "forwardedPhoneNumber"] {
-        let s: Value = serde_json::from_str(&slim).unwrap();
-        assert!(s.get(gone).is_none(), "slim still carries {gone}");
-    }
     assert!(
         !slim.contains("+15550000000"),
         "the caller's number is somewhere in the blob: {slim}"
     );
-}
-
-/// Duplicated, ephemeral and credential-bearing keys were the original nine removals.
-/// They stay gone under the allowlist, which is a different claim: not that they were
-/// named for removal, but that nothing named them for keeping.
-#[test]
-fn the_duplicates_and_the_presigned_urls_stay_out() {
-    let (c, _) = extract(&fixture(), 1, &transfer_tools()).unwrap();
-    let s: Value = serde_json::from_str(&c.slim.unwrap()).unwrap();
-
-    for gone in ["messages", "monitor", "transport", "assistant", "squad"] {
-        assert!(s.get(gone).is_none(), "slim still carries {gone}");
-    }
-    for gone in ["messagesOpenAIFormatted", "variables", "variableValues", "logUrl"] {
-        assert!(s["artifact"].get(gone).is_none(), "slim still carries artifact.{gone}");
+    for gone in ["customer", "forwardedPhoneNumber", "variableValues", "logUrl", "monitor"] {
+        assert!(!slim.contains(gone), "slim still carries {gone}");
     }
 }
 
-/// An in-progress call has no artifact yet. The blob follows the same rule the columns
-/// follow — absent stays absent — rather than storing an empty object that a reader would
-/// have to tell apart from an artifact that arrived carrying nothing.
+/// The prompt is stored once per assistant version. A call does not carry a copy of it,
+/// and since version 2 not a hash of it either: nothing read the hash.
 #[test]
-fn a_call_with_no_artifact_gets_no_artifact_key() {
-    let mut raw = fixture();
-    raw.as_object_mut().unwrap().remove("artifact");
+fn the_system_prompt_is_not_on_the_call() {
+    let (slim, events) = timeline_of(&fixture());
 
-    let (c, _) = extract(&raw, 1, &transfer_tools()).unwrap();
-    let s: Value = serde_json::from_str(&c.slim.unwrap()).unwrap();
-
-    assert!(s.get("artifact").is_none(), "slim invented an artifact: {s}");
-    assert!(s.get("analysis").is_some(), "the rest of the blob went with it: {s}");
-}
-
-/// What the blob is for. Everything named here is something no column holds.
-#[test]
-fn slim_keeps_the_drawer_extras() {
-    let (c, _) = extract(&fixture(), 1, &transfer_tools()).unwrap();
-    let s: Value = serde_json::from_str(&c.slim.unwrap()).unwrap();
-
-    for kept in ["costs", "analysis", "destination", "transcript"] {
-        assert!(s.get(kept).is_some(), "slim dropped {kept}");
-    }
-    for kept in ["performanceMetrics", "assistantActivations", "recordingUrl", "messages"] {
-        assert!(s["artifact"].get(kept).is_some(), "slim dropped artifact.{kept}");
-    }
-    assert!(s["artifact"]["messages"].as_array().unwrap().len() > 1);
-    assert!(s["costs"].as_array().unwrap().len() > 1);
-}
-
-#[test]
-fn the_system_prompt_is_replaced_by_its_hash() {
-    let (c, _) = extract(&fixture(), 1, &transfer_tools()).unwrap();
-    let s: Value = serde_json::from_str(&c.slim.unwrap()).unwrap();
-    let sys = s["artifact"]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["role"] == "system")
-        .unwrap();
-
-    assert_eq!(
-        sys["prompt_sha256"],
-        "a563b9cc4852995907d8a1e09c9fe9752ebb7c3e36c4a322fddcb44806505fab"
-    );
-    assert!(sys.get("message").is_none(), "the prompt text is still in slim");
+    assert!(!slim.contains("service-desk voice assistant"), "the prompt is in slim");
+    assert!(events.iter().all(|e| e["role"] != "system"));
     assert_eq!(sha256_hex(""), sha256_hex(""));
     assert_ne!(sha256_hex("a"), sha256_hex("b"));
+}
+
+/// An in-progress call has no artifact yet, so nothing has been reported about what
+/// happened on it. That is no timeline — NULL — and not an empty one, which would say the
+/// call was looked at and nothing happened. A call whose message list is there and empty
+/// is the one that has an empty timeline.
+#[test]
+fn a_call_with_no_messages_reported_has_no_timeline() {
+    let mut raw = fixture();
+    raw.as_object_mut().unwrap().remove("artifact");
+    let (c, _) = extract(&raw, 1, &transfer_tools()).unwrap();
+    assert_eq!(c.slim, None);
+
+    let mut raw = fixture();
+    raw["artifact"]["messages"] = json!([]);
+    let (c, _) = extract(&raw, 1, &transfer_tools()).unwrap();
+    assert_eq!(c.slim.as_deref(), Some(r#"{"v":2,"timeline":[]}"#));
+}
+
+/// A tool that never answered has a call on the timeline, no result, and an outcome
+/// nobody knows — `null`, which is not `false`.
+#[test]
+fn a_tool_call_with_no_result_is_on_the_timeline_with_no_outcome() {
+    let mut raw = fixture();
+    raw["artifact"]["messages"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|m| m["role"] != "tool_call_result");
+
+    let (_, events) = timeline_of(&raw);
+
+    let call = events.iter().find(|e| e["role"] == "tool_call").unwrap();
+    assert_eq!(call["failed"], Value::Null);
+    assert!(events.iter().all(|e| e["role"] != "tool_result"));
+}
+
+/// A long tool answer is kept as the excerpt the column keeps, not whole.
+#[test]
+fn a_tool_result_is_an_excerpt() {
+    let mut raw = fixture();
+    let long = "x".repeat(4_000);
+    for m in raw["artifact"]["messages"].as_array_mut().unwrap() {
+        if m["role"] == "tool_call_result" {
+            m["result"] = json!(long);
+        }
+    }
+
+    let (_, events) = timeline_of(&raw);
+
+    let result = events.iter().find(|e| e["role"] == "tool_result").unwrap();
+    assert_eq!(result["text"].as_str().unwrap().len(), 500);
 }
 
 /// The rule the whole extractor exists to keep: absent is not zero.
@@ -196,7 +228,7 @@ fn everything_missing_stays_null() {
 
     assert_eq!(c.id, "c1");
     assert_eq!(c.cost, None);
-    assert_eq!(c.cost_vapi, None);
+    assert_eq!(c.cost_platform, None);
     assert_eq!(c.cost_analysis, None);
     assert_eq!(c.duration_s, None);
     assert_eq!(c.turns, None);

@@ -8,7 +8,7 @@
 // drawn from the one `/api/stats` response the loader already has.
 //
 // Where a chart stacks components under a total, the components are what the total is
-// made of — Vapi bills the cost slices separately and they add up to `cost`, and it
+// made of — a provider bills the cost slices separately and they add up to `cost`, and it
 // reports the latency components separately and they add up to the average turn. Nothing
 // here puts two different scales on one chart.
 
@@ -27,7 +27,7 @@ const COST: Measure[] = [
   { field: 'cost_llm', label: 'llm', colour: 'var(--s-1)' },
   { field: 'cost_tts', label: 'tts', colour: 'var(--s-2)' },
   { field: 'cost_stt', label: 'stt', colour: 'var(--s-3)' },
-  { field: 'cost_vapi', label: 'vapi', colour: 'var(--s-4)' },
+  { field: 'cost_platform', label: 'platform fee', colour: 'var(--s-4)' },
   { field: 'cost_transport', label: 'transport', colour: 'var(--s-5)' },
   { field: 'cost_analysis', label: 'analysis', colour: 'var(--s-6)' },
 ]
@@ -124,8 +124,8 @@ export default function packEntries(stats: Stats, stale: boolean): Entry[] {
         format={money}
         /* A selection can have a cost and no breakdown of it — the total is one field and
          * the slices are six others. Saying so is the difference between "this cost
-         * nothing" and "Vapi did not say what this was spent on". */
-        empty="Vapi reported no cost breakdown for these calls."
+         * nothing" and "the provider did not say what this was spent on". */
+        empty="No cost breakdown was reported for these calls."
       />
     )),
 

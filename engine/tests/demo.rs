@@ -162,7 +162,14 @@ fn the_stored_demo_has_nulls_where_nothing_was_reported_and_no_zeros() {
     // The one zero that is a statement: a call that reported an empty list of tool calls.
     assert!(count(&f.path, "SELECT count(*) FROM calls WHERE tool_calls = 0") > 0);
     // Nothing the demo never mentions was invented on the way in.
-    for column in ["recording_url", "cost_analysis", "llm_cached_tokens", "slim", "assistant_version"] {
+    // `slim` is not in this list since S-110: it is the call's timeline, built from the
+    // turns and tool calls the record itself carries, so it holds nothing the demo did
+    // not say. What is held instead: where it is set, it is the v2 shape and nothing else.
+    assert_eq!(
+        count(&f.path, "SELECT count(*) FROM calls WHERE slim IS NOT NULL AND slim NOT LIKE '{\"v\":2,\"timeline\":%'"),
+        0
+    );
+    for column in ["recording_url", "cost_analysis", "llm_cached_tokens", "assistant_version"] {
         let set = count(&f.path, &format!("SELECT count(*) FROM calls WHERE {column} IS NOT NULL"));
         assert_eq!(set, 0, "{column} was filled for {set} demo calls");
     }
@@ -272,21 +279,27 @@ fn an_org_called_demo_that_is_not_a_file_org_is_left_alone() {
     assert_eq!(count(&f.path, "SELECT count(*) FROM calls"), 0);
 }
 
-/// A synthetic id that some other org already holds is refused by the import (until
-/// S-104), and the demo org is not created on the way to finding that out.
+/// A synthetic id that some other org already holds does not stop the demo, and does not
+/// touch that org's call: since S-104 a call id belongs to its org.
 #[test]
-fn a_synthetic_id_another_org_holds_stops_the_demo_whole() {
+fn a_synthetic_id_another_org_holds_is_left_alone_and_the_demo_lands_beside_it() {
     let mut f = fixture();
     let org = f.db.create_org_as("elsewhere", "file").unwrap();
+    let id = format!("{}0007", demo::ID_PREFIX);
     f.db.upsert_call(&Call {
-        id: format!("{}0007", demo::ID_PREFIX),
+        id: id.clone(),
         org_id: org,
         created_at: Some(graphify::now()),
         ..Call::default()
     })
     .unwrap();
 
-    assert!(demo::run(&mut f.db, Utc::now()).is_err());
-    assert_eq!(count(&f.path, "SELECT count(*) FROM orgs"), 1);
-    assert_eq!(count(&f.path, "SELECT count(*) FROM calls"), 1);
+    demo::run(&mut f.db, Utc::now()).unwrap();
+    assert_eq!(count(&f.path, "SELECT count(*) FROM orgs"), 2);
+    assert_eq!(count(&f.path, "SELECT count(*) FROM calls"), demo::CALLS as i64 + 1);
+    // The other org's row is still the bare one written above: nothing of the demo's.
+    assert_eq!(
+        count(&f.path, &format!("SELECT count(*) FROM calls WHERE id = '{id}' AND org_id = {org} AND transcript IS NULL AND cost IS NULL")),
+        1
+    );
 }

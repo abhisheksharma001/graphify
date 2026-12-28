@@ -1,6 +1,6 @@
 // Calls per bucket, stacked by ended group.
 //
-// One colour per group, fixed; the raw `endedReason` behind a group appears when you hover
+// One colour per group, fixed; the raw ended reason behind a group appears when you hover
 // its segment. Below the chart is the same numbers as a table, which is what makes the
 // three light-mode hues that sit under 3:1 against the surface legal to use at all.
 

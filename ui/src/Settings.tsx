@@ -7,13 +7,13 @@
 // cleared before the request leaves, so the value lives in one local variable for the
 // length of one `await` and is in neither React state nor the DOM afterwards.
 //
-// The browser never talks to Vapi. "Test connection" asks the engine to make one `GET`
+// The browser never talks to a provider. "Test connection" asks the engine to make one `GET`
 // with the key it already holds, and reads the verdict.
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
-import type { Org, SecretStatus } from './api'
+import type { Org, SecretStatus, Source } from './api'
 
 /** The engine's cap on retention, D-5. Stated here too so the field can refuse a number
  * before it is sent, rather than only reporting the engine's refusal afterwards. */
@@ -22,6 +22,7 @@ const MAX_KEEP_DAYS = 14
 /** Provider names as people write them, not as the API spells them. */
 const LABELS: Record<string, string> = {
   vapi: 'Vapi',
+  file: 'File import',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   typesafe: 'TypeSafe',
@@ -179,7 +180,15 @@ function Limits({
 }
 
 /** Ask the engine to spend one `GET` on the org's key and say what came back. */
-function TestKey({ org, onError }: { org: number; onError: (e: unknown) => void }) {
+function TestKey({
+  org,
+  provider,
+  onError,
+}: {
+  org: number
+  provider: string
+  onError: (e: unknown) => void
+}) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
   const [ok, setOk] = useState(false)
@@ -193,7 +202,7 @@ function TestKey({ org, onError }: { org: number; onError: (e: unknown) => void 
       // A key that does not work is an answer, so it is reported in the same place and
       // in the same words as one that does — with the verdict written out, never left to
       // a colour to carry.
-      setResult(answer.ok ? `Vapi returned ${answer.assistants} assistants.` : answer.error)
+      setResult(answer.ok ? `${label(provider)} returned ${answer.assistants} assistants.` : answer.error)
     } catch (err) {
       if (err instanceof Unauthorized) onError(err)
       else {
@@ -242,17 +251,26 @@ function OrgCard({
     }
   }, [org.id, onError])
 
+  // The engine lists the keys this org's provider takes, so an org filled from a file
+  // comes back with none: no field to type into and no connection to test.
+  const provider = org.provider ?? 'unknown'
+
   return (
     <section className="card org">
       <h3>{org.name}</h3>
+      <p className="sub">Source: {label(provider)}</p>
       {keys === null ? (
         <p className="notice">Loading…</p>
+      ) : keys.length === 0 ? (
+        <p className="hint">
+          This source has no key. Its calls arrive by import, and nothing is fetched for it.
+        </p>
       ) : (
         keys.map((status) => (
           <KeyField
             key={status.name}
             status={status}
-            hint="Stored encrypted. It is sent to Vapi by the engine and is never returned to this page."
+            hint={`Stored encrypted. It is sent to ${label(provider)} by the engine and is never returned to this page.`}
             save={(value) =>
               api.setSecret(org.id, status.name, value).then((list) => {
                 setKeys(list)
@@ -263,34 +281,57 @@ function OrgCard({
           />
         ))
       )}
-      <TestKey org={org.id} onError={onError} />
+      {keys !== null && keys.length > 0 && (
+        <TestKey org={org.id} provider={provider} onError={onError} />
+      )}
       <Limits org={org} onSaved={onSaved} onError={onError} />
     </section>
   )
 }
 
-/** The "+" flow, in one submit: make the org, store its key, then test it. Three requests
- * because they are three things, and the order is what makes the last one meaningful. */
-function AddOrg({ onAdded, onError }: { onAdded: () => void; onError: (e: unknown) => void }) {
+/** The "+" flow, in one submit: make the org on a provider, store that provider's keys,
+ * then test them. Separate requests because they are separate things, and the order is
+ * what makes the last one meaningful. A provider with no key stops after the first. */
+function AddOrg({
+  sources,
+  onAdded,
+  onError,
+}: {
+  sources: Source[]
+  onAdded: () => void
+  onError: (e: unknown) => void
+}) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
+  const [provider, setProvider] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
-  const field = useRef<HTMLInputElement>(null)
+  // One uncontrolled field per key the chosen provider takes, for the reason `KeyField`
+  // gives: a key is never React state.
+  const fields = useRef(new Map<string, HTMLInputElement>())
+
+  // The engine's first provider until the person picks another.
+  const chosen = sources.find((s) => s.provider === provider) ?? sources[0]
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    const el = field.current
-    const key = el?.value.trim() ?? ''
-    if (el) el.value = ''
+    if (!chosen) return
+    const keys = chosen.secrets
+      .map((secret) => {
+        const el = fields.current.get(secret)
+        const value = el?.value.trim() ?? ''
+        if (el) el.value = ''
+        return { secret, value }
+      })
+      .filter((k) => k.value)
     setBusy(true)
     setFailed(null)
     setNote(null)
     try {
-      const org = await api.createOrg(name.trim())
-      if (key) {
-        await api.setSecret(org.id, 'vapi', key)
+      const org = await api.createOrg(name.trim(), chosen.provider)
+      for (const k of keys) await api.setSecret(org.id, k.secret, k.value)
+      if (keys.length > 0) {
         const answer = await api.testOrg(org.id)
         // The org exists either way — a key that does not work is worth saying out loud,
         // but it is not a reason to have refused to create the org.
@@ -328,14 +369,41 @@ function AddOrg({ onAdded, onError }: { onAdded: () => void; onError: (e: unknow
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
-      <label htmlFor="new-key">Vapi key</label>
-      <input id="new-key" type="password" ref={field} autoComplete="off" placeholder="Optional" />
+      <label htmlFor="new-provider">Source</label>
+      <select
+        id="new-provider"
+        value={chosen?.provider ?? ''}
+        onChange={(e) => setProvider(e.target.value)}
+      >
+        {sources.map((s) => (
+          <option key={s.provider} value={s.provider}>
+            {label(s.provider)}
+          </option>
+        ))}
+      </select>
+      {chosen?.secrets.map((secret) => (
+        <Fragment key={`${chosen.provider}-${secret}`}>
+          <label htmlFor={`new-key-${secret}`}>{label(secret)} key</label>
+          <input
+            id={`new-key-${secret}`}
+            type="password"
+            ref={(el) => {
+              if (el) fields.current.set(secret, el)
+              else fields.current.delete(secret)
+            }}
+            autoComplete="off"
+            placeholder="Optional"
+          />
+        </Fragment>
+      ))}
       <p className="hint span">
-        With a key, the org is created, the key is stored, and the connection is tested —
-        in that order. Without one, the org is created and the key can be added below.
+        {chosen && chosen.secrets.length === 0
+          ? 'This source has no key. The org is created empty and is filled by importing a file of calls.'
+          : 'With a key, the org is created, the key is stored, and the connection is tested — in that order. Without one, the org is created and the key can be added below.'}{' '}
+        The source cannot be changed afterwards.
       </p>
       <p className="span row">
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={busy || !chosen}>
           {busy ? 'Adding…' : 'Add'}
         </button>
         <button type="button" onClick={() => setOpen(false)}>
@@ -402,6 +470,19 @@ export default function Settings({
   onOrgs: () => void
   onError: (e: unknown) => void
 }) {
+  const [sources, setSources] = useState<Source[]>([])
+
+  useEffect(() => {
+    let live = true
+    api
+      .sources()
+      .then((list) => live && setSources(list))
+      .catch((e: unknown) => live && onError(e))
+    return () => {
+      live = false
+    }
+  }, [onError])
+
   return (
     <div className="settings">
       <section className="card">
@@ -418,7 +499,7 @@ export default function Settings({
         <OrgCard key={org.id} org={org} onSaved={onOrgs} onError={onError} />
       ))}
 
-      <AddOrg onAdded={onOrgs} onError={onError} />
+      <AddOrg sources={sources} onAdded={onOrgs} onError={onError} />
       <InstallKeys onError={onError} />
     </div>
   )

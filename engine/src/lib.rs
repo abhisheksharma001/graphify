@@ -24,11 +24,12 @@ pub mod server;
 pub mod source;
 pub mod sources;
 pub mod sync;
+pub mod timeline;
 pub mod ui;
 pub mod vapi;
 
 /// The clock, in one place, so the modules that stamp rows do not each own one and the
-/// pure ones (`extract`) can go on owning none. Same shape as Vapi's own timestamps, so a
+/// pure ones (`extract`) can go on owning none. Same shape as a normalised call's own timestamps, so a
 /// `synced_at` or a `fetched_at` compares directly against a `created_at`.
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)

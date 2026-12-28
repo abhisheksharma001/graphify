@@ -179,22 +179,12 @@ fn unreported(conn: &Connection, org_id: i64, columns: &[String]) -> Result<Vec<
         let mut out = Vec::new();
         for (i, column) in columns.iter().enumerate() {
             if r.get::<_, i64>(i)? == 0 {
-                out.push(display_name(column).to_string());
+                out.push(column.to_string());
             }
         }
         Ok(out)
     })
     .context("reading which columns the stored calls fill")
-}
-
-/// The name a column goes by outside the table. One differs: the platform's own fee is
-/// stored under the first platform's name until S-105 renames it, and is `cost_platform`
-/// everywhere a person reads or writes it.
-fn display_name(column: &str) -> &str {
-    match column {
-        "cost_vapi" => "cost_platform",
-        other => other,
-    }
 }
 
 impl fmt::Display for Report {

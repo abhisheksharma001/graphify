@@ -21,8 +21,13 @@ use std::path::{Path, PathBuf};
 /// The secrets graphify knows how to hold, split by who owns them. Every name lives at
 /// exactly one scope, and `status` reports each list in the order it is written here.
 ///
-/// A Vapi key is a client's, so each org has its own.
-pub const ORG_NAMES: [&str; 1] = ["vapi"];
+/// A provider key is a client's, so each org has its own — and only its own provider's
+/// (S-103): the names an org may hold are the ones its source declares, so an org filled
+/// from a file can be handed no key at all, and a key for one platform cannot be parked on
+/// an org that reads another.
+pub fn org_names(provider: &str) -> &'static [&'static str] {
+    crate::sources::secret_names(provider)
+}
 
 /// The install's own keys, stored with `org_id NULL`: one account is billed for them and
 /// every org's work spends them, so a copy per org would be three places to rotate the
@@ -163,10 +168,14 @@ impl Secrets {
     /// names for an org, the install's for `None`. Reports what `get` would return, so a
     /// key supplied only by the environment still reads as set.
     pub fn status(&self, db: &Db, org_id: Option<i64>) -> Result<Vec<Status>> {
-        let names: &[&str] = if org_id.is_some() {
-            &ORG_NAMES
-        } else {
-            &GLOBAL_NAMES
+        let names: &[&str] = match org_id {
+            Some(id) => {
+                let org = db
+                    .org_by_id(id)?
+                    .ok_or_else(|| anyhow::anyhow!("no org with id {id}"))?;
+                org_names(crate::sources::provider_of(&org))
+            }
+            None => &GLOBAL_NAMES,
         };
         names
             .iter()
@@ -195,15 +204,16 @@ impl Secrets {
 /// `ANTHROPIC_API_KEY` would be a key that is set and a brain that cannot see it.
 pub fn env_var(name: &str) -> Option<&'static str> {
     match name {
-        "vapi" => Some("VAPI_API_KEY"),
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "openai" => Some("OPENAI_API_KEY"),
         "typesafe" => Some("TYPESAFE_API_KEY"),
-        _ => None,
+        // An org's key is its provider's, and so is the variable that overrides it: the
+        // provider's own file says what it is called (S-106).
+        other => crate::sources::env_var(other),
     }
 }
 
-/// A variable that is set to whitespace is not an override. An empty `VAPI_API_KEY=` in a
+/// A variable that is set to whitespace is not an override. An empty `SOME_API_KEY=` in a
 /// compose file would otherwise mask a perfectly good stored key with nothing.
 fn from_env(name: &str) -> Option<String> {
     let v = std::env::var(env_var(name)?).ok()?;

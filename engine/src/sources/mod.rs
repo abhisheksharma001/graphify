@@ -5,11 +5,52 @@ pub mod vapi;
 
 use crate::db::{Db, Org};
 use crate::secrets::Secrets;
-use crate::source::Source;
+use crate::source::{Field, Source};
 use anyhow::{bail, Result};
 
 /// What `orgs.provider` may hold.
 pub const PROVIDERS: [&str; 2] = [vapi::NAME, file::NAME];
+
+/// What there is to know about a provider before any org uses it: the word for it, and
+/// the names of the secrets an org on it holds (S-103). A provider with no key has none,
+/// and an org on it can therefore be handed none.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct Kind {
+    pub provider: &'static str,
+    pub secrets: &'static [&'static str],
+    /// The normalised columns this provider can fill (S-108). One not listed here is NULL
+    /// on every call from it, which is a different fact from NULL on one call, and the
+    /// only one a screen can act on before any call has arrived.
+    pub reports: &'static [Field],
+    /// The environment variable that overrides each secret, by secret name. Not part of
+    /// what `/api/sources` says: a browser has no use for the name of a variable.
+    #[serde(skip)]
+    pub env: &'static [(&'static str, &'static str)],
+}
+
+/// One per entry of [`PROVIDERS`], in the same order; a test holds the two together.
+pub const KINDS: [Kind; 2] = [vapi::KIND, file::KIND];
+
+/// The provider's description, or `None` for a word this build does not know.
+pub fn kind(provider: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.provider == provider)
+}
+
+/// The environment variable that overrides an org secret of this name, whichever provider
+/// declares it.
+pub fn env_var(secret: &str) -> Option<&'static str> {
+    KINDS
+        .iter()
+        .flat_map(|k| k.env)
+        .find(|(name, _)| *name == secret)
+        .map(|(_, var)| *var)
+}
+
+/// The secrets an org on this provider may hold. Empty for a provider this build does not
+/// know: an org it cannot read is not one it should be storing keys for.
+pub fn secret_names(provider: &str) -> &'static [&'static str] {
+    kind(provider).map_or(&[], |k| k.secrets)
+}
 
 /// The provider an org row means. The column defaults to the first provider there ever
 /// was, and a NULL in it predates the column meaning anything.
@@ -22,8 +63,23 @@ pub fn provider_of(org: &Org) -> &str {
 /// The key comes from the environment first and the encrypted store second, as it always
 /// has, and goes nowhere but into the source.
 pub fn open(db: &Db, secrets: &Secrets, org: &Org) -> Result<Box<dyn Source>> {
+    open_at(db, secrets, org, None)
+}
+
+/// [`open`], with every source that has an address pointed at `base` instead of its own.
+/// `None` is the real thing. The API's tests are the only caller that passes one: it is
+/// how the whole path from a route to a provider is run against a mock.
+pub fn open_at(
+    db: &Db,
+    secrets: &Secrets,
+    org: &Org,
+    base: Option<&str>,
+) -> Result<Box<dyn Source>> {
     match provider_of(org) {
-        vapi::NAME => Ok(Box::new(vapi::Vapi::stored(db, secrets, org)?)),
+        vapi::NAME => Ok(Box::new(match base {
+            Some(base) => vapi::Vapi::stored_at(db, secrets, org, base)?,
+            None => vapi::Vapi::stored(db, secrets, org)?,
+        })),
         file::NAME => Ok(Box::new(file::File)),
         other => bail!(
             "org {} has provider {other:?}, which this build does not know; it knows {}",

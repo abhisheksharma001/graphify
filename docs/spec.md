@@ -8258,7 +8258,7 @@ they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
   `engine/tests/`. None is in an age comparison today (the suite is green), and none was
   audited one by one. Not done: that audit.
 
-### S-111 — A test that passes at midnight ☐
+### S-111 — A test that passes at midnight ☑
 **PR:** one. **Depends on:** nothing. **Files:** `engine/tests/server.rs`.
 **Today:** `a_range_left_open_at_one_end_is_refused_by_the_backstop` is red for about nine
 minutes after 00:00 UTC (`docs/backlog/bugs.md`, 2026-12-28): it asserts a literal bucket
@@ -8266,6 +8266,47 @@ count over rows stamped "minutes ago". **Change:** expect the count the rows imp
 keep the rows inside one UTC day. **Acceptance:** green with the clock set to 00:05 UTC.
 **Must not:** drop the assertion that the number is measured rather than counted. Also in
 scope: the audit of the 22 other date literals S-100 left.
+
+**Files (as built):** `engine/tests/server.rs` only. No `engine/src` change.
+
+**What changed:** the refusal's width is compared with `days_spanned`, which reads the
+oldest stored `created_at` back through `/api/calls` and counts UTC days to `until` — the
+rows' answer, not the clock's and not the program's own arithmetic — and is itself pinned
+to 18251 or 18252. A second test,
+`the_backstop_measures_from_the_oldest_row_across_a_midnight`, writes one call a minute
+before the last UTC midnight and one now, so the straddle is exercised on every run at any
+hour and must read exactly 18252.
+
+**Break:** `Axis::width` off by one (`+ 2`) → both tests red, nothing else in
+`--test server`; restored with `git checkout --`.
+
+**Verified:** `cargo test -q --test server` 50 passed (49 before); whole suite green.
+
+**The audit (every date literal in `engine/tests/`, 2026-12-28):**
+
+| Where | Literal | Compared with the clock? |
+|---|---|---|
+| `ask.rs:106`, `sync_daily.rs:78`, `jobs.rs:622-624` | `2026-09-0x` on `calls.created_at` | No purge and no window in those paths; ordering only |
+| `jobs.rs:617`, `:815`, `:1405`, `:1442`, `:1519`, `:2359`, `:2472` | `2026-09-0x` on `patterns` / `jobs.created_at` | No: the park and run clocks are `Instant`s, not the stored stamp |
+| `sync_daily.rs:398` `LONG_AGO` | `2026-01-01` | Yes, as the *old* side ("not today"), which a literal may be |
+| `assistants.rs:224-286`, `vapi.rs:23` | provider `createdAt` in a mock | Pagination order only |
+| `extract.rs:301-306`, `import.rs:48-49`, `:194-195` | `startedAt` / `endedAt` | Subtracted from each other, never from now |
+| `db.rs`, `dashboard.rs`, `import.rs`, `source.rs` | `2020-01-01` | The old side of a purge |
+| `server.rs:1251`, `:1310` | `1990` … `2400` | A range around the clock-stamped rows; holds until 2400 |
+
+**Learned:**
+- **"Recent" has two clocks in it, and S-100 fixed one.** A literal date ages over months;
+  a row stamped "nine minutes ago" ages over nine minutes, and crosses a day boundary once
+  a day. Any assertion that counts days, hours or buckets across clock-relative rows has
+  the same bug at a smaller scale. The other bucket-counting tests in `server.rs` count
+  hourly buckets across a window that both starts and ends on the clock (25, always) and
+  are not affected.
+- **A green suite is the audit's strongest evidence for old literals.** Every `2026-09`
+  literal was "today" when written and is 116 days old now, and the suite was green then
+  and is green now; the largest age threshold in `engine/src` is 14 days. A literal can
+  only get older, so none of them has a second flip left in it.
+- **The clock was not set to 00:05.** No `faketime` here and the engine reads `Utc::now()`
+  directly. The straddle test is the same condition built from data instead.
 
 ---
 
@@ -8380,7 +8421,7 @@ every connector that will ever be written, including ones nobody here reviews.
 - **`cargo fmt --check` is not clean on `main`** and is not in CI; new files follow the
   surrounding style but were not machine-formatted.
 
-### S-103 — An org says which provider it is `[Rust]` ☐
+### S-103 — An org says which provider it is `[Rust]` ☑
 **PR:** one. **Depends on:** S-101. **Files:** `engine/src/server.rs`,
 `engine/src/secrets.rs`, `engine/src/db.rs`, `ui/src/Settings.tsx`.
 **Today:** `POST /api/orgs` takes a name; every org is `vapi` by column default;
@@ -8392,7 +8433,50 @@ own provider's key; Settings shows a provider picker and only that provider's ke
 ones; WHEN a `file` org is PUT a `vapi` secret THEN 400. **Must not:** let a provider
 change on an org that holds calls; return a key.
 
-### S-104 — A call id belongs to its org `[Rust]` ☐
+**Files (as built):** `engine/src/sources/mod.rs` (`Kind`, `KINDS`, `kind`,
+`secret_names`), `engine/src/sources/vapi.rs` and `sources/file.rs` (one `KIND` each),
+`engine/src/secrets.rs` (`ORG_NAMES` → `org_names(provider)`; `status` reads the org's
+provider), `engine/src/server.rs` (`provider` on `POST /api/orgs`, `GET /api/sources`,
+the refusal on `PUT /api/orgs/{id}`, the guard on "test connection"),
+`engine/tests/server.rs` (+4 tests), `engine/tests/secrets.rs` (two call sites),
+`ui/src/api.ts`, `ui/src/Settings.tsx`, `ui/src/Settings.test.tsx` (new, 2 tests).
+`engine/src/db.rs` did not need a change: `create_org_as` arrived with S-102.
+
+**Breaks:** each restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `secret_names` answers Vapi's names for every provider | `a_file_org_holds_no_key_and_borrows_none` |
+| 2 | the provider check on create switched off | `an_org_is_created_on_a_provider_this_build_knows_or_not_at_all` |
+
+**Verified:** `cargo test -q` 443 passed over 24 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 61 passed over 5 files.
+
+**Learned:**
+- **A `file` org could borrow a key from the environment.** `VAPI_API_KEY` is read for the
+  *name* `vapi`, not for an org, so with it set every org's status said "set" and "test
+  connection" on an imported org would have made a live request with a key that belongs
+  to no org at all. Deriving the names from the org's provider closes both: the status
+  list of a `file` org is empty whatever the environment says, and the test is refused.
+- **"Immutable" is stricter than the Must-not, deliberately.** The step forbids changing
+  the provider of an org *that holds calls*; there is now no route that changes it at
+  all, and a `PUT` that carries a different `provider` is a 400 rather than a 200 that
+  ignored it. An empty org on the wrong provider is deleted and remade — except that
+  there is no delete either, which is the gap this leaves.
+- **Absent means the first provider.** `POST /api/orgs` with no `provider` still creates a
+  `vapi` org: every existing client and script sends only a name, and the column default
+  has said the same since S-5.
+- **The order of two refusals moved.** `PUT /api/orgs/77/secrets/stripe` used to be a 400
+  (bad name) and is now a 404 (no such org), because which names are allowed depends on
+  the org. No test held the old order.
+
+**Not done:**
+- **"Test connection" still names the provider in `server.rs`** and still answers
+  `assistants: n` (S-109). The UI prints the org's provider label around it.
+- **No way to delete an org**, so a mis-created one stays. Not in any step.
+- **`secrets::env_var` still spells `"vapi" => "VAPI_API_KEY"`** (S-106).
+
+### S-104 — A call id belongs to its org `[Rust]` ☑
 **PR:** one. **Depends on:** S-101. **Files:** `engine/migrations/0005_*.sql`,
 `engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`. **Today:** `calls.id`
 is the primary key alone and every child table keys on `call_id`. **Change:** primary key
@@ -8401,7 +8485,83 @@ copies rows, verified by row counts before and after. **Acceptance:** WHEN two o
 call with the same id THEN both rows exist and neither org's query sees the other's.
 **Must not:** lose a row in migration; widen a query across orgs.
 
-### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☐
+**Files (as built):** `engine/migrations/0005_call_org_key.sql` (new),
+`engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`, `engine/src/sync.rs`
+(one call site) — and four the register did not list, because the key reaches further than
+the engine: `engine/src/server.rs` and `engine/src/jobs.rs` (`/api/calls/{id}` takes
+`?org=`; label and synthesize requests are stamped with the request's org; ask carries
+it), `engine/src/import.rs` (S-102's refusal removed), the brain
+(`label.py`, `ask.py`, `synth.py`, `daily.py`), and the UI (`api.ts`, `CallTable.tsx`,
+`CallDrawer.tsx`). Tests: `engine/tests/db.rs` (+4), `server.rs` (+3), `rules.rs` (+1),
+`jobs.rs` (+1), `import.rs` (one rewritten), `brain/tests/test_schema.py` (new, 3),
+`test_label.py` (+5), `test_synth.py` (+1), `test_ask.py` (+1).
+
+**The migration.** `calls` is rebuilt with `PRIMARY KEY (org_id, id)`: same columns, same
+order, no column gains a NOT NULL, so the copy cannot refuse a row. The row count is taken
+before and compared after through a temp table with a `CHECK`; a mismatch fails the
+migration and rolls the file back to the schema it had. `tool_calls`, `pattern_labels`
+and `pattern_matches` gain `org_id` in place (`ADD COLUMN`, nothing copied): a tool call
+takes its call's org, a label or match takes its pattern's and falls back to its call's.
+A child whose call was already gone keeps a NULL org and is taken by the next purge, as it
+always would have been. Three `BEFORE INSERT` triggers refuse a child row with no org.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the tool-failure join in `queries.rs` on the id alone | `neither_org_sees_the_others_call_of_the_same_id` |
+| 2 | the purge's orphan sweep on the id alone | `a_purge_in_one_org_neither_takes_nor_is_stopped_by_anothers_call_of_the_same_id` |
+| 3 | the migration's copy drops one row | `a_database_from_before_the_key_changed_keeps_every_row` (`CHECK constraint failed: same = 1`, and the database does not open) |
+| 4 | the tool join in `rules.rs` on the id alone | `a_rule_reads_the_tool_calls_of_its_own_orgs_call_and_no_one_elses` |
+
+**Verified:** `cargo test -q` 452 passed over 24 suites, clippy clean; `uv run pytest -q`
+288 passed (278 before); `pnpm build` clean, `pnpm test` 61 passed.
+
+**Learned:**
+
+**(a) The key's biggest reader was not in the file list.** The brain reads calls by bare
+id in three commands (`label`, `ask`, `synthesize`), over a connection of its own. With
+the engine's half done and nothing else, two orgs holding one id meant a model was handed
+whichever org's transcript SQLite returned last — the Must-not ("widen a query across
+orgs") broken by the step that states it. The brain now reads `WHERE id IN (…) AND
+org_id = ?`, the engine always says which org, and a request that names none is answered
+only while every id in it has one holder; an id with two is refused in `prepare`, before
+a price is printed.
+
+**(b) The org a brain job reads is the URL's, not the body's.** `POST
+/api/patterns/label?org=1` with `"org_id": 99` in the body is stamped 1. Synthesize
+always carried `org_id` in its body and nothing compared it with the `?org=` the job was
+billed to; it is overwritten the same way now.
+
+**(c) `/api/calls/{id}` could not stay a one-argument question.** It takes `?org=`. Without
+it the id is looked up, and answered when exactly one org holds it — every existing
+caller, and every id a UUID-issuing provider hands out. When two do it is a 400 naming
+the fix, because the only other answers are "the first one" and "the last one" and each
+is another client's transcript half the time. The UI sends the row's org.
+
+**(d) NULL on a child means orphan, so a forgotten org had to be loud.** The purge deletes
+a child row whose own org no longer holds its call; `NOT EXISTS` makes a NULL org match
+nothing and go, which is right for the rows the migration could not place and would be
+silent data loss for a writer that forgot the column — a label that was paid for, deleted
+at the next sync. `ADD COLUMN` cannot be `NOT NULL` without a default, and a default org is
+the bug, so the refusal is a trigger. `brain/tests/test_schema.py` applies the engine's
+real migrations and writes through the brain's authorised connection, because every other
+brain test builds its tables by hand and would never have met one.
+
+**(e) S-102's refusal is gone, as S-102 said it would be.** An import whose id another org
+holds now lands beside it. `Db::call_org` had no other caller and was removed.
+
+**Not done:**
+- **`assistants.id` and `tools.id` are still keys on their own**, with the same
+  `INSERT OR REPLACE`. Two orgs with one assistant id move the row exactly as calls did.
+  The step names calls; this needs its own.
+- **The "Data model" block at the top of this file still shows the old key.** It is outside
+  this step's entry and was left for whoever owns that section.
+- **No real-brain run.** The engine↔brain contract change (`org_id` on label and ask) is
+  covered on each side by its own suite and by `test_schema.py`, not by a job that spawns
+  the real brain: that needs a model key.
+
+### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☑
 **PR:** one. **Depends on:** S-101. **Files:** migration, `db.rs`, `queries.rs`,
 `extract.rs`, `ui/src`. **Today:** a provider's name is a column name, read by
 `queries.rs` and the UI — a standing breach of D-13. **Change:** `ALTER TABLE … RENAME
@@ -8409,13 +8569,108 @@ COLUMN`; API field renamed; UI label "Platform fee". **Acceptance:** `grep -ri v
 engine/src/queries.rs ui/src` returns nothing but connector labels. **Must not:** change a
 number on any chart.
 
-### S-106 — A provider's words stay in a provider's files `[Rust]` ☐
+**Files (as built):** `engine/migrations/0006_cost_platform.sql` (new: one `ALTER TABLE …
+RENAME COLUMN`), `engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/extract.rs`,
+`engine/src/import.rs` (the field S-102 already called `cost_platform` in the file format
+now lands in a column of the same name), and in `ui/src`: `api.ts`, `charts/Pack.tsx`,
+`charts/Analysis.tsx`, `CallDrawer.tsx`, `Settings.tsx`, `App.tsx`, `groups.ts`,
+`pdf/calls.ts`. Tests: the call sites in `engine/tests/{server,extract,import}.rs`, and
+the upgrade test in `engine/tests/db.rs`, which now starts from a version-4 file with a
+`cost_vapi` of 0.05 and reads it back as `cost_platform`.
+
+**Verified:** `grep -ri vapi engine/src/queries.rs ui/src` returns one line of product
+code, `Settings.tsx`'s `vapi: 'Vapi'` label, plus the fixture in `Settings.test.tsx`.
+`cargo test -q` 452 passed, clippy clean; `pnpm build` clean, `pnpm test` 61 passed;
+`uv run pytest -q` 288 passed (the brain never read the column, and `test_schema.py`
+applies this migration too). The cost-stack test
+(`the_cost_breakdown_and_the_tokens_sum_across_the_selection`) passes with only its field
+name edited: the six slices still add up to `cost`.
+
+**Learned:**
+- **The acceptance grep was mostly about sentences, not the column.** One field and one
+  legend entry carried the column name; twenty-odd lines of copy and comments carried the
+  provider's — "Vapi returned no transcript for this call" is as much a provider
+  assumption in the UI as a column is, and wrong the first time a `file` org opens a
+  drawer. They now say "the provider" or state the fact without an actor ("No transcript
+  was reported for this call").
+- **The legend entry is `platform fee`, lower case,** beside `llm`, `tts`, `stt`,
+  `transport`, `analysis`. The step says "Platform fee"; every other slice label is lower
+  case and one capital in a legend reads as a different kind of thing. Same colour slot
+  (`--s-4`), same position in the stack: the colour follows the entity.
+- **The API field is renamed with no alias.** `totals.cost_platform`, `per_bucket[].
+  cost_platform` and the call detail's `cost_platform` replace `cost_vapi` outright. The
+  UI ships in the same binary; an outside script reading `cost_vapi` now reads nothing.
+
+**Not done:**
+- **The recording link still says "at the provider".** For a `file` org the URL is
+  wherever the file said. S-142 owns per-source wording.
+- **`CallDrawer.tsx` still parses `Speaker: line` rows and reads `slim`** (S-110).
+
+### S-106 — A provider's words stay in a provider's files `[Rust]` ☑
 **PR:** one. **Depends on:** S-105. **Files:** `engine/tests/vocabulary.rs` (new),
 `brain/tests/`. **Today:** Must-never #6 is a sentence. **Change:** a table of
 `provider → (its files, its words)`; a tree walk failing when a word appears outside its
 files in `engine/src`, `brain/src`, `brain/baml_src`, `ui/src`; synthetic tests on the
 rule itself (S-72's lesson). **Acceptance:** adding `"endedReason"` to `queries.rs` fails
 the suite. **Must not:** pass by listing exceptions without a reason beside each.
+
+**Files (as built):** `engine/tests/vocabulary.rs` (new, 10 tests),
+`brain/tests/test_vocabulary.py` (new, 8 tests). To get the tree to pass:
+`engine/src/secrets.rs` and `engine/src/sources/{mod,vapi,file}.rs` (the override variable
+for an org's key is declared by its provider — `Kind.env` — instead of being a `"vapi"`
+arm in `secrets::env_var`), and comments reworded in `engine/src/{server,sync,queries,
+lib,rules,db,schedule,jev}.rs` and `ui/src/{api.ts,series.ts,charts/Analysis.tsx,
+charts/EndedGroups.tsx}`.
+
+**The rule as built.** One table: provider → its files, its words. A word is either the
+provider's name, matched in any case (so `Vapi`, `vapi::`, `VAPI_API_KEY` and `cost_vapi`
+are all one word), or a key of its JSON or one of its ended-reason codes, matched exactly
+(so `ended_reason` and `transferred` are not `endedReason` and `transferCall`). The walk
+covers `engine/src`, `brain/src`, `brain/baml_src`, `ui/src` — code, strings and comments
+alike — and a breach is reported as `file:line says "word", which is vapi's`.
+
+**Exceptions: eight, each a fragment of a line with its reason beside it.** Four are
+permanent (the two `pub mod` declarations, the registry in `sources/mod.rs` naming the
+module, the connector's display label in `Settings.tsx`). Four are debts with a step's
+name on them: two for `server.rs`'s test-connection handler (S-109, which removes them),
+one for two lines of `--help` text in `cli.rs` (S-160), one for a field description in
+`rule.baml` (S-153). A test
+fails an exception with no reason, one whose fragment is no longer on any line of its
+file, and one short enough to excuse anything.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `// row.get("endedReason")` added to `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files`: `engine/src/queries.rs:10 says "endedReason", which is vapi's` |
+| 2 | `# what Vapi made of the call` added to `brain/src/graphify_brain/label.py` | the same engine test, and `test_no_providers_word_is_in_the_brain` under `uv run pytest` |
+
+**Verified:** `cargo test -q` 462 passed over 25 suites, clippy clean; `uv run pytest -q`
+296 passed; `pnpm build` clean, `pnpm test` 61 passed. `engine/tests/outbound.rs` unedited.
+
+**Learned:**
+- **A word list has to be proved against the provider's own files.** The first draft
+  listed `messagesOpenAIFormatted`, `forwardedPhoneNumber` and `pipeline-error` from
+  memory of the API; none of them is anywhere in this tree, so they guarded nothing and
+  read as coverage. `the_walk_reads_the_tree_and_the_words_are_real` requires every listed
+  word to appear in one of its provider's files — a word the extractor does not read
+  cannot leak out of it.
+- **Comments had to count, and that is where almost all of it was.** After S-105 the only
+  provider word in *code* outside the provider's files was the `"vapi"` arm in
+  `secrets::env_var` and the test-connection handler. Twenty-odd comments explained
+  normalised rows as "what Vapi returns". Those are how the next column gets named.
+- **The brain needed no table of its own.** It has no provider, so no file of its own may
+  say one; its test reads the word list out of the Rust file between two markers and
+  fails if it parses to fewer than twenty.
+- **A provider with no vocabulary still has to be accounted for.** `file` is in
+  `NO_VOCABULARY` with its reason; a third provider added to `sources::PROVIDERS` fails
+  `the_table_covers_every_provider_this_build_knows` until someone decides which it is.
+
+**Not done:**
+- **`engine/tests/`, `docs/` and the README are not walked.** Tests name the provider
+  they fixture; the step's four directories are product source.
+- **UI test files are skipped** (`*.test.*`), for the same reason, stated in `skipped()`.
+- **The file list is three top-level files until S-107 moves them.**
 
 ### S-107 — Connectors live under `engine/src/sources/<provider>/` `[Rust]` ☐
 **PR:** one. **Depends on:** S-106. **Change:** `vapi.rs`, `extract.rs`,
@@ -8424,7 +8679,20 @@ the suite. **Must not:** pass by listing exceptions without a reason beside each
 **Acceptance:** suites green with only paths edited. **Must not:** change a line of logic
 in a moved file.
 
-### S-108 — What a source can and cannot report `[Rust]` ☐
+**Left open by the WS-A run (2026-12-28), on one question for the owner.** Moving the
+client to `sources/vapi/client.rs` cannot be done without editing
+`engine/tests/outbound.rs`: its `DATA_CONNECTORS` list names the file by path
+(`["vapi.rs"]`), and a client at a new path is an `Ordinary` file naming `reqwest`, which
+fails. This step says "`outbound.rs` … lists follow"; the instruction this run was given
+says the GET-only test "must keep passing unedited"; and the list's own comment says
+"This list does not move: it is the one that protects somebody else's data." **The
+question: may `DATA_CONNECTORS` change from `["vapi.rs"]` to
+`["sources/vapi/client.rs"]` — one string, nothing else in that file — as part of this
+step?** If yes, the step is mechanical (three `git mv`, re-exports in `lib.rs`, the file
+list in `vocabulary.rs`). Nothing else in WS-A depends on it; S-108 to S-110 were built
+on the files where they are.
+
+### S-108 — What a source can and cannot report `[Rust]` ☑
 **PR:** one. **Depends on:** S-103. **Change:** `Source::reports() -> &'static [Field]`
 (an enum over the normalised columns); `GET /api/sources` carries it; a conformance test
 asserts a connector never fills a column it does not declare and that a declared column is
@@ -8432,16 +8700,190 @@ non-NULL on its fixture. **Acceptance:** Twilio (when it exists) declares no tra
 and the API says so. **Must not:** let a capability stand in for a value — a declared
 column may still be NULL on a given call.
 
-### S-109 — "Test connection" goes through the seam `[Rust]` ☐
+**Files (as built):** `engine/src/source.rs` (`Field`, `Source::reports`),
+`engine/src/sources/{mod,vapi,file}.rs` (`Kind.reports`), `engine/tests/reports.rs` (new,
+9 tests), `engine/tests/server.rs` (+1), `engine/tests/source.rs` (the fake source gains
+the method), `ui/src/api.ts` (the `Source` type gains `reports`).
+
+**As built.** `Field` is one variant per column of `calls` a source may fill — every
+column except `id`, `org_id` and `synced_at` — made by one macro from one list, so the
+variant, the column name and the "does this row have it" check cannot disagree.
+`Vapi` reports `Field::ALL`; `file` reports the 35 that `graphify.call/v1` has a key for
+and not the four component latencies, `turn_latencies` or `slim`. `GET /api/sources`
+carries the list as column names.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `file` stops declaring `summary` | `no_source_fills_a_column_it_did_not_declare`: `file filled columns it does not declare: ["summary"]` |
+| 2 | `file` declares `slim` | `every_column_a_source_declares_is_filled_on_its_fixture`: `file declares columns its fixture never fills: ["slim"]` |
+
+**Verified:** `cargo test -q` 472 passed over 26 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 61 passed.
+
+**Learned:**
+- **The acceptance cannot be met yet and is tested on a source that does not exist.**
+  "Twilio declares no transcript and the API says so" needs a Twilio.
+  `a_source_that_declares_no_transcript_is_caught_handing_one_over` runs the same rule
+  over a made-up telephony declaration; `file` is the real source that declares less than
+  everything, and the API test reads its list.
+- **`Field` is held to the table, not to the struct.** `the_fields_are_the_columns_of_calls`
+  reads `pragma_table_info('calls')` from a migrated database and compares, in order. A
+  column added by a migration with no `Field` beside it fails there.
+- **The existing guard caught the first draft.** The variant for `ended_reason` was
+  `EndedReason`, and `the_seam_names_no_platform_and_no_client` refuses that spelling in
+  `source.rs` in any case, because it is one provider's key. The variant is `WhyEnded`;
+  the guard was not narrowed.
+- **One real fixture call fills all 41 columns for Vapi.** A second, padded call was
+  drafted to cover gaps and deleted when the first turned out to have none.
+
+**Not done:**
+- **Nothing reads `reports` yet.** The UI type carries it; "not reported by this source"
+  as a chart state is S-142.
+- **`tool_calls` rows and the catalog are not declared**, only `calls` columns. A source
+  with no tools hands back none and nothing says so ahead of time.
+- **The conformance test runs each source's row-building function on fixture text, not
+  `Source::calls`.** `File::calls` returns nothing by design, and the wire path is
+  `tests/vapi.rs`'s.
+
+### S-109 — "Test connection" goes through the seam `[Rust]` ☑
 **PR:** one. **Depends on:** S-103. **Change:** `Source::check()` — one cheap read per
 provider; `server.rs` stops naming `vapi`. **Must not:** make a call that costs money or
 a model call (S-74 #7).
 
-### S-110 — The drawer's timeline is ours `[Rust]` ☐
+**Files (as built):** `engine/src/source.rs` (`Source::check`, `Checked`, `Probe`),
+`engine/src/sources/{mod,vapi,file}.rs` (`open_at`, `Vapi::stored_at`, the two
+implementations), `engine/src/server.rs` (the handler; `vapi_base` → `source_base`),
+`engine/tests/source.rs` (+4), `engine/tests/server.rs` (+2, and `with_vapi_base` →
+`with_source_base` at its one call site), `engine/tests/vocabulary.rs` (the two
+`server.rs` exceptions deleted).
+
+**As built.** `check()` returns a future that borrows nothing and is `Send`: the handler
+opens the source and takes the question while it holds the database, lets go, then waits.
+Vapi's check is the read it always was — one `GET /assistant`, no retry. `file`'s check is
+an error, not an empty success. The response is unchanged: `{ok, assistants}` or
+`{ok: false, error}`. `grep -i vapi engine/src/server.rs` returns nothing.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the check retries twice | `a_check_that_fails_is_not_tried_again` |
+| 2 | the handler's "this source takes no key" refusal switched off | `a_file_org_holds_no_key_and_borrows_none` |
+| 3 | a comment naming the provider added to `server.rs` | `no_providers_word_is_outside_that_providers_files` |
+
+One break did **not** go red and is recorded for that: making `open_at` hand an unknown
+provider the first provider's source. `testing_an_org_whose_provider_nobody_knows_asks_no_one`
+still passed, because the handler's key-less refusal answers 400 before the source is
+opened. The test is true of the route and is guarded twice; it does not by itself prove
+the registry's refusal, which `an_org_whose_provider_nobody_knows_gets_no_source` (S-101)
+does.
+
+**Verified:** `cargo test -q` 478 passed over 26 suites, clippy clean.
+`engine/tests/outbound.rs` unedited: the request still leaves from `vapi.rs`.
+
+**Learned:**
+- **The seam's futures could not be awaited from a handler.** `Pending` is deliberately
+  not `Send` (`sync` runs a source on the thread that holds the database), and axum needs
+  a handler's future to be. Rather than loosen `Pending` for every method, `check` alone
+  returns an owned, `Send` future — a source clones its address and key into it. A test
+  asserts the bound on the type.
+- **The mock address had been a provider's name in `App`.** `with_vapi_base` became
+  `with_source_base`, an `Option`: `None` is every source's own address, and only the
+  tests pass one.
+- **A missing key's message is now the source's.** `POST /api/orgs/{id}/test` on a keyed
+  org with nothing stored used to answer 400 "this org has no Vapi key"; it answers 400
+  with what `sync` has always said: "no Vapi key for org acme: set VAPI_API_KEY or store
+  one via the API". Same status, one sentence instead of two to keep in step.
+- **A 5xx from a check says "kept failing after 0 retries" and not the status.** That is
+  `vapi.rs`'s existing message and was left alone; the new test asserts what it says.
+
+**Not done:**
+- **`Checked` counts assistants because that is what the screen prints.** A provider
+  with no assistants answers 0; whether the settings screen should then say "0
+  assistants" or something else is that connector's step.
+- **`source_base` is used by this one route.** Nothing else in the server opens a source;
+  `sync` is the CLI's.
+
+### S-110 — The drawer's timeline is ours `[Rust]` ☑
 **PR:** one. **Depends on:** S-104. **Change:** `slim` v2: a normalised
 `timeline[] = {at_s, role: user|agent|tool_call|tool_result|system, text, name, failed}`
 written by every source; the call drawer reads it and nothing provider-shaped.
 **Must not:** store a key nobody named (S-48); store caller PII with no reader.
+
+**Files (as built):** `engine/src/timeline.rs` (new: `Event`, `Role`, `slim`, `stored`,
+`from_columns`), `engine/src/extract.rs` (v1's allowlist replaced by `timeline()`),
+`engine/src/import.rs` (a record's `slim`), `engine/src/queries.rs` (`CallDetail.timeline`
+replaces `CallDetail.slim`), `engine/src/rules.rs` (`turns` and `Side` visible to the
+crate), `engine/src/sources/file.rs` (declares `slim`), `ui/src/timeline.ts` (new),
+`ui/src/CallDrawer.tsx`, `ui/src/api.ts`. Tests: `engine/tests/timeline.rs` (new, 7),
+`engine/tests/extract.rs` (the seven v1 blob tests rewritten as eight for v2),
+`engine/tests/server.rs` (one rewritten, +1), `ui/src/timeline.test.ts` (new, 9).
+
+**As built.** `slim` is `{"v":2,"timeline":[…]}` and nothing else. Every event has all
+five keys, `null` where the source had nothing; a sixth key, an unknown role or another
+version makes the blob unreadable as a timeline rather than partly trusted.
+- **Vapi** builds it from the call's messages in order: `user` and `bot` speech with
+  their times, each tool call with the outcome its `tool_calls` row already worked out,
+  each result as the 500-character excerpt. The system message is not on it.
+- **`file`** builds it from the record's turns and tool calls.
+- **`GET /api/calls/{id}`** returns `timeline` and no longer returns `slim`. A row with no
+  v2 blob — every call synced before this step — gets a timeline made from its
+  `transcript` and `tool_calls` at read time, so nothing needs a re-sync to open.
+- **The drawer** draws its tool calls and its transcript from `timeline`. Its own
+  `Speaker: line` parser is deleted; the rule engine's is the only one left, and
+  `timeline.rs` calls it.
+
+**No migration.** The column and its type are unchanged and old rows are left as they
+are; `engine/tests/server.rs` serves one holding a v1 blob and checks none of it comes
+back.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | a message role nobody named is stored as `system` | `a_field_nobody_has_heard_of_does_not_survive`, `the_system_prompt_is_not_on_the_call`, `the_timeline_is_the_call_in_order_and_in_our_words` |
+| 2 | `stored` reads any version | `anything_that_is_not_this_versions_timeline_is_not_read_as_one` |
+| 3 | an event may carry a sixth key | the same |
+| 4 | the API ignores the stored timeline | `a_stored_timeline_is_served_as_it_was_written` |
+
+**Verified:** `cargo test -q` 487 passed over 27 suites, clippy clean; `uv run pytest -q`
+296 passed; `pnpm build` clean, `pnpm test` 70 passed, oxlint clean.
+
+**Learned:**
+- **The drawer never read `slim`.** It read the `transcript` column and the
+  `tool_calls` rows, and parsed the transcript with a copy of the rule engine's parser.
+  The blob was stored, served whole by the API, and read by nothing. So "the drawer reads
+  it" was the first reader the column has had.
+- **v2 stores less than v1, on purpose, and that is the one thing here that cannot be
+  taken back for a call the provider has since aged out.** v1 kept `analysis`, `costs`,
+  `destination`, `transcript`, and under `artifact` the messages, `performanceMetrics`,
+  `assistantActivations` and three recording URLs. Every one of those is either a column
+  already or had no reader. The Must-not is "store a key nobody named", and v2 names
+  five. What is no longer kept anywhere: the per-line `costs` array, the hash of the
+  system prompt on each call, the full text of a tool result past 500 characters, and
+  per-message `endTime`/`duration`. Rows already written keep their v1 blob untouched.
+- **"No messages reported" is NULL, not `[]`.** A call with no artifact, or a record that
+  said nothing of what happened, has no `slim`; a message list that is there and empty
+  has an empty timeline. `what_the_file_did_not_say_is_null_and_never_zero` (S-102) caught
+  the first draft writing an empty timeline for a bare record.
+- **A transcript has no times, so the fallback cannot interleave.** A timeline made from
+  columns is speech in order, then tool calls in order. Only a source that reports a time
+  per message gets a true order, and that is stated in `from_columns`.
+- **The speaker label changed.** The drawer printed whatever word headed the line ("AI",
+  "User"). It prints the role's word now: "Agent", "User", "System".
+
+**Not done:**
+- **The drawer still draws two lists** (tool calls, then transcript) rather than one
+  interleaved timeline with times. The data now supports it; the layout is a design
+  change and was not asked for.
+- **`CallDetail` still carries `transcript` and `tool_call_rows`.** The drawer no longer
+  reads them; the CSV/PDF paths and outside readers may, so they were left.
+- **Not seen in a browser.** `pnpm build` and the unit tests pass; nobody opened a drawer
+  against a running engine in this run.
+- **The Slimming rule section (D-12) near the top of this file still describes v1.** It
+  is outside this step's entry.
 
 ---
 

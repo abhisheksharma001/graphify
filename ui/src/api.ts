@@ -4,8 +4,10 @@
 // dashboard reads. The engine sends more; a field absent from a type is one nothing has
 // needed yet, not one that is missing from the response.
 //
-// Nothing in this file talks to Vapi. The browser never holds a key: `/api` is the only
-// origin it knows, and the engine is the only thing that ever calls Vapi.
+// Nothing in this file talks to a provider. The browser never holds a key: `/api` is the only
+// origin it knows, and the engine is the only thing that ever calls one.
+
+import type { TimelineEvent } from './timeline'
 
 /** Something that went wrong where nobody would have seen it. The engine keeps these in
  * memory for the life of the process, because both of the things that raise one are the
@@ -22,10 +24,22 @@ export class Unauthorized extends Error {}
 export type Org = {
   id: number
   name: string
+  /** Where this org's calls come from. Said once, when the org is made, and fixed. */
+  provider: string | null
   /** Retention. `keep_days` is capped at 14 by the engine; `max_calls` is null for no
    * limit at all, which is a real setting and not a missing one. */
   keep_days: number | null
   max_calls: number | null
+}
+
+/** A provider this engine can read, and the names of the keys an org on it holds. A
+ * provider with no account to read — a file — holds none. */
+export type Source = {
+  provider: string
+  secrets: string[]
+  /** The columns of a call this source can fill, by name. One that is not here is absent
+   * from every call the source will ever send — "not reported", which is not "none". */
+  reports: string[]
 }
 
 /** What the settings screen is allowed to know about a key: that there is one, and its
@@ -57,7 +71,7 @@ export type Totals = {
   cost_stt: number | null
   cost_llm: number | null
   cost_tts: number | null
-  cost_vapi: number | null
+  cost_platform: number | null
   cost_transport: number | null
   cost_analysis: number | null
   prompt_tokens: number | null
@@ -96,7 +110,7 @@ export type Stats = {
   /** Failed tool calls by tool name, over the whole selection. */
   tool_failures_by_name: Record<string, number>
   by_assistant: ByAssistant[]
-  /** Vapi's `successEvaluation`, counted. A call it did not evaluate is not in here at
+  /** The provider's own success evaluation, counted. A call it did not evaluate is not in here at
    * all — "no verdict" is not a verdict, and must not stand beside the real ones. */
   success_eval_counts: Record<string, number>
   structured_fields: StructuredField[]
@@ -106,7 +120,7 @@ export type Stats = {
 /** One bucket of a numeric structured key, on the same axis as `per_bucket`. */
 export type NumberBucket = { bucket: string; avg: number | null }
 
-/** One top-level key of `analysis.structuredData`, with the one chart it can honestly
+/** One top-level key of a call's structured data, with the one chart it can honestly
  * carry. The engine decides which: a key is a `number` only when every value it carried
  * was one, `text` when they were all scalars, and `other` when any was an object or a
  * list — which is neither a count nor an average. */
@@ -174,14 +188,20 @@ export const orgs = () => get<Org[]>('/api/orgs')
 
 export const notices = () => get<Notices>('/api/notices')
 
-export const createOrg = (name: string) => send<Org>('POST', '/api/orgs', { name })
+/** The providers the engine knows. The picker and the key fields are built from this, so
+ * a provider is never a word the browser has to have been told about separately. */
+export const sources = () => get<Source[]>('/api/sources')
+
+export const createOrg = (name: string, provider: string) =>
+  send<Org>('POST', '/api/orgs', { name, provider })
 
 /** Both limits go every time. They are both nullable, so "leave this one alone" and
  * "clear this one" would otherwise be the same request. */
 export const saveLimits = (org: number, keep_days: number | null, max_calls: number | null) =>
   send<Org>('PUT', `/api/orgs/${org}`, { keep_days, max_calls })
 
-/** The org's own keys — the Vapi key. The response is the new status, never the value. */
+/** The org's own keys — its provider's, and none for a provider that has none. The
+ * response is the new status, never the value. */
 export const secrets = (org: number) => get<SecretStatus[]>(`/api/orgs/${org}/secrets`)
 
 export const setSecret = (org: number, name: string, value: string) =>
@@ -195,17 +215,20 @@ export const globalSecrets = () => get<SecretStatus[]>('/api/secrets')
 export const setGlobalSecret = (name: string, value: string) =>
   send<SecretStatus[]>('PUT', `/api/secrets/${encodeURIComponent(name)}`, { value })
 
-/** One `GET /assistant` at Vapi with the org's stored key, to answer "is this key any
+/** One read at the org's provider with its stored key, to answer "is this key any
  * good". The engine makes the call; the browser never holds the key. */
 export const testOrg = (org: number) => send<TestResult>('POST', `/api/orgs/${org}/test`, null)
 
 export const assistants = (org: number | null) =>
   get<Assistant[]>('/api/assistants', new URLSearchParams(org == null ? {} : { org: String(org) }))
 
-/** One row of `/api/calls`. Every measure is nullable, because a call Vapi never
+/** One row of `/api/calls`. Every measure is nullable, because a call the provider never
  * priced has no cost — not a cost of zero — and the table has to be able to say so. */
 export type Call = {
   id: string
+  /** Whose call it is. An id names a call only inside an org: two orgs may hold the same
+   * one, so the pair is what a row is keyed by and what the drawer asks for. */
+  org_id: number | null
   created_at: string | null
   assistant_id: string | null
   assistant_name: string | null
@@ -251,13 +274,21 @@ export type CallDetail = Call & {
   transcript: string | null
   recording_url: string | null
   tool_call_rows: ToolCall[]
+  /** What happened on the call, in order: the one thing the drawer draws its transcript
+   * and its tool calls from. Never null — a call nothing was reported about has an empty
+   * one. */
+  timeline: TimelineEvent[]
 }
 
 export const stats = (params: URLSearchParams) => get<Stats>('/api/stats', params)
 
 export const calls = (params: URLSearchParams) => get<Call[]>('/api/calls', params)
 
-export const call = (id: string) => get<CallDetail>(`/api/calls/${encodeURIComponent(id)}`)
+export const call = (org: number | null, id: string) =>
+  get<CallDetail>(
+    `/api/calls/${encodeURIComponent(id)}`,
+    new URLSearchParams(org == null ? {} : { org: String(org) }),
+  )
 
 const forOrg = (org: number) => new URLSearchParams({ org: String(org) })
 

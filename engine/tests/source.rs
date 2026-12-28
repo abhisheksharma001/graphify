@@ -3,7 +3,7 @@
 
 use graphify::db::{Assistant, Call, Db, Org, Tool, ToolCall};
 use graphify::secrets::Secrets;
-use graphify::source::{Catalog, Pending, Record, Scope, Source, Window};
+use graphify::source::{Catalog, Checked, Field, Pending, Probe, Record, Scope, Source, Window};
 use graphify::sources;
 use graphify::sync::{self, Opts};
 use rusqlite::Connection;
@@ -24,6 +24,14 @@ struct Fake {
 impl Source for Fake {
     fn provider(&self) -> &'static str {
         "fake"
+    }
+
+    fn reports(&self) -> &'static [Field] {
+        Field::ALL
+    }
+
+    fn check(&self) -> Probe {
+        Box::pin(async { Ok(Checked { assistants: 1 }) })
     }
 
     fn catalog(&self, org_id: i64) -> Pending<'_, Catalog> {
@@ -346,4 +354,74 @@ async fn a_transfer_only_the_catalog_can_name_survives_the_seam() {
         1,
         "the call used a transfer tool and was not counted as transferred"
     );
+}
+
+// --- "test connection" goes through the seam (S-109) ---------------------------------------
+
+use graphify::sources::vapi::Vapi;
+
+/// What the check sends: one request, a GET, for the smallest list there is. Read off a
+/// mock that answers every method and every path, so anything else that left would be
+/// seen here rather than assumed away.
+#[tokio::test]
+async fn a_check_is_one_get_for_one_small_thing() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!([{ "id": "a-1" }, { "id": "a-2" }])),
+        )
+        .mount(&server)
+        .await;
+
+    let found = Vapi::at(server.uri(), "sk-check-0001").check().await.unwrap();
+
+    assert_eq!(found, Checked { assistants: 2 });
+    let sent = server.received_requests().await.unwrap();
+    let lines: Vec<String> = sent.iter().map(|r| format!("{} {}", r.method, r.url.path())).collect();
+    assert_eq!(lines, ["GET /assistant"], "a connectivity test sent more than one read");
+    assert!(sent[0].body.is_empty(), "a check sent a body");
+}
+
+/// A settings screen waits on this. An endpoint that is down is asked once and the answer
+/// is the failure — not five more tries with a doubling sleep between them.
+#[tokio::test]
+async fn a_check_that_fails_is_not_tried_again() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any()).respond_with(ResponseTemplate::new(503)).mount(&server).await;
+
+    let err = Vapi::at(server.uri(), "sk-check-0002").check().await.unwrap_err().to_string();
+
+    assert!(err.contains("after 0 retries"), "{err}");
+    assert!(!err.contains("sk-check-0002"), "the key is in the failure: {err}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+/// A source with no account has nothing to ask, and does not answer "ok" to it.
+#[tokio::test]
+async fn a_source_with_no_account_does_not_pass_a_check() {
+    let err = sources::file::File.check().await.unwrap_err().to_string();
+
+    assert!(err.contains("no connection to test"), "{err}");
+}
+
+/// The answer to a check is awaited by an API handler after it has let go of the
+/// database, on whichever thread the runtime picks. That is only possible if the question
+/// borrows nothing from the source and can cross threads — which is a property of the
+/// type, so it is asserted on the type.
+#[test]
+fn a_check_can_be_awaited_away_from_the_source_that_made_it() {
+    fn crosses_threads<T: Send + 'static>(_: &T) {}
+
+    let probe = {
+        let source = Vapi::at("http://unused.invalid", "k");
+        source.check()
+    };
+    crosses_threads(&probe);
 }

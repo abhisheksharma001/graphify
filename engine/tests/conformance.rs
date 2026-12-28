@@ -429,6 +429,12 @@ async fn a_source_that_errors_does_not_conform() {
         fn provider(&self) -> &'static str {
             "broken"
         }
+        fn reports(&self) -> &'static [graphify::source::Field] {
+            &[]
+        }
+        fn check(&self) -> graphify::source::Probe {
+            Box::pin(async { anyhow::bail!("no account") })
+        }
         fn catalog(&self, _: i64) -> graphify::source::Pending<'_, Catalog> {
             Box::pin(async { anyhow::bail!("no catalog") })
         }

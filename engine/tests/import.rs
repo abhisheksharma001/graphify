@@ -112,7 +112,7 @@ fn the_platform_fee_lands_in_the_platform_column() {
 
     let (cost, platform, llm): (f64, f64, f64) = Connection::open(&f.path)
         .unwrap()
-        .query_row("SELECT cost, cost_vapi, cost_llm FROM calls", [], |r| {
+        .query_row("SELECT cost, cost_platform, cost_llm FROM calls", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .unwrap();
@@ -133,7 +133,7 @@ fn what_the_file_did_not_say_is_null_and_never_zero() {
     import::run(&mut f.db, "o", &lines(&[bare("b")]), true).unwrap();
 
     for column in [
-        "cost", "cost_stt", "cost_llm", "cost_tts", "cost_vapi", "cost_transport",
+        "cost", "cost_stt", "cost_llm", "cost_tts", "cost_platform", "cost_transport",
         "cost_analysis", "duration_s", "llm_prompt_tokens", "tts_characters", "transferred",
         "tool_calls", "tool_failures", "turns", "lat_turn_avg_ms", "lat_turn_p50_ms",
         "lat_turn_p95_ms", "ended_reason", "ended_group", "success_eval", "summary",
@@ -267,22 +267,31 @@ fn a_json_array_and_json_lines_are_the_same_file() {
     assert!(said.contains("line 2"), "was: {said}");
 }
 
-/// `calls.id` is a key on its own until S-104. An import under an id another org holds
-/// would move that org's call, so it is refused, and the other org's row is as it was.
+/// An id is a call inside an org (S-104). A file may carry an id another org already
+/// holds: it lands as this org's call, beside theirs, and theirs is as it was. Until the
+/// key was `(org_id, id)` this had to be refused, because the write would have moved
+/// their row.
 #[test]
-fn an_id_another_org_holds_is_refused_and_their_call_is_untouched() {
+fn an_id_another_org_holds_lands_beside_it_and_their_call_is_untouched() {
     let mut f = fixture();
     let mut theirs = bare("shared");
     theirs["summary"] = json!("theirs");
     import::run(&mut f.db, "theirs", &lines(&[theirs]), true).unwrap();
+    let mut ours = bare("shared");
+    ours["summary"] = json!("ours");
 
-    let err = import::run(&mut f.db, "ours", &lines(&[bare("fine"), bare("shared")]), true)
-        .expect_err("an import took another org's call id");
+    let report = import::run(&mut f.db, "ours", &lines(&[bare("fine"), ours]), true).unwrap();
 
-    assert!(format!("{err:#}").contains("another org"), "was: {err:#}");
-    assert_eq!(f.text("SELECT summary FROM calls WHERE id = 'shared'").as_deref(), Some("theirs"));
-    assert_eq!(f.count("SELECT count(*) FROM calls"), 1, "the good record before it landed");
-    assert_eq!(f.count("SELECT count(*) FROM orgs"), 1, "the refused import left an org behind");
+    assert_eq!((report.imported, report.total), (2, 2));
+    assert_eq!(f.count("SELECT count(*) FROM calls WHERE id = 'shared'"), 2);
+    assert_eq!(
+        f.text("SELECT summary FROM calls WHERE id = 'shared' AND org_id = 1").as_deref(),
+        Some("theirs")
+    );
+    assert_eq!(
+        f.text("SELECT summary FROM calls WHERE id = 'shared' AND org_id = 2").as_deref(),
+        Some("ours")
+    );
 }
 
 /// Importing the same id into the same org again is an update, as a re-sync is.

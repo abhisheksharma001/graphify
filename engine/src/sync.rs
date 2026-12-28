@@ -65,7 +65,7 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
     }
 
     // Tools and assistants first, always. `tools.is_transfer` is what lets the extractor
-    // recognise a transfer that `endedReason` alone does not name, so a stale tools table
+    // recognise a transfer that the call's own ended reason does not name, so a stale tools table
     // silently under-counts transfers on every call written below. The counts are dropped
     // on purpose: this is a precondition of extracting, not something `sync` was asked for.
     assistants::run(db, &opts.org, source).await?;
@@ -121,7 +121,7 @@ pub fn store(db: &mut Db, records: Vec<Record>) -> Result<()> {
     for Record { mut call, tools } in records {
         call.synced_at = Some(synced_at.clone());
         db.upsert_call(&call)?;
-        db.replace_tool_calls(&call.id, &tools)?;
+        db.replace_tool_calls(call.org_id, &call.id, &tools)?;
     }
     Ok(())
 }

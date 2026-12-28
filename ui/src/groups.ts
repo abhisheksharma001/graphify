@@ -1,6 +1,6 @@
 // Ended groups: which ones get their own colour, and what happens to the rest.
 //
-// The engine sorts every Vapi `endedReason` into one of eleven groups. The palette stops
+// The engine sorts every provider's own ended reason into one of eleven groups. The palette stops
 // at eight hues, and a ninth generated hue is indistinguishable from one of the eight
 // under colourblindness, so three groups fold into a grey residual bucket instead. The
 // fold is fixed, never data-driven: a filter that changes which groups are on screen must

@@ -19,7 +19,7 @@
 //!
 //! **There is no environment.** In particular there is no `GRAPHIFY_SECRET`. A key is
 //! never printed, so if one is set in the shell that runs this, the scheduled job will
-//! fall back to the key file — a different key, under which every stored Vapi key fails
+//! fall back to the key file — a different key, under which every stored provider key fails
 //! to decrypt. That is a warning rather than a value: see `notes`.
 
 use anyhow::{bail, Context, Result};
@@ -152,7 +152,7 @@ impl Plan {
             out.push(format!(
                 "GRAPHIFY_SECRET is set in this shell and is not written above, because a key is \
                  never printed. The scheduled run will not have it and will fall back to {}, \
-                 which is a different key — every stored Vapi key would fail to decrypt under it. \
+                 which is a different key — every stored provider key would fail to decrypt under it. \
                  Put GRAPHIFY_SECRET into the scheduled job's environment yourself, or unset it \
                  here and let the file be the one key.",
                 self.db.with_file_name(".secret").display()
