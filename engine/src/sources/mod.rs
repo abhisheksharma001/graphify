@@ -31,6 +31,12 @@ pub struct Kind {
     /// calls arrive with nothing behind them — a file — and a screen that offers to read
     /// the agent's prompt has to know that before it offers, not after it finds nothing.
     pub catalog: bool,
+    /// The reader for this provider's own per-turn latency objects, as its calls store
+    /// them in `turn_latencies` (S-173). `None` for a provider that stores none there.
+    /// The function lives in the provider's own file; `latency.rs` calls it and never
+    /// learns the shape. `None` from it is "this is not what I wrote".
+    #[serde(skip)]
+    pub per_turn: Option<crate::latency::Reader>,
     /// The environment variable that overrides each secret, by secret name. Not part of
     /// what `/api/sources` says: a browser has no use for the name of a variable.
     #[serde(skip)]

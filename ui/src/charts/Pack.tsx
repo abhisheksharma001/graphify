@@ -41,7 +41,7 @@ const TOKENS: Measure[] = [
 
 /** The four things a turn is spent waiting on, in the order they happen: the caller stops
  * talking, the transcriber finishes, the model answers, the voice speaks. */
-const LATENCY: Measure[] = [
+export const LATENCY: Measure[] = [
   { field: 'latency_transcriber', label: 'transcriber', colour: 'var(--s-1)' },
   { field: 'latency_endpointing', label: 'endpointing', colour: 'var(--s-2)' },
   { field: 'latency_model', label: 'model', colour: 'var(--s-3)' },

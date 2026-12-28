@@ -8,6 +8,7 @@
 //! wrong chart nobody could spot.
 
 use crate::db::Db;
+use crate::latency;
 use crate::source::USD;
 use crate::sources;
 use crate::timeline;
@@ -564,6 +565,10 @@ pub struct CallDetail {
     pub recording_url: Option<String>,
     pub structured: Option<serde_json::Value>,
     pub timeline: Vec<timeline::Event>,
+    /// What each turn waited on (S-173), from the per-turn column the call's source
+    /// declares. `None` — `null` — when none was reported for this call; never `[]` for
+    /// that, and never a number the source did not send.
+    pub turn_latency: Option<Vec<latency::Turn>>,
     pub tool_call_rows: Vec<ToolCallRow>,
 }
 
@@ -588,7 +593,7 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
                         sel.transfer_destination, sel.cost_stt, sel.cost_llm, sel.cost_tts,
                         sel.cost_platform, sel.cost_transport, sel.cost_analysis,
                         sel.lat_turn_avg_ms, sel.transcript, sel.recording_url,
-                        sel.structured, sel.slim
+                        sel.structured, sel.slim, sel.turn_latencies_ms, sel.turn_latencies
                    FROM calls sel
                    LEFT JOIN assistants a ON a.id = sel.assistant_id
                   WHERE sel.org_id = ?1 AND sel.id = ?2"
@@ -596,7 +601,8 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
             rusqlite::params![org_id, id],
             |r| {
                 let slim: Option<String> = r.get(33)?;
-                Ok((slim, CallDetail {
+                let per_turn: (Option<String>, Option<String>) = (r.get(34)?, r.get(35)?);
+                Ok((slim, per_turn, CallDetail {
                     row: call_row(r)?,
                     status: r.get(18)?,
                     call_type: r.get(19)?,
@@ -614,16 +620,22 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
                     recording_url: r.get(31)?,
                     structured: json_column(r.get::<_, Option<String>>(32)?),
                     timeline: Vec::new(),
+                    turn_latency: None,
                     tool_call_rows: Vec::new(),
                 }))
             },
         )
         .optional_row()?;
 
-    let Some((slim, mut detail)) = found else {
+    let Some((slim, (list, own), mut detail)) = found else {
         return Ok(None);
     };
     detail.row.provider = providers(db)?.remove(&org_id);
+    detail.turn_latency = latency::turns(
+        detail.row.provider.as_deref().and_then(sources::kind),
+        list.as_deref(),
+        own.as_deref(),
+    );
     let mut stmt = conn.prepare(
         "SELECT name, seconds_from_start, failed, arguments, result_excerpt
            FROM tool_calls WHERE org_id = ?1 AND call_id = ?2 ORDER BY seconds_from_start",

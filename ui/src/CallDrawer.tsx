@@ -19,6 +19,8 @@ import { DASH, count, full, millis, seconds } from './format'
 import { amount } from './money'
 import { colour, display } from './groups'
 import { SPEAKER, invocations, lines } from './timeline'
+import { sourceOf } from './reports'
+import TurnWaterfall from './TurnWaterfall'
 
 /** `t+12.3s`, so a tool call can be found in the transcript by when it happened. */
 const at = (v: number | null) => (v === null ? DASH : `t+${v.toFixed(1)}s`)
@@ -26,12 +28,16 @@ const at = (v: number | null) => (v === null ? DASH : `t+${v.toFixed(1)}s`)
 export default function CallDrawer({
   org,
   id,
+  sources,
   onClose,
   onError,
 }: {
   /** Whose call. The engine refuses to guess between two orgs that hold the same id. */
   org: number | null
   id: string
+  /** What each source declared it can report (S-108), for the one section here that has
+   * to tell "this source never says" from "this call did not say". Null until known. */
+  sources: api.Source[] | null
   onClose: () => void
   onError: (e: unknown) => void
 }) {
@@ -99,12 +105,12 @@ export default function CallDrawer({
 
       {error && <p className="error">{error}</p>}
       {!call && !error && <p className="notice">Loading…</p>}
-      {call && <Body call={call} />}
+      {call && <Body call={call} source={sourceOf(sources, call.provider)} />}
     </dialog>
   )
 }
 
-function Body({ call }: { call: api.CallDetail }) {
+function Body({ call, source }: { call: api.CallDetail; source: api.Source | null }) {
   // Both lists below are read off the one timeline the engine sends (S-110). Nothing in
   // this file knows what any provider's transcript or tool log looks like.
   const tools = invocations(call.timeline)
@@ -164,6 +170,8 @@ function Body({ call }: { call: api.CallDetail }) {
           <p className="hint">graphify stores the link and never the audio.</p>
         </section>
       )}
+
+      <TurnWaterfall turns={call.turn_latency} timeline={call.timeline} source={source} />
 
       <section>
         <h3>Tool calls</h3>

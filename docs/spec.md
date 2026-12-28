@@ -10791,5 +10791,116 @@ wrote the matched calls and `import` refused the file. Brain and UI untouched by
   first, for a free pattern edited since.
 - **No adapter for any named simulator**, no `--since`, no sampling, no cap on the size.
 - **Calls the pattern did *not* match are not exported** as negative cases.
-### S-173 — Per-turn latency waterfall ☐
+### S-173 — Per-turn latency waterfall ☑
 **Depends on:** S-110, S-142. For sources that report component latency per turn.
+
+**Files (as built):** `engine/src/latency.rs` (new: `Turn`, `Reader`, `turns`),
+`engine/src/extract.rs` (`per_turn`), `engine/src/sources/mod.rs` (`Kind.per_turn`),
+`engine/src/sources/{vapi,file}.rs` (one line each), `engine/src/queries.rs`
+(`CallDetail.turn_latency`), `engine/src/lib.rs`, `engine/tests/latency.rs` (new, 7
+tests); `ui/src/waterfall.ts` (new), `ui/src/TurnWaterfall.tsx` (new),
+`ui/src/waterfall.test.tsx` (new, 13 tests), `ui/src/CallDrawer.tsx`, `ui/src/CallTable.tsx`,
+`ui/src/App.tsx` and `ui/src/patterns/Patterns.tsx` (the declared sources reach the
+drawer), `ui/src/api.ts`, `ui/src/charts/Pack.tsx` (`LATENCY` exported), `ui/src/index.css`.
+**No migration** (0009 is unused), no new dependency, no new route.
+
+**As built.**
+- **The engine normalises, per call, at read time.** `GET /api/calls/{id}` gains
+  `turn_latency`: one `{turn_ms, transcriber_ms, endpointing_ms, model_ms, voice_ms}` per
+  turn the source listed, all five keys always there, `null` where the source said
+  nothing. `null` for the whole field is "no per-turn latency was reported for this
+  call"; `[]` is a list that arrived empty. It is read from `turn_latencies_ms` (S-139)
+  when the call's source declares that column — totals only — or from `turn_latencies`
+  through the provider's own reader when the source declares that one. A part is passed
+  on only if the source also declares that part's column. Nothing is added up and nothing
+  is split: a total is the source's total or `null`.
+- **`turn_latencies` has its first reader, and it is in the provider's file.** The column
+  holds one provider's objects in its spelling; `extract::per_turn` reads them and
+  `Kind.per_turn` is how `latency.rs` reaches it without learning the shape.
+- **The drawer draws it** as "Latency per turn", under the facts: one row per turn on one
+  axis from zero, the reported parts end to end in pipeline order in the dashboard
+  latency chart's colours, the turn's own total at the tip, and — where there are parts
+  and a total larger than them — a grey "rest of the turn". A source that reports only
+  totals gets one plain bar per turn and the sentence saying which four parts it does not
+  report. Hover or focus on a row opens the numbers under the plot; "Show table" is the
+  same numbers as text.
+- **What is not drawn.** A part a turn did not carry: no segment, "—" in the table. A turn
+  with no total: bars from its parts, "—" at the tip. A call with no per-turn data: "— No
+  per-turn latency was reported for this call." A source that declares neither per-turn
+  column: "Not reported by this source … That is not a zero". A part reported as 0 has no
+  width and is still said as "0 ms" where a number can be.
+- **Turns are named from the timeline only when the counts agree.** A list of *n*
+  latencies is matched, by position, to the *n* agent lines that answer the caller, or
+  else to all *n* agent lines; with neither count equal to *n* nothing is matched. When
+  it is, the drawer says it was done by position and that the source did not say so.
+
+**Breaks:** thirteen, each restored.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an undeclared part is passed on | `nothing_a_source_does_not_declare_is_served` |
+| 2 | a key a turn lacks is 0 | `a_key_a_turn_does_not_carry_is_null_on_that_turn` |
+| 3 | the list is read whatever the source declares | `nothing_a_source_does_not_declare_is_served` |
+| 4 | the provider's column is read whatever the source declares | the same |
+| 5 | no per-turn data is `[]` | `a_call_with_no_per_turn_latency_is_null_and_an_empty_list_is_empty` (+1) |
+| 6 | a list entry that is not a number is skipped | `a_list_that_is_not_numbers_is_not_read` |
+| 7 | a missing total becomes 0 in the reader | `a_key_a_turn_does_not_carry_is_null_on_that_turn` |
+| 8 | (UI) a part not reported is a segment of 0 | `a part a turn did not report is not a segment…` (+1) |
+| 9 | (UI) a missing total is the parts added up | `a total is never the parts added up…` (+2) |
+| 10 | (UI) a missing total is drawn as 0 | `a turn with nothing reported has no bar and a dash, not a zero` |
+| 11 | (UI) no data always reads "not reported by this source" | `no per-turn data: the declaration decides which sentence…` |
+| 12 | (UI) the declaration is ignored | the same (+1) |
+| 13 | (UI) turns are matched whatever the counts | `turns are matched to agent lines only when the counts agree exactly` |
+
+**Verified:** `cargo test -q` 665 passed, 0 failed; clippy clean; `pnpm build` clean,
+`pnpm test` 149 passed over 14 files; `uv run pytest -q` 315 passed. **In a browser**
+(Chromium through Playwright, light and dark, 1280 px and 390 px) against `graphify serve`
+on a scratch database: `graphify demo`, a four-call import carrying `turn_latencies_ms`,
+and one pulled-shaped call written into the scratch file by hand with per-turn parts —
+no provider was asked for anything. Six drawers per scheme opened, hovered, focused and
+tabled; no console error, no failed request, no 4xx.
+
+**Learned:**
+- **The first clippy run was the one that failed.** `Option<fn(&str) -> Option<Vec<…>>>`
+  on `Kind` is "a very complex type" to it; the reader got a name (`latency::Reader`).
+  The tests had passed for an hour by then, which is why the verify line is two commands.
+- **A provider's zero is not our zero.** The fixture's second turn says model, voice and
+  endpointing took 0 ms. Those are passed on as 0 — the provider wrote them — and drawn
+  as nothing, since nothing is what 0 ms is wide. The NULL rule is about what *we* write
+  when nobody said anything.
+- **The parts do not add up to the turn, so the difference has to be something.** 5,987
+  ms of parts in a 6,030 ms turn; 2,313 in 3,077. Stretching the parts to fill the bar
+  would misstate each one, and ending the bar at their sum would misstate the turn. The
+  remainder is drawn in the neutral grey, named, and is never a fifth part.
+- **A tooltip that opens under its own row hides the rows it is being compared with.**
+  Seen in the first screenshot; it opens under the whole plot now.
+- **The driver clicked a stale row once.** A one-call filter leaves one row on screen
+  while the next one-call filter loads, so "one row is showing" was true of the wrong
+  call. The page already dims a stale table; the script now waits for that to clear.
+- **"Not reported by this source" cannot be seen with today's two providers**: `vapi`
+  declares one per-turn column and `file` the other. The sentence is held by a unit test
+  on a made-up telephony source, the way S-108's acceptance was.
+
+**Choices made for the owner:**
+- **Totals-only sources get a waterfall too.** The step says "for sources that report
+  component latency per turn"; a `file` org reports a per-turn list with no parts
+  (S-139), and the owner's rule names that list. It is drawn as what it is — one bar per
+  turn — with the reason there is nothing inside it.
+- **In the call drawer, not on the dashboard.** A waterfall is one call's turns; the
+  dashboard's latency chart already carries the averages.
+- **Normalised at read time; nothing stored, no migration.** A pulled call synced before
+  this step already has its per-turn objects and is drawn without a re-sync. The export
+  is unchanged: a pulled call still exports no per-turn list (S-139's choice stands).
+- **Parts in pipeline order** — transcriber, endpointing, model, voice — the order and
+  colours the dashboard chart uses; a test holds the two lists together.
+- **The transcript match is by count and is said to be**, rather than left out or
+  guessed (above).
+
+**Not done:**
+- **Imports still cannot carry parts**: record v1 has no key for them, so only a pulled
+  call has segments. A key for per-turn parts is a format change and its own step.
+- **No waterfall across calls**, no percentile overlay, no per-turn time axis: a
+  transcript has no times for most sources, and where it has, the latency list does not
+  say which line a turn is.
+- **The drawer's two lists (tool calls, transcript) are still two lists** (S-110, Not done).
+- **No PDF of the waterfall.**

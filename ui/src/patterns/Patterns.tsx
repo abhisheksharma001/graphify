@@ -245,6 +245,7 @@ export default function Patterns({
         <CallTable
           rows={measured.calls}
           selection={[...selection, ['Pattern', named(showing.id, showing.name)]]}
+          sources={source ? [source] : null}
           stale={detailStale}
           onError={onError}
         />

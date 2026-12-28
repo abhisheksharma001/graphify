@@ -17,6 +17,7 @@ pub mod extract;
 pub mod import;
 pub mod jev;
 pub mod jobs;
+pub mod latency;
 pub mod notices;
 pub mod queries;
 pub mod regression;
