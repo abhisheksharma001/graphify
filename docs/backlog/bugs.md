@@ -124,3 +124,14 @@ reading the labelling path to assess Jev (`docs/prd-jev.md`, §10), and independ
 Fixed by S-68 (PR #69, 11595fb): the check goes in `_attach`, the one place holding both
 a quote and the transcript it claims to come from, and what is not there is replaced
 rather than dropped — the judgement was paid for and is not what was in doubt.
+
+2026-12-28 · `engine/tests/server.rs:1323` ·
+`a_range_left_open_at_one_end_is_refused_by_the_backstop` fails for roughly the first nine
+minutes after 00:00 UTC, every day. `ten_calls` stamps its rows 0–9 minutes ago and the
+test asserts the refusal names exactly `18251` buckets (50 years of days plus one); when
+the oldest row falls on the previous UTC day the span is one bucket longer and the message
+says `18252`. The program is right both times. · Reproduce: run
+`cargo test -q --test server` between 00:00 and 00:09 UTC — seen at 00:05 UTC on
+2026-12-28 while verifying S-102, on a tree whose only server-side change was none. · Not
+fixed. Fix shape: the test should compute the bucket count it expects from the rows it
+wrote, or pin the rows inside one UTC day. Step: S-111.

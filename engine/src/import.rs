@@ -1,0 +1,477 @@
+//! `graphify import`: calls from a file, for anybody whose calls are not behind a
+//! connector — a framework with no call log, a platform nobody has written a source for,
+//! an export from last week.
+//!
+//! The file holds **call records, v1**: one JSON object per call, as a JSON array or as
+//! JSON Lines. The keys are the normalised column names (`docs/spec.md`, S-102), so this
+//! file knows no platform's vocabulary and has nothing to translate.
+//!
+//! Three rules, all of them the same rule as everywhere else:
+//! - **Strict.** A key nobody named is an error, not a thing quietly dropped: a
+//!   `total_cost` that vanished would be a NULL the sender believes is a number.
+//! - **All or nothing.** Every record is checked before any is written.
+//! - **Absent is NULL.** No key is given a default. Not 0, not false, not "".
+
+use crate::db::{Call, Db, ToolCall};
+use crate::jobs;
+use crate::rules;
+use crate::source::{Record, ENDED_GROUPS};
+use crate::sources::{self, file};
+use crate::sync::{self, MAX_KEEP_DAYS};
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::fmt;
+
+/// Longest tool `result` kept on a row, the same length a pulled call's is cut to.
+const RESULT_EXCERPT: usize = 500;
+
+/// Every key a record may carry. Anything else is refused by name.
+const KEYS: [&str; 34] = [
+    "id",
+    "created_at",
+    "started_at",
+    "ended_at",
+    "duration_s",
+    "assistant_id",
+    "assistant_version",
+    "phone_number_id",
+    "call_type",
+    "status",
+    "ended_reason",
+    "ended_group",
+    "cost",
+    "cost_stt",
+    "cost_llm",
+    "cost_tts",
+    "cost_platform",
+    "cost_transport",
+    "cost_analysis",
+    "llm_prompt_tokens",
+    "llm_completion_tokens",
+    "llm_cached_tokens",
+    "tts_characters",
+    "transferred",
+    "transfer_destination",
+    "success_eval",
+    "summary",
+    "structured",
+    "transcript",
+    "turns",
+    "turn_latencies_ms",
+    "recording_url",
+    "tool_calls",
+    "schema",
+];
+
+/// What one import did.
+#[derive(Debug)]
+pub struct Report {
+    pub org: String,
+    pub imported: usize,
+    pub total: i64,
+    pub purged: usize,
+    pub created: bool,
+    /// Every pattern whose rule was re-run over the org afterwards. Free in every mode:
+    /// this is the rule half only, and an import never starts a model.
+    pub applied: Vec<rules::Applied>,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.created {
+            writeln!(f, "created org {} ({})", self.org, file::NAME)?;
+        }
+        write!(
+            f,
+            "org {}: imported {}, {} total, purged {}",
+            self.org, self.imported, self.total, self.purged
+        )?;
+        for row in &self.applied {
+            write!(f, "\n{}: {} of {} calls", row.name, row.matched, row.of)?;
+        }
+        Ok(())
+    }
+}
+
+/// Import `text` into the org called `org`. With `create`, an org that does not exist yet
+/// is made as a `file` org; without it, a missing org is an error.
+pub fn run(db: &mut Db, org: &str, text: &str, create: bool) -> Result<Report> {
+    // Everything that can be wrong with the file is found before the database is written
+    // to — and that includes the org `--create` would make, which is the last thing done
+    // before the rows and not the first.
+    let values = parse(text)?;
+    let existing = db.org_by_name(org)?;
+    if let Some(row) = &existing {
+        let provider = sources::provider_of(row);
+        if provider != file::NAME {
+            bail!(
+                "org {org} is a {provider} org and is filled by `graphify sync`; \
+                 import into a {} org instead",
+                file::NAME
+            );
+        }
+    } else if !create {
+        bail!("no org named {org}; pass --create to make it as a {} org", file::NAME);
+    }
+
+    let mut records = Vec::with_capacity(values.len());
+    let mut seen = HashSet::new();
+    for (n, value) in values.iter().enumerate() {
+        let n = n + 1;
+        // The org is stamped below, once it is certain there is going to be one.
+        let rec = record(value, 0).with_context(|| format!("record {n}"))?;
+        if !seen.insert(rec.call.id.clone()) {
+            bail!("record {n}: id {:?} appears twice in this file", rec.call.id);
+        }
+        let holder = db.call_org(&rec.call.id)?;
+        if holder.is_some() && holder != existing.as_ref().map(|o| o.id) {
+            bail!(
+                "record {n}: a call with id {:?} already belongs to another org",
+                rec.call.id
+            );
+        }
+        records.push(rec);
+    }
+
+    let (row, created) = match existing {
+        Some(row) => (row, false),
+        None => {
+            let id = db.create_org_as(org, file::NAME)?;
+            let row = db.org_by_id(id)?.context("the org just created is gone")?;
+            (row, true)
+        }
+    };
+    let keep_days = row.keep_days.unwrap_or(MAX_KEEP_DAYS);
+    if keep_days > MAX_KEEP_DAYS {
+        bail!("org {org} has keep_days = {keep_days}, above the {MAX_KEEP_DAYS}-day retention cap");
+    }
+    for rec in &mut records {
+        rec.call.org_id = row.id;
+    }
+
+    let imported = records.len();
+    sync::store(db, records)?;
+    let purged = db.purge_calls(row.id, keep_days, row.max_calls)?;
+    db.purge_jobs(row.id, keep_days, jobs::RUNNING, jobs::WAITING)?;
+    let applied = rules::apply_org(db, row.id)?;
+
+    Ok(Report {
+        org: row.name,
+        imported,
+        total: db.count_calls(row.id)?,
+        purged,
+        created,
+        applied,
+    })
+}
+
+/// The file as a list of JSON values: a JSON array, or one object per line.
+pub fn parse(text: &str) -> Result<Vec<Value>> {
+    let trimmed = text.trim_start();
+    let values: Vec<Value> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).context("the file starts with `[` but is not a JSON array")?
+    } else {
+        let mut out = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            out.push(
+                serde_json::from_str(line)
+                    .with_context(|| format!("line {} is not a JSON object", n + 1))?,
+            );
+        }
+        out
+    };
+    if values.is_empty() {
+        bail!("the file holds no call records");
+    }
+    Ok(values)
+}
+
+/// One record, checked and normalised. Pure: no database, no clock.
+pub fn record(value: &Value, org_id: i64) -> Result<Record> {
+    let Some(map) = value.as_object() else {
+        bail!("is not a JSON object");
+    };
+    for key in map.keys() {
+        if !KEYS.contains(&key.as_str()) {
+            bail!("has a key this format does not know: {key:?}");
+        }
+    }
+    let r = Reader(map);
+
+    if let Some(schema) = r.text("schema")? {
+        if schema != "graphify.call/v1" {
+            bail!("schema is {schema:?}; this build reads graphify.call/v1");
+        }
+    }
+    let id = r.text("id")?.filter(|s| !s.trim().is_empty()).context("has no id")?;
+    // Required, unlike everything below it: a call with no date never ages, and retention
+    // (D-5) is not something a file gets to opt out of by leaving a key off.
+    let created_at = r.instant("created_at")?.context("has no created_at")?;
+    let started_at = r.instant("started_at")?;
+    let ended_at = r.instant("ended_at")?;
+
+    let ended_reason = r.text("ended_reason")?;
+    let ended_group = match r.text("ended_group")? {
+        Some(g) if ENDED_GROUPS.contains(&g.as_str()) => Some(g),
+        Some(g) => bail!("ended_group is {g:?}; it must be one of {}", ENDED_GROUPS.join(", ")),
+        // A reason nobody mapped is `other`, as it is for a pulled call. No reason at all
+        // is no group at all.
+        None => ended_reason.as_ref().map(|_| "other".to_string()),
+    };
+
+    let transcript = match (r.text("transcript")?, r.turns()?) {
+        (Some(_), Some(_)) => bail!("has both transcript and turns; send one"),
+        (t, None) => t,
+        (None, turns) => turns,
+    };
+
+    let recording_url = r.text("recording_url")?;
+    if let Some(url) = &recording_url {
+        // A URL and nothing else. Audio is never stored, and a `data:` URI is audio.
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            bail!("recording_url must be an http(s) URL; audio itself is never imported");
+        }
+    }
+
+    let tools = r.tool_calls()?;
+    let mut turn_ms = r.numbers("turn_latencies_ms")?;
+    if let Some(ms) = turn_ms.as_mut() {
+        ms.sort_by(f64::total_cmp);
+    }
+
+    let call = Call {
+        id,
+        org_id,
+        assistant_id: r.text("assistant_id")?,
+        assistant_version: r.text("assistant_version")?,
+        phone_number_id: r.text("phone_number_id")?,
+        call_type: r.text("call_type")?,
+        status: r.text("status")?,
+        created_at: Some(created_at),
+        duration_s: match r.number("duration_s")? {
+            Some(d) => Some(d),
+            None => seconds_between(started_at.as_deref(), ended_at.as_deref()),
+        },
+        started_at,
+        ended_at,
+        ended_reason,
+        ended_group,
+
+        cost: r.number("cost")?,
+        cost_stt: r.number("cost_stt")?,
+        cost_llm: r.number("cost_llm")?,
+        cost_tts: r.number("cost_tts")?,
+        cost_vapi: r.number("cost_platform")?,
+        cost_transport: r.number("cost_transport")?,
+        cost_analysis: r.number("cost_analysis")?,
+        llm_prompt_tokens: r.integer("llm_prompt_tokens")?,
+        llm_completion_tokens: r.integer("llm_completion_tokens")?,
+        llm_cached_tokens: r.integer("llm_cached_tokens")?,
+        tts_characters: r.integer("tts_characters")?,
+
+        transferred: r.flag("transferred")?,
+        transfer_destination: r.text("transfer_destination")?,
+        tool_calls: tools.as_ref().map(|t| t.len() as i64),
+        // How many failed is only known if the file said, for at least one of them,
+        // whether it did. A list of tool calls with no `failed` on any is "not reported".
+        tool_failures: tools.as_ref().and_then(|t| {
+            (t.is_empty() || t.iter().any(|c| c.failed.is_some()))
+                .then(|| t.iter().filter(|c| c.failed == Some(true)).count() as i64)
+        }),
+        turns: turn_ms.as_ref().map(|ms| ms.len() as i64),
+        lat_turn_avg_ms: turn_ms
+            .as_ref()
+            .filter(|ms| !ms.is_empty())
+            .map(|ms| ms.iter().sum::<f64>() / ms.len() as f64),
+        lat_turn_p50_ms: turn_ms.as_ref().and_then(|ms| percentile(ms, 0.50)),
+        lat_turn_p95_ms: turn_ms.as_ref().and_then(|ms| percentile(ms, 0.95)),
+
+        success_eval: r.success_eval()?,
+        summary: r.text("summary")?,
+        structured: r.structured()?,
+        transcript,
+        recording_url,
+        ..Call::default()
+    };
+
+    Ok(Record {
+        call,
+        tools: tools.unwrap_or_default(),
+    })
+}
+
+/// One record's keys, read by type. A key that is absent and a key that is `null` are
+/// the same thing: not reported.
+struct Reader<'a>(&'a Map<String, Value>);
+
+impl Reader<'_> {
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.0.get(key).filter(|v| !v.is_null())
+    }
+
+    fn text(&self, key: &str) -> Result<Option<String>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(other) => Err(wrong(key, "a string", other)),
+        }
+    }
+
+    fn number(&self, key: &str) -> Result<Option<f64>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_f64().map(Some).ok_or_else(|| wrong(key, "a number", v)),
+        }
+    }
+
+    fn integer(&self, key: &str) -> Result<Option<i64>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_i64().map(Some).ok_or_else(|| wrong(key, "a whole number", v)),
+        }
+    }
+
+    fn flag(&self, key: &str) -> Result<Option<bool>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_bool().map(Some).ok_or_else(|| wrong(key, "true or false", v)),
+        }
+    }
+
+    /// An RFC 3339 instant, rewritten as UTC to the millisecond. Every stored instant has
+    /// that one width, which is what lets retention and `since` compare them as text.
+    fn instant(&self, key: &str) -> Result<Option<String>> {
+        let Some(text) = self.text(key)? else {
+            return Ok(None);
+        };
+        let at = DateTime::parse_from_rfc3339(&text)
+            .map_err(|_| anyhow!("{key} is {text:?}, which is not an RFC 3339 instant"))?;
+        Ok(Some(
+            at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true),
+        ))
+    }
+
+    fn numbers(&self, key: &str) -> Result<Option<Vec<f64>>> {
+        let Some(v) = self.get(key) else {
+            return Ok(None);
+        };
+        let list = v.as_array().ok_or_else(|| wrong(key, "a list of numbers", v))?;
+        list.iter()
+            .map(|n| n.as_f64().ok_or_else(|| wrong(key, "a list of numbers", n)))
+            .collect::<Result<Vec<f64>>>()
+            .map(Some)
+    }
+
+    /// `"true"` / `"false"` as text, which is what the column has always held; a JSON
+    /// boolean is accepted and written the same way.
+    fn success_eval(&self) -> Result<Option<String>> {
+        match self.get("success_eval") {
+            None => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(b.to_string())),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(other) => Err(wrong("success_eval", "a string or true/false", other)),
+        }
+    }
+
+    fn structured(&self) -> Result<Option<String>> {
+        match self.get("structured") {
+            None => Ok(None),
+            Some(v) if v.is_object() => Ok(Some(v.to_string())),
+            Some(other) => Err(wrong("structured", "an object", other)),
+        }
+    }
+
+    /// `turns` as the one transcript string the rule engine reads: `User: …` / `AI: …`.
+    fn turns(&self) -> Result<Option<String>> {
+        let Some(v) = self.get("turns") else {
+            return Ok(None);
+        };
+        let list = v.as_array().ok_or_else(|| wrong("turns", "a list", v))?;
+        let mut lines = Vec::with_capacity(list.len());
+        for (i, turn) in list.iter().enumerate() {
+            let at = format!("turns[{i}]");
+            let map = turn.as_object().ok_or_else(|| wrong(&at, "an object", turn))?;
+            for key in map.keys() {
+                if key != "role" && key != "text" {
+                    bail!("{at} has a key this format does not know: {key:?}");
+                }
+            }
+            let speaker = match map.get("role").and_then(Value::as_str) {
+                Some("user") => "User",
+                Some("agent") => "AI",
+                Some("system") => "System",
+                other => bail!("{at}.role is {other:?}; it must be user, agent or system"),
+            };
+            let Some(text) = map.get("text").and_then(Value::as_str) else {
+                bail!("{at}.text must be a string");
+            };
+            lines.push(format!("{speaker}: {text}"));
+        }
+        Ok(Some(lines.join("\n")))
+    }
+
+    fn tool_calls(&self) -> Result<Option<Vec<ToolCall>>> {
+        let Some(v) = self.get("tool_calls") else {
+            return Ok(None);
+        };
+        let list = v.as_array().ok_or_else(|| wrong("tool_calls", "a list", v))?;
+        let mut out = Vec::with_capacity(list.len());
+        for (i, call) in list.iter().enumerate() {
+            let at = format!("tool_calls[{i}]");
+            let map = call.as_object().ok_or_else(|| wrong(&at, "an object", call))?;
+            const TOOL_KEYS: [&str; 5] =
+                ["name", "seconds_from_start", "failed", "arguments", "result"];
+            for key in map.keys() {
+                if !TOOL_KEYS.contains(&key.as_str()) {
+                    bail!("{at} has a key this format does not know: {key:?}");
+                }
+            }
+            let r = Reader(map);
+            let ctx = |e: anyhow::Error| anyhow!("{at}.{e}");
+            out.push(ToolCall {
+                name: r.text("name").map_err(ctx)?,
+                seconds_from_start: r.number("seconds_from_start").map_err(ctx)?,
+                failed: r.flag("failed").map_err(ctx)?,
+                // Arguments are text on the row. An object is written as its JSON.
+                arguments: match r.get("arguments") {
+                    None => None,
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(other) => Some(other.to_string()),
+                },
+                result_excerpt: r.text("result").map_err(ctx)?.map(|s| excerpt(&s)),
+            });
+        }
+        Ok(Some(out))
+    }
+}
+
+fn wrong(key: &str, wanted: &str, got: &Value) -> anyhow::Error {
+    anyhow!("{key} must be {wanted}, and is {got}")
+}
+
+fn excerpt(s: &str) -> String {
+    match s.char_indices().nth(RESULT_EXCERPT) {
+        Some((cut, _)) => s[..cut].to_string(),
+        None => s.to_string(),
+    }
+}
+
+/// Nearest-rank, the same definition a pulled call's percentiles use.
+fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = (p * sorted.len() as f64).ceil().max(1.0) as usize;
+    sorted.get(rank - 1).copied()
+}
+
+fn seconds_between(from: Option<&str>, to: Option<&str>) -> Option<f64> {
+    let from = DateTime::parse_from_rfc3339(from?).ok()?;
+    let to = DateTime::parse_from_rfc3339(to?).ok()?;
+    Some((to - from).num_milliseconds() as f64 / 1000.0)
+}

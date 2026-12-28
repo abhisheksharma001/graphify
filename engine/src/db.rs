@@ -308,6 +308,24 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// An org on a named provider. `create_org` leaves the column to its default.
+    pub fn create_org_as(&self, name: &str, provider: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO orgs (name, provider, created_at) VALUES (?1, ?2, datetime('now'))",
+            params![name, provider],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Which org holds the call with this id, if any does. `calls.id` is a key on its own
+    /// (until S-104), so a write under an id another org holds would move that org's row.
+    pub fn call_org(&self, id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT org_id FROM calls WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn list_orgs(&self) -> Result<Vec<Org>> {
         let mut stmt = self
             .conn

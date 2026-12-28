@@ -15,6 +15,22 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 
+/// The groups every source's own reason for a call ending is folded into (D-11). A source
+/// maps its codes to these in its own file; nothing downstream sees the codes' meaning.
+pub const ENDED_GROUPS: [&str; 11] = [
+    "customer",
+    "assistant",
+    "llm-error",
+    "tts-error",
+    "stt-error",
+    "transfer-error",
+    "transport",
+    "timeout",
+    "start-error",
+    "other",
+    "unknown",
+];
+
 /// What a source's methods return. Spelled out by hand for the reason `decide.rs` gives:
 /// `async fn` in a trait is not `dyn`-compatible, and which source an org uses is decided
 /// at run time. Not `Send`: `sync` runs a source on the thread that holds the database.

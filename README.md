@@ -10,6 +10,28 @@ graphify learns a rule from your calls once, then counts it every day for free.
 
 Status: pre-alpha. Spec and step register in `docs/spec.md`.
 
+## Calls from somewhere else
+
+No Vapi key? Any calls will do. Write one JSON object per call — a JSON array or
+JSON Lines — and import the file:
+
+    graphify import --org my-agent --create --file calls.jsonl
+
+```json
+{"id": "c-1", "created_at": "2026-12-27T10:00:00Z", "duration_s": 92.5,
+ "ended_reason": "caller_hung_up", "ended_group": "customer", "cost": 0.42,
+ "turns": [{"role": "agent", "text": "How can I help?"},
+           {"role": "user", "text": "I need to speak to a person."}],
+ "tool_calls": [{"name": "lookupBooking", "failed": false}]}
+```
+
+Only `id` and `created_at` are required. Anything you leave out shows as "—",
+never as 0. A key the format does not know is an error, not something dropped;
+one bad record and nothing is written. The import makes no network request and
+calls no model, re-runs your rules for free, and applies the same 14-day
+retention a sync does — it tells you how many calls that removed. The full key
+list is in `docs/spec.md` under S-102.
+
 ## Every morning
 
 One command prints the two ways a machine can run the daily sync — a crontab

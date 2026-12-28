@@ -8202,7 +8202,7 @@ read against a real account, by the owner, saved (scrubbed) as that connector's 
 
 | WS | What | Steps | Can start |
 |---|---|---|---|
-| WS-0 | Ground: the suite is green on any date | S-100 | now |
+| WS-0 | Ground: the suite is green on any date, at any hour | S-100, S-111 | now |
 | WS-A | The seam and what it exposes | S-101, S-103 … S-110 | S-101 now; rest after it |
 | WS-B | Provider connectors | S-120 … S-125 | after S-101 + own probe |
 | WS-C | Import, push, export | S-102, S-130 … S-137 | S-102 after S-101; rest after S-102 |
@@ -8258,6 +8258,15 @@ they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
   `engine/tests/`. None is in an age comparison today (the suite is green), and none was
   audited one by one. Not done: that audit.
 
+### S-111 — A test that passes at midnight ☐
+**PR:** one. **Depends on:** nothing. **Files:** `engine/tests/server.rs`.
+**Today:** `a_range_left_open_at_one_end_is_refused_by_the_backstop` is red for about nine
+minutes after 00:00 UTC (`docs/backlog/bugs.md`, 2026-12-28): it asserts a literal bucket
+count over rows stamped "minutes ago". **Change:** expect the count the rows imply, or
+keep the rows inside one UTC day. **Acceptance:** green with the clock set to 00:05 UTC.
+**Must not:** drop the assertion that the number is measured rather than counted. Also in
+scope: the audit of the 22 other date literals S-100 left.
+
 ---
 
 ## WS-A — The seam `[Rust]`
@@ -8304,7 +8313,7 @@ client, held by a test.
 reads; edit `vapi.rs`, `extract.rs`, `ended_reason.rs` or `engine/tests/outbound.rs`'s
 lists; add a dependency; add a second real provider.
 
-**Files (as built):** `engine/src/source.rs` (new, 77 lines), `engine/src/sources/mod.rs`
+**Files (as built):** `engine/src/source.rs` (new, 73 lines), `engine/src/sources/mod.rs`
 (new), `engine/src/sources/vapi.rs` (new; the catalog mapping moved from `assistants.rs`
 unchanged but for `fetched_at`), `engine/src/sync.rs`, `engine/src/assistants.rs`,
 `engine/src/cli.rs`, `engine/src/lib.rs`, `engine/tests/source.rs` (new, 11 tests).
@@ -8479,14 +8488,13 @@ LiveKit additionally waits on the Cloud API leaving beta or the owner accepting 
 
 ## WS-C — Import, push, export
 
-### S-102 — A file of calls is a source `[Rust]` ☐
+### S-102 — A file of calls is a source `[Rust]` ☑
 
 **PR:** one. **Depends on:** S-101. **Research:** none (the format is ours).
 
 **Files:** `engine/src/import.rs` (new), `engine/src/sources/mod.rs`,
 `engine/src/sources/file.rs` (new), `engine/src/db.rs`, `engine/src/cli.rs`,
-`engine/src/lib.rs`, `engine/tests/import.rs` (new),
-`engine/tests/fixtures/import_calls.jsonl` (new), `README.md`.
+`engine/src/lib.rs`, `engine/src/source.rs`, `engine/tests/import.rs` (new), `README.md`.
 
 **Today:** the only way a call enters graphify is a Vapi key. Somebody on Pipecat, on
 OpenAI Realtime, on a platform with no connector, or with an export from last week has no
@@ -8494,7 +8502,7 @@ way in.
 
 **Change:**
 1. **The record, v1** — one JSON object per call, as a JSON array or as JSON Lines. Keys
-   are the normalised column names: `id` (required), `created_at`, `started_at`,
+   are the normalised column names: `id` and `created_at` (both required), `started_at`,
    `ended_at`, `duration_s`, `assistant_id`, `assistant_version`, `phone_number_id`,
    `call_type`, `status`, `ended_reason`, `ended_group`, `cost`, `cost_stt`, `cost_llm`,
    `cost_tts`, `cost_platform`, `cost_transport`, `cost_analysis`, `llm_prompt_tokens`,
@@ -8503,7 +8511,7 @@ way in.
    (string) **or** `turns` (`[{role: user|agent|system, text}]`, rendered to the
    `User:` / `AI:` rows the rule engine reads), `turn_latencies_ms` (numbers → `turns`,
    avg, p50, p95), `recording_url`, `tool_calls` (`[{name, seconds_from_start, failed,
-   arguments, result}]`).
+   arguments, result}]`), and an optional `schema` that must be `graphify.call/v1`.
 2. **Strict, and all-or-nothing.** An unknown key, a wrong type, a missing `id`, an
    `ended_group` outside D-11's eleven, a timestamp that is not RFC 3339, both
    `transcript` and `turns`, or a duplicate `id` in the file is an error naming the
@@ -8529,6 +8537,86 @@ SHALL fail naming it and the database SHALL be unchanged.
 
 **Must not:** make a request; read or accept a key; accept audio or a non-URL
 `recording_url`; write a partial file; default a number; call a model.
+
+**Files (as built):** `engine/src/import.rs` (new), `engine/src/sources/file.rs` (new),
+`engine/src/sources/mod.rs` (`PROVIDERS` is now `vapi`, `file`), `engine/src/source.rs`
+(`ENDED_GROUPS`, D-11's eleven as data), `engine/src/db.rs` (`create_org_as`, `call_org`),
+`engine/src/cli.rs` (`import`), `engine/src/lib.rs`, `engine/tests/import.rs` (new, 17
+tests), `README.md`, `docs/backlog/bugs.md`. No fixture file: see (b). No new dependency,
+no migration, `engine/tests/outbound.rs` unedited and green — `import.rs` and
+`sources/file.rs` name no HTTP client, so they are ordinary files that cannot reach out.
+
+**Differences from the step as written, each deliberate:**
+- **`created_at` is required**, not optional. A call with no date never ages
+  (`purge_calls` skips a NULL `created_at`), so an optional date would have been a way
+  for a file to opt out of D-5.
+- **`turn_latencies_ms` fills `turns`, avg, p50 and p95 but not the `turn_latencies`
+  blob**, whose only shape so far is Vapi's and which nothing reads.
+- **`slim` stays NULL** for an imported call until S-110 gives it a shape that is ours.
+- **`tool_failures` is NULL, not 0, when no tool call in the file says whether it
+  failed**; an empty `tool_calls` list is 0 of each, because that *is* a statement.
+- **The import re-runs the org's rules itself** (`rules::apply_org`, free in every mode),
+  so "re-countable on the next import" is true without a second command. It never starts
+  a brain: `a_rule_recounts_over_imported_calls_for_nothing` asserts no `jobs` row.
+
+**Breaks:** eight, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an absent number reads as `0.0` | `what_the_file_did_not_say_is_null_and_never_zero`, `an_explicit_null_is_not_reported_either` (+1) |
+| 2 | the unknown-key refusal removed | `a_file_with_one_bad_record_changes_nothing` |
+| 3 | the other-org id check removed | `an_id_another_org_holds_is_refused_and_their_call_is_untouched` |
+| 4 | no purge after import | `retention_applies_to_an_import_and_the_report_says_so` |
+| 5 | a `data:` recording URL accepted | `a_file_with_one_bad_record_changes_nothing` |
+| 6 | unknown tool failures counted as 0 | `failures_are_unknown_until_the_file_says_and_zero_only_when_it_does` |
+| 7 | rules not re-run | `a_rule_recounts_over_imported_calls_for_nothing` |
+| 8 | instants stored as the file spelled them | `instants_are_rewritten_as_utc_milliseconds_and_duration_is_read_off_them` |
+
+**Verified:** `cargo test -q` 438 passed over 24 suites; `cargo clippy --all-targets --
+-D warnings` clean; brain and UI untouched and re-run: `uv run pytest -q` 278 passed, `pnpm build` built,
+`pnpm test` 59 passed. One run of the engine suite at 00:05 UTC had 1 red — see (d).
+
+**Learned:**
+
+**(a) "Nothing is written" was false on the first draft, and a test written before the
+fix is what said so.** The file was parsed before the org was created — but the *records*
+were checked after, so `--create` with one bad record left an empty org behind.
+`a_file_with_one_bad_record_changes_nothing` counts `orgs` as well as `calls` and went red
+on the first run. The org is now the last thing made before the rows, after every record
+and every id has been checked. All-or-nothing has to be counted over every table the
+command can touch, not the one it is named after.
+
+**(b) The fixture file the step asked for would have been S-100 again.** A JSONL fixture
+carries literal dates, and an import applies retention: the fixture would have imported
+clean on the day it was written and purged itself two weeks later. The records are built
+in the test from the clock instead, and the one literal date left is the *old* side.
+
+**(c) The second seam user found what the first could not.** `sync::store` exists because
+import needed "write these records" without "pull them", and `ENDED_GROUPS` exists because
+import had to *validate* a group, which no extractor ever does — D-11's list was prose in
+the spec and a `match` in a Vapi file, and nowhere a program could read it.
+
+**(d) A clock found a second bug on the way out.** Verifying this step at 00:05 UTC turned
+one `server` test red that this step does not touch: its fixture rows straddled midnight.
+Logged in `docs/backlog/bugs.md`, given S-111, not fixed here. Two time-dependent test
+defects in one session is a pattern, not luck — S-111 carries the audit.
+
+**(e) Strict has a cost that should be said.** A file with one extra key is refused
+whole. That is the right default for a format whose promise is "NULL means you did not
+say", and it will be the first complaint. S-130's mapping file is the answer for foreign
+shapes; loosening this is not.
+
+**Not done:**
+- **No way to make a `file` org but `--create`**, and no UI for any of it (S-103, S-131).
+  The Settings page will show a `file` org with a Vapi key field it has no use for.
+- **Ids are still global.** A clash with another org is refused, not namespaced (S-104).
+- **The write is not one transaction.** Validation is complete before the first row, so
+  only a database failure mid-write could leave a partial import; `store` upserts row by
+  row, as `sync` always has.
+- **Retention is still 14 days for a file** (Q-1): importing history purges it, loudly.
+- **No CSV, no upload, no webhook, no export** (S-130 … S-136).
+- **The whole file is read into memory.** Fine for the sizes retention allows; not
+  measured beyond the tests.
 
 ### S-130 — CSV, with a mapping `[Rust]` ☐
 **Depends on:** S-102. **Change:** `graphify import --csv PATH --map map.json` where the

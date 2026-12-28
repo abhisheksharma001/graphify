@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, db, jobs, rules, schedule, secrets, server, sources, sync};
+use graphify::{assistants, auth, db, import, jobs, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,19 @@ pub enum Command {
         /// one already stored. A range, so stored rows do not count against `--last`.
         #[arg(long)]
         since: Option<String>,
+    },
+    /// Import calls from a file of call records (JSON array or JSON Lines) into a `file`
+    /// org. Makes no request and calls no model. Retention applies as it does to a sync.
+    Import {
+        /// The org to import into, by name. It must be a `file` org.
+        #[arg(long)]
+        org: String,
+        /// The file to read. See `docs/spec.md`, S-102, for the record format.
+        #[arg(long)]
+        file: PathBuf,
+        /// Make the org, as a `file` org, if it does not exist yet.
+        #[arg(long)]
+        create: bool,
     },
     /// Refresh the org's tools and assistants. `sync` does this first on its own.
     Assistants {
@@ -139,6 +152,14 @@ impl Cli {
                 for name in &report.names {
                     println!("{name}");
                 }
+                println!("{report}");
+                Ok(())
+            }
+            Command::Import { org, file, create } => {
+                let text = read(&file)?;
+                let mut db = db::Db::open(db::default_path())?;
+                let report = import::run(&mut db, &org, &text, create)
+                    .with_context(|| format!("importing {}", file.display()))?;
                 println!("{report}");
                 Ok(())
             }
