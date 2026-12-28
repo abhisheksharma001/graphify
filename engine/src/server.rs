@@ -20,7 +20,6 @@ use crate::secrets::{self, Secrets};
 use crate::sources;
 use crate::ui;
 use crate::sync;
-use crate::vapi::{self, Retry};
 use anyhow::Result;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{header, StatusCode};
@@ -36,13 +35,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Loopback, always, unless `GRAPHIFY_BIND` says otherwise.
 pub const DEFAULT_BIND: &str = "127.0.0.1:3737";
 
-/// A connectivity test answers now or not at all. The retry policy that serves a sync
-/// well would leave the settings screen spinning for fifteen seconds on a dead endpoint.
-const TEST_RETRY: Retry = Retry {
-    max: 0,
-    base_ms: 0,
-};
-
 /// Everything a handler needs. `Db` holds a `rusqlite::Connection`, which is not `Sync`,
 /// so it lives behind a mutex; the critical sections are single statements and the one
 /// handler that waits on the network takes what it needs and lets go first.
@@ -51,8 +43,9 @@ pub struct App {
     db: Arc<Mutex<Db>>,
     secrets: Arc<Secrets>,
     auth: Arc<Auth>,
-    /// Where the connectivity test points. Configurable so tests can aim at a mock.
-    vapi_base: String,
+    /// Where a source is opened instead of its own address. `None` everywhere but in the
+    /// tests, which aim the connectivity test at a mock.
+    source_base: Option<String>,
     /// The brain jobs that are parked on their go. Shared, because the thread holding a
     /// child and the handler that wakes it are on opposite sides of the process.
     jobs: Arc<Jobs>,
@@ -122,7 +115,7 @@ impl App {
             db: Arc::new(Mutex::new(db)),
             secrets: Arc::new(secrets),
             auth: Arc::new(auth),
-            vapi_base: vapi::DEFAULT_BASE.to_string(),
+            source_base: None,
             jobs: Arc::new(Jobs::new()),
             notices,
             brain: jobs::binary_from_env(),
@@ -152,8 +145,8 @@ impl App {
         self
     }
 
-    pub fn with_vapi_base(mut self, base: impl Into<String>) -> Self {
-        self.vapi_base = base.into();
+    pub fn with_source_base(mut self, base: impl Into<String>) -> Self {
+        self.source_base = Some(base.into());
         self
     }
 
@@ -478,11 +471,16 @@ fn named<'a>(allowed: &[&str], name: &str, body: &'a NewSecret) -> Result<&'a st
     Ok(value)
 }
 
-/// One `GET /assistant` with the org's key, to answer "is this key any good".
+/// "Is this key any good": one cheap read of the org's account, through its source.
+///
+/// Which provider that is, what the read is, and what its key is called are the source's
+/// to know (S-109). This handler knows there is an org, that it has a source, and that the
+/// answer is a number of assistants or a reason.
 async fn test_key(State(app): State<App>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     // The lock is taken and dropped before the request goes out: no handler waits on the
-    // network while holding the database.
-    let key = {
+    // network while holding the database. The source is opened — which is where the key
+    // is read — and asked for its question under the lock; the question is awaited after.
+    let probe = {
         let db = app.db();
         let org = known_org(&db, id)?;
         // An org whose source holds no key has no connection to test, and must not borrow
@@ -493,25 +491,21 @@ async fn test_key(State(app): State<App>, Path(id): Path<i64>) -> Result<Respons
                 "this org's source takes no key, so there is no connection to test",
             ));
         }
-        app.secrets.get(&db, Some(id), "vapi")?
-    };
-    let Some(key) = key else {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "this org has no Vapi key",
-        ));
+        // A source that cannot be opened is a request that cannot be made: no key stored,
+        // or a provider this build does not know. The source's own sentence says which.
+        sources::open_at(&db, &app.secrets, &org, app.source_base.as_deref())
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+            .check()
     };
 
     // A failure is an answer, not an error: "your key does not work" is what was asked.
-    // The provider's own message is safe to pass on — the key travels in a header, never in the
-    // URL or the body that a message could quote back.
-    Ok(
-        match vapi::fetch_all_at(&app.vapi_base, key.expose(), "assistant", TEST_RETRY).await {
-            Ok(list) => Json(json!({ "ok": true, "assistants": list.len() })),
-            Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
-        }
-        .into_response(),
-    )
+    // The provider's own message is safe to pass on — the key travels in a header, never
+    // in the URL or the body that a message could quote back.
+    Ok(match probe.await {
+        Ok(found) => Json(json!({ "ok": true, "assistants": found.assistants })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+    .into_response())
 }
 
 async fn list_assistants(

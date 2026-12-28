@@ -8,7 +8,7 @@
 use crate::db::{Assistant, Db, Org, Tool};
 use crate::extract::{at, extract, sha256_hex, str_at};
 use crate::secrets::Secrets;
-use crate::source::{Catalog, Field, Pending, Record, Scope, Source, Window};
+use crate::source::{Catalog, Checked, Field, Pending, Probe, Record, Scope, Source, Window};
 use crate::vapi::{fetch_all_at, fetch_calls_at, FetchOpts, Retry, DEFAULT_BASE};
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -44,8 +44,14 @@ impl Vapi {
     /// Against the real API with the org's own key: the environment first, then the
     /// encrypted store. The key is exposed once, into this struct, and is never returned.
     pub fn stored(db: &Db, secrets: &Secrets, org: &Org) -> Result<Self> {
+        Vapi::stored_at(db, secrets, org, DEFAULT_BASE)
+    }
+
+    /// The same, against an explicit base: the org's real key, somewhere other than the
+    /// real API. What lets a test of the whole path aim at a mock.
+    pub fn stored_at(db: &Db, secrets: &Secrets, org: &Org, base: &str) -> Result<Self> {
         match secrets.get(db, Some(org.id), NAME)? {
-            Some(key) => Ok(Vapi::at(DEFAULT_BASE, key.expose())),
+            Some(key) => Ok(Vapi::at(base, key.expose())),
             None => bail!(
                 "no Vapi key for org {}: set VAPI_API_KEY or store one via the API",
                 org.name
@@ -61,6 +67,17 @@ impl Source for Vapi {
 
     fn reports(&self) -> &'static [Field] {
         KIND.reports
+    }
+
+    /// One `GET /assistant`, tried once. The retry policy that serves a sync well would
+    /// leave a settings screen spinning for fifteen seconds on a dead endpoint.
+    fn check(&self) -> Probe {
+        let (base, key) = (self.base.clone(), self.key.clone());
+        Box::pin(async move {
+            let once = Retry { max: 0, base_ms: 0 };
+            let assistants = fetch_all_at(&base, &key, "assistant", once).await?.len();
+            Ok(Checked { assistants })
+        })
     }
 
     fn catalog(&self, org_id: i64) -> Pending<'_, Catalog> {

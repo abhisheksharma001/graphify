@@ -7,7 +7,7 @@
 //! No key, no client, no request. `engine/tests/outbound.rs` treats this as an ordinary
 //! file, and it is one.
 
-use crate::source::{Catalog, Field, Pending, Record, Scope, Source, Window};
+use crate::source::{Catalog, Field, Pending, Probe, Record, Scope, Source, Window};
 
 /// What `orgs.provider` holds for an org that is filled by import.
 pub const NAME: &str = "file";
@@ -69,6 +69,14 @@ impl Source for File {
 
     fn catalog(&self, _org_id: i64) -> Pending<'_, Catalog> {
         Box::pin(async { Ok(Catalog::default()) })
+    }
+
+    /// There is no account, so there is nothing to ask and no way for the answer to be
+    /// "yes". Said as an error rather than as a success that proved nothing.
+    fn check(&self) -> Probe {
+        Box::pin(async {
+            anyhow::bail!("this org's source takes no key, so there is no connection to test")
+        })
     }
 
     fn calls<'a>(&'a self, _: &'a Window, _: &'a Scope<'a>) -> Pending<'a, Vec<Record>> {

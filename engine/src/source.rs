@@ -132,6 +132,18 @@ fields! {
 /// at run time. Not `Send`: `sync` runs a source on the thread that holds the database.
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
 
+/// What [`Source::check`] returns. Unlike [`Pending`] it borrows nothing and is `Send`:
+/// the API asks this from a handler, which builds the question while it holds the
+/// database and waits for the answer after it has let go.
+pub type Probe = Pin<Box<dyn Future<Output = Result<Checked>> + Send>>;
+
+/// What one cheap read of an account proved (S-109): that the key opens it, and how many
+/// assistants it could see there. A source with no such notion says zero.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub assistants: usize,
+}
+
 /// One call, normalised: the row and the tool invocations that belong to it.
 ///
 /// A field the source did not report is `None`. Never 0, never an empty string standing
@@ -184,6 +196,14 @@ pub trait Source {
     /// Every tool and assistant the org has, in the order the source lists them. A source
     /// with no such notion returns an empty catalog, which is not an error.
     fn catalog(&self, org_id: i64) -> Pending<'_, Catalog>;
+
+    /// "Is this key any good": one cheap read of the account, tried once (S-109).
+    ///
+    /// A read, and of something small. Never a write, never a request that is billed,
+    /// never a model call — a button on a settings screen must not be able to spend
+    /// money. An account that refuses the key is an `Err` carrying the provider's own
+    /// words, which never include the key: it travels in a header.
+    fn check(&self) -> Probe;
 
     /// The calls in `window`, newest first.
     fn calls<'a>(&'a self, window: &'a Window, scope: &'a Scope<'a>) -> Pending<'a, Vec<Record>>;

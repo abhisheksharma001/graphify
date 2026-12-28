@@ -8747,10 +8747,64 @@ carries the list as column names.
   `Source::calls`.** `File::calls` returns nothing by design, and the wire path is
   `tests/vapi.rs`'s.
 
-### S-109 — "Test connection" goes through the seam `[Rust]` ☐
+### S-109 — "Test connection" goes through the seam `[Rust]` ☑
 **PR:** one. **Depends on:** S-103. **Change:** `Source::check()` — one cheap read per
 provider; `server.rs` stops naming `vapi`. **Must not:** make a call that costs money or
 a model call (S-74 #7).
+
+**Files (as built):** `engine/src/source.rs` (`Source::check`, `Checked`, `Probe`),
+`engine/src/sources/{mod,vapi,file}.rs` (`open_at`, `Vapi::stored_at`, the two
+implementations), `engine/src/server.rs` (the handler; `vapi_base` → `source_base`),
+`engine/tests/source.rs` (+4), `engine/tests/server.rs` (+2, and `with_vapi_base` →
+`with_source_base` at its one call site), `engine/tests/vocabulary.rs` (the two
+`server.rs` exceptions deleted).
+
+**As built.** `check()` returns a future that borrows nothing and is `Send`: the handler
+opens the source and takes the question while it holds the database, lets go, then waits.
+Vapi's check is the read it always was — one `GET /assistant`, no retry. `file`'s check is
+an error, not an empty success. The response is unchanged: `{ok, assistants}` or
+`{ok: false, error}`. `grep -i vapi engine/src/server.rs` returns nothing.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the check retries twice | `a_check_that_fails_is_not_tried_again` |
+| 2 | the handler's "this source takes no key" refusal switched off | `a_file_org_holds_no_key_and_borrows_none` |
+| 3 | a comment naming the provider added to `server.rs` | `no_providers_word_is_outside_that_providers_files` |
+
+One break did **not** go red and is recorded for that: making `open_at` hand an unknown
+provider the first provider's source. `testing_an_org_whose_provider_nobody_knows_asks_no_one`
+still passed, because the handler's key-less refusal answers 400 before the source is
+opened. The test is true of the route and is guarded twice; it does not by itself prove
+the registry's refusal, which `an_org_whose_provider_nobody_knows_gets_no_source` (S-101)
+does.
+
+**Verified:** `cargo test -q` 478 passed over 26 suites, clippy clean.
+`engine/tests/outbound.rs` unedited: the request still leaves from `vapi.rs`.
+
+**Learned:**
+- **The seam's futures could not be awaited from a handler.** `Pending` is deliberately
+  not `Send` (`sync` runs a source on the thread that holds the database), and axum needs
+  a handler's future to be. Rather than loosen `Pending` for every method, `check` alone
+  returns an owned, `Send` future — a source clones its address and key into it. A test
+  asserts the bound on the type.
+- **The mock address had been a provider's name in `App`.** `with_vapi_base` became
+  `with_source_base`, an `Option`: `None` is every source's own address, and only the
+  tests pass one.
+- **A missing key's message is now the source's.** `POST /api/orgs/{id}/test` on a keyed
+  org with nothing stored used to answer 400 "this org has no Vapi key"; it answers 400
+  with what `sync` has always said: "no Vapi key for org acme: set VAPI_API_KEY or store
+  one via the API". Same status, one sentence instead of two to keep in step.
+- **A 5xx from a check says "kept failing after 0 retries" and not the status.** That is
+  `vapi.rs`'s existing message and was left alone; the new test asserts what it says.
+
+**Not done:**
+- **`Checked` counts assistants because that is what the screen prints.** A provider
+  with no assistants answers 0; whether the settings screen should then say "0
+  assistants" or something else is that connector's step.
+- **`source_base` is used by this one route.** Nothing else in the server opens a source;
+  `sync` is the CLI's.
 
 ### S-110 — The drawer's timeline is ours `[Rust]` ☐
 **PR:** one. **Depends on:** S-104. **Change:** `slim` v2: a normalised

@@ -63,8 +63,23 @@ pub fn provider_of(org: &Org) -> &str {
 /// The key comes from the environment first and the encrypted store second, as it always
 /// has, and goes nowhere but into the source.
 pub fn open(db: &Db, secrets: &Secrets, org: &Org) -> Result<Box<dyn Source>> {
+    open_at(db, secrets, org, None)
+}
+
+/// [`open`], with every source that has an address pointed at `base` instead of its own.
+/// `None` is the real thing. The API's tests are the only caller that passes one: it is
+/// how the whole path from a route to a provider is run against a mock.
+pub fn open_at(
+    db: &Db,
+    secrets: &Secrets,
+    org: &Org,
+    base: Option<&str>,
+) -> Result<Box<dyn Source>> {
     match provider_of(org) {
-        vapi::NAME => Ok(Box::new(vapi::Vapi::stored(db, secrets, org)?)),
+        vapi::NAME => Ok(Box::new(match base {
+            Some(base) => vapi::Vapi::stored_at(db, secrets, org, base)?,
+            None => vapi::Vapi::stored(db, secrets, org)?,
+        })),
         file::NAME => Ok(Box::new(file::File)),
         other => bail!(
             "org {} has provider {other:?}, which this build does not know; it knows {}",

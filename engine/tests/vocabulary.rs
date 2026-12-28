@@ -139,18 +139,6 @@ const EXCEPTIONS: &[Exception] = &[
         reason: "the same registry declaring the module it then names",
     },
     Exception {
-        file: "engine/src/server.rs",
-        fragment: "vapi",
-        reason: "\"test connection\" still calls the first provider's client directly; \
-                 S-109 puts it behind the seam and removes this line with it",
-    },
-    Exception {
-        file: "engine/src/server.rs",
-        fragment: "this org has no Vapi key",
-        reason: "the refusal that same handler gives when the key it reads by name is \
-                 missing; it goes with the handler in S-109",
-    },
-    Exception {
         file: "engine/src/cli.rs",
         fragment: "Vapi",
         reason: "two lines of `--help` text describing the product as it was; S-160 \

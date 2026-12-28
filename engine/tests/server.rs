@@ -81,7 +81,7 @@ async fn serve_auth(
     let store = Secrets::open(dir.path().join(".secret")).unwrap();
     let mut app = App::new(db, store, auth);
     if let Some(base) = vapi_base {
-        app = app.with_vapi_base(base);
+        app = app.with_source_base(base);
     }
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1701,4 +1701,60 @@ async fn an_instant_with_an_offset_filters_as_the_instant_it_names() {
 /// `+` is a space in a query string, so an offset has to be escaped to survive the trip.
 fn urlencode(v: &str) -> String {
     v.replace('+', "%2B").replace(':', "%3A")
+}
+
+// --- "test connection" goes through the seam (S-109) -------------------------------------
+
+/// The route asks the org's source and no particular provider. An org on a provider this
+/// build does not know has no source to ask, and is told so — it is not handed the first
+/// provider's check with whatever key the environment holds.
+#[tokio::test]
+async fn testing_an_org_whose_provider_nobody_knows_asks_no_one() {
+    let _guard = env_lock().await;
+    clear_env();
+    let somewhere = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&somewhere)
+        .await;
+    let s = serve_with(None, Some(somewhere.uri()), |db, _| {
+        db.create_org_as("pigeons", "carrier-pigeon").unwrap();
+    })
+    .await;
+    std::env::set_var("VAPI_API_KEY", "sk-from-the-environment-0003");
+
+    let (status, body) = post_empty(&reqwest::Client::new(), &s.url("/api/orgs/2/test")).await;
+    clear_env();
+
+    assert_eq!(status, 400, "{body}");
+    assert!(somewhere.received_requests().await.unwrap().is_empty(), "something was asked");
+}
+
+/// The whole of what the route sends to a provider, seen from the provider's side: one
+/// GET. Nothing that is billed, nothing with a body, nothing to a model (S-74 #7).
+#[tokio::test]
+async fn the_key_test_sends_one_read_and_nothing_else() {
+    let _guard = env_lock().await;
+    clear_env();
+    let provider = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "id": "a-1" }])))
+        .mount(&provider)
+        .await;
+    let s = serve_with(None, Some(provider.uri()), |_, _| {}).await;
+    let http = reqwest::Client::new();
+    http.put(s.url("/api/orgs/1/secrets/vapi"))
+        .json(&json!({ "value": "sk-good-key-0004" }))
+        .send()
+        .await
+        .unwrap();
+
+    let (status, body) = post_empty(&http, &s.url("/api/orgs/1/test")).await;
+
+    assert_eq!((status, &body["ok"], &body["assistants"]), (200, &json!(true), &json!(1)));
+    let sent = provider.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method.to_string(), "GET");
+    assert!(sent[0].body.is_empty());
+    assert!(!body.to_string().contains("sk-good-key"), "the key came back: {body}");
 }
