@@ -204,15 +204,16 @@ impl Secrets {
 /// `ANTHROPIC_API_KEY` would be a key that is set and a brain that cannot see it.
 pub fn env_var(name: &str) -> Option<&'static str> {
     match name {
-        "vapi" => Some("VAPI_API_KEY"),
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "openai" => Some("OPENAI_API_KEY"),
         "typesafe" => Some("TYPESAFE_API_KEY"),
-        _ => None,
+        // An org's key is its provider's, and so is the variable that overrides it: the
+        // provider's own file says what it is called (S-106).
+        other => crate::sources::env_var(other),
     }
 }
 
-/// A variable that is set to whitespace is not an override. An empty `VAPI_API_KEY=` in a
+/// A variable that is set to whitespace is not an override. An empty `SOME_API_KEY=` in a
 /// compose file would otherwise mask a perfectly good stored key with nothing.
 fn from_env(name: &str) -> Option<String> {
     let v = std::env::var(env_var(name)?).ok()?;

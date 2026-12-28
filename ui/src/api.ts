@@ -115,7 +115,7 @@ export type Stats = {
 /** One bucket of a numeric structured key, on the same axis as `per_bucket`. */
 export type NumberBucket = { bucket: string; avg: number | null }
 
-/** One top-level key of `analysis.structuredData`, with the one chart it can honestly
+/** One top-level key of a call's structured data, with the one chart it can honestly
  * carry. The engine decides which: a key is a `number` only when every value it carried
  * was one, `text` when they were all scalars, and `other` when any was an object or a
  * list — which is neither a count nor an average. */

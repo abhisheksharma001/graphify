@@ -1,12 +1,12 @@
 //! The HTTP API. The routes over the local database, plus a login when a password is
 //! configured, plus the dashboard itself on everything left over. Everything here is
-//! read-only against Vapi and write-only against SQLite: the only outbound request the
+//! read-only against a provider and write-only against SQLite: the only outbound request the
 //! whole file can make is the connectivity test, and that one is a `GET`.
 //!
 //! The pattern routes start a brain subprocess and read its row back; the spawning itself
 //! is `jobs`'.
 //!
-//! Bound to loopback unless told otherwise. A dashboard that reaches a Vapi key is not
+//! Bound to loopback unless told otherwise. A dashboard that reaches a provider's key is not
 //! something to put on `0.0.0.0` because a default said so.
 
 use crate::ask;
@@ -503,7 +503,7 @@ async fn test_key(State(app): State<App>, Path(id): Path<i64>) -> Result<Respons
     };
 
     // A failure is an answer, not an error: "your key does not work" is what was asked.
-    // Vapi's own message is safe to pass on — the key travels in a header, never in the
+    // The provider's own message is safe to pass on — the key travels in a header, never in the
     // URL or the body that a message could quote back.
     Ok(
         match vapi::fetch_all_at(&app.vapi_base, key.expose(), "assistant", TEST_RETRY).await {

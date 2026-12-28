@@ -144,7 +144,7 @@ fn pattern_row(r: &Row) -> rusqlite::Result<Pattern> {
     })
 }
 
-/// A `calls` row. Every field Vapi may omit is an `Option`: missing stays NULL, never 0.
+/// A `calls` row. Every field a source may omit is an `Option`: missing stays NULL, never 0.
 #[derive(Debug, Default)]
 pub struct Call {
     pub id: String,
@@ -203,7 +203,7 @@ pub struct ToolCall {
     pub result_excerpt: Option<String>,
 }
 
-/// One `tools` row. `kind` is Vapi's top-level `type`, which is a Rust keyword.
+/// One `tools` row. `kind` is the column `type`, which is a Rust keyword.
 #[derive(Debug, Default)]
 pub struct Tool {
     pub id: String,
@@ -470,7 +470,7 @@ impl Db {
     }
 
     /// Newest `created_at` stored for the org, or NULL if it has no calls yet. Used as the
-    /// incremental cutoff, so it must be the raw Vapi string, not a reformatted one.
+    /// incremental cutoff, so it must be the string as stored, not a reformatted one.
     pub fn newest_call_created_at(&self, org_id: i64) -> Result<Option<String>> {
         Ok(self.conn.query_row(
             "SELECT max(created_at) FROM calls WHERE org_id = ?1",
@@ -479,7 +479,7 @@ impl Db {
         )?)
     }
 
-    /// Names of the org's tools whose `type` is `transferCall`. Empty until S-10 fills
+    /// Names of the org's tools the catalog marked as transfers. Empty until S-10 fills
     /// `tools`, which only means transfers get spotted by ended reason and destination.
     pub fn transfer_tool_names(&self, org_id: i64) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare(

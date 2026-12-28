@@ -699,7 +699,7 @@ pub struct Stats {
     pub tool_failures_by_name: BTreeMap<String, i64>,
     pub by_assistant: Vec<ByAssistant>,
     pub success_eval_counts: BTreeMap<String, i64>,
-    /// Every top-level key of `analysis.structuredData` the selection carried, in name
+    /// Every top-level key of the `structured` column the selection carried, in name
     /// order — never in count order, so a filter that changes the numbers never reorders
     /// the charts drawn from them.
     pub structured_fields: Vec<StructuredField>,

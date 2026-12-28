@@ -79,7 +79,7 @@ pub struct Tool {
 }
 
 /// Which side of the conversation a line came from. `Other` is the system line and
-/// anything else Vapi labels: a real speaker, so it starts a turn, but neither of the two
+/// anything else a transcript labels: a real speaker, so it starts a turn, but neither of the two
 /// the DSL can ask for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Side {
@@ -246,7 +246,7 @@ fn called(call: &Subject, names: &[String]) -> bool {
         .any(|t| listed(names, t.name.as_deref()))
 }
 
-/// Who Vapi puts in front of a line. Mirrors the parser in `ui/src/CallDrawer.tsx`,
+/// Who a transcript puts in front of a line. Mirrors the parser in `ui/src/CallDrawer.tsx`,
 /// deliberately word for word: the drawer a reader checks a match against and the rule
 /// that produced it must agree on who said what.
 fn side(head: &str) -> Option<Side> {
@@ -258,7 +258,7 @@ fn side(head: &str) -> Option<Side> {
     }
 }
 
-/// The transcript as turns. Vapi sends one string of `Speaker: line` rows; a line whose
+/// The transcript as turns. It is one string of `Speaker: line` rows; a line whose
 /// head is a known speaker starts a turn and **anything else continues the previous one**,
 /// so a colon inside a sentence never invents a speaker and no line is ever dropped.
 ///

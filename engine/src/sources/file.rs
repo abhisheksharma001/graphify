@@ -13,7 +13,7 @@ use crate::source::{Catalog, Pending, Record, Scope, Source, Window};
 pub const NAME: &str = "file";
 
 /// A file has no account to read, so an org filled from one holds no key.
-pub const KIND: super::Kind = super::Kind { provider: NAME, secrets: &[] };
+pub const KIND: super::Kind = super::Kind { provider: NAME, secrets: &[], env: &[] };
 
 pub struct File;
 

@@ -17,7 +17,11 @@ use serde_json::Value;
 pub const NAME: &str = "vapi";
 
 /// One key per org, stored under the provider's own name.
-pub const KIND: super::Kind = super::Kind { provider: NAME, secrets: &[NAME] };
+pub const KIND: super::Kind = super::Kind {
+    provider: NAME,
+    secrets: &[NAME],
+    env: &[(NAME, "VAPI_API_KEY")],
+};
 
 pub struct Vapi {
     base: String,

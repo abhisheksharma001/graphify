@@ -18,6 +18,10 @@ pub const PROVIDERS: [&str; 2] = [vapi::NAME, file::NAME];
 pub struct Kind {
     pub provider: &'static str,
     pub secrets: &'static [&'static str],
+    /// The environment variable that overrides each secret, by secret name. Not part of
+    /// what `/api/sources` says: a browser has no use for the name of a variable.
+    #[serde(skip)]
+    pub env: &'static [(&'static str, &'static str)],
 }
 
 /// One per entry of [`PROVIDERS`], in the same order; a test holds the two together.
@@ -26,6 +30,16 @@ pub const KINDS: [Kind; 2] = [vapi::KIND, file::KIND];
 /// The provider's description, or `None` for a word this build does not know.
 pub fn kind(provider: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.provider == provider)
+}
+
+/// The environment variable that overrides an org secret of this name, whichever provider
+/// declares it.
+pub fn env_var(secret: &str) -> Option<&'static str> {
+    KINDS
+        .iter()
+        .flat_map(|k| k.env)
+        .find(|(name, _)| *name == secret)
+        .map(|(_, var)| *var)
 }
 
 /// The secrets an org on this provider may hold. Empty for a provider this build does not

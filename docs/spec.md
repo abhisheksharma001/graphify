@@ -8606,13 +8606,70 @@ name edited: the six slices still add up to `cost`.
   wherever the file said. S-142 owns per-source wording.
 - **`CallDrawer.tsx` still parses `Speaker: line` rows and reads `slim`** (S-110).
 
-### S-106 — A provider's words stay in a provider's files `[Rust]` ☐
+### S-106 — A provider's words stay in a provider's files `[Rust]` ☑
 **PR:** one. **Depends on:** S-105. **Files:** `engine/tests/vocabulary.rs` (new),
 `brain/tests/`. **Today:** Must-never #6 is a sentence. **Change:** a table of
 `provider → (its files, its words)`; a tree walk failing when a word appears outside its
 files in `engine/src`, `brain/src`, `brain/baml_src`, `ui/src`; synthetic tests on the
 rule itself (S-72's lesson). **Acceptance:** adding `"endedReason"` to `queries.rs` fails
 the suite. **Must not:** pass by listing exceptions without a reason beside each.
+
+**Files (as built):** `engine/tests/vocabulary.rs` (new, 10 tests),
+`brain/tests/test_vocabulary.py` (new, 8 tests). To get the tree to pass:
+`engine/src/secrets.rs` and `engine/src/sources/{mod,vapi,file}.rs` (the override variable
+for an org's key is declared by its provider — `Kind.env` — instead of being a `"vapi"`
+arm in `secrets::env_var`), and comments reworded in `engine/src/{server,sync,queries,
+lib,rules,db,schedule,jev}.rs` and `ui/src/{api.ts,series.ts,charts/Analysis.tsx,
+charts/EndedGroups.tsx}`.
+
+**The rule as built.** One table: provider → its files, its words. A word is either the
+provider's name, matched in any case (so `Vapi`, `vapi::`, `VAPI_API_KEY` and `cost_vapi`
+are all one word), or a key of its JSON or one of its ended-reason codes, matched exactly
+(so `ended_reason` and `transferred` are not `endedReason` and `transferCall`). The walk
+covers `engine/src`, `brain/src`, `brain/baml_src`, `ui/src` — code, strings and comments
+alike — and a breach is reported as `file:line says "word", which is vapi's`.
+
+**Exceptions: eight, each a fragment of a line with its reason beside it.** Two are
+permanent (the `pub mod` declarations; the registry in `sources/mod.rs` naming the module;
+the connector's display label in `Settings.tsx`). Five are debts with a step's name on
+them: `server.rs`'s test-connection handler (S-109, which removes them), two lines of
+`--help` text in `cli.rs` (S-160), one field description in `rule.baml` (S-153). A test
+fails an exception with no reason, one whose fragment is no longer on any line of its
+file, and one short enough to excuse anything.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `// row.get("endedReason")` added to `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files`: `engine/src/queries.rs:10 says "endedReason", which is vapi's` |
+| 2 | `# what Vapi made of the call` added to `brain/src/graphify_brain/label.py` | the same engine test, and `test_no_providers_word_is_in_the_brain` under `uv run pytest` |
+
+**Verified:** `cargo test -q` 462 passed over 25 suites, clippy clean; `uv run pytest -q`
+296 passed; `pnpm build` clean, `pnpm test` 61 passed. `engine/tests/outbound.rs` unedited.
+
+**Learned:**
+- **A word list has to be proved against the provider's own files.** The first draft
+  listed `messagesOpenAIFormatted`, `forwardedPhoneNumber` and `pipeline-error` from
+  memory of the API; none of them is anywhere in this tree, so they guarded nothing and
+  read as coverage. `the_walk_reads_the_tree_and_the_words_are_real` requires every listed
+  word to appear in one of its provider's files — a word the extractor does not read
+  cannot leak out of it.
+- **Comments had to count, and that is where almost all of it was.** After S-105 the only
+  provider word in *code* outside the provider's files was the `"vapi"` arm in
+  `secrets::env_var` and the test-connection handler. Twenty-odd comments explained
+  normalised rows as "what Vapi returns". Those are how the next column gets named.
+- **The brain needed no table of its own.** It has no provider, so no file of its own may
+  say one; its test reads the word list out of the Rust file between two markers and
+  fails if it parses to fewer than twenty.
+- **A provider with no vocabulary still has to be accounted for.** `file` is in
+  `NO_VOCABULARY` with its reason; a third provider added to `sources::PROVIDERS` fails
+  `the_table_covers_every_provider_this_build_knows` until someone decides which it is.
+
+**Not done:**
+- **`engine/tests/`, `docs/` and the README are not walked.** Tests name the provider
+  they fixture; the step's four directories are product source.
+- **UI test files are skipped** (`*.test.*`), for the same reason, stated in `skipped()`.
+- **The file list is three top-level files until S-107 moves them.**
 
 ### S-107 — Connectors live under `engine/src/sources/<provider>/` `[Rust]` ☐
 **PR:** one. **Depends on:** S-106. **Change:** `vapi.rs`, `extract.rs`,
