@@ -35,6 +35,8 @@ fn graphify(path: &Path) -> Command {
     let mut cmd = Command::cargo_bin("graphify").unwrap();
     cmd.env("GRAPHIFY_DB", path)
         .env_remove("VAPI_API_KEY")
+        .env_remove("TWILIO_ACCOUNT_SID")
+        .env_remove("TWILIO_AUTH_TOKEN")
         .env_remove("GRAPHIFY_SECRET");
     cmd
 }
@@ -374,6 +376,91 @@ fn a_key_in_the_environment_is_reported_present_and_no_part_of_it_is_printed() {
     assert!(text.contains("missing — set VAPI_API_KEY"), "{text}");
 }
 
+// --- a provider that takes two secrets (S-121) ------------------------------------------
+
+/// An account identifier unlike anything `doctor` could print by accident: the other half
+/// of a pair, stored as a secret beside the token and treated as one.
+const ACCOUNT_SENTINEL: &str = "ACcccccccccccccccccccccccccccccccc";
+
+#[track_caller]
+fn no_part_of_the_account(text: &str) {
+    for window in ACCOUNT_SENTINEL.as_bytes().windows(6) {
+        let part = std::str::from_utf8(window).unwrap();
+        assert!(!text.contains(part), "the output contains {part:?}, a piece of the account:\n{text}");
+    }
+}
+
+/// A provider that authenticates with a pair has a key when it has both halves. One half
+/// is not "present": the org cannot be read with it, and the half that is missing is the
+/// one named.
+#[test]
+fn a_provider_with_two_secrets_is_missing_until_it_has_both() {
+    use sources::twilio::{ACCOUNT, NAME};
+    let f = fixture();
+    let org = f.db.create_org_as("carrier", NAME).unwrap();
+    assert_eq!(sources::secret_names(NAME), [ACCOUNT, NAME]);
+
+    let key = |path: &Path| doctor::run(path).unwrap().orgs.unwrap().remove(0).key;
+    // As above: `doctor::run` reads the real environment, so the store is all this
+    // asserts on; the command-level test below controls the environment.
+    if ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"]
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|v| !v.trim().is_empty()))
+    {
+        return;
+    }
+    assert_eq!(key(&f.path), Key::Missing(Some("TWILIO_ACCOUNT_SID")));
+
+    let secrets = Secrets::open(f.dir.path().join(".secret")).unwrap();
+    secrets.set(&f.db, Some(org), ACCOUNT, ACCOUNT_SENTINEL).unwrap();
+    assert_eq!(key(&f.path), Key::Missing(Some("TWILIO_AUTH_TOKEN")));
+
+    // The token alone is not a key either, and what is missing is the identifier.
+    f.db.conn().execute("DELETE FROM secrets", []).unwrap();
+    secrets.set(&f.db, Some(org), NAME, SENTINEL).unwrap();
+    assert_eq!(key(&f.path), Key::Missing(Some("TWILIO_ACCOUNT_SID")));
+
+    secrets.set(&f.db, Some(org), ACCOUNT, ACCOUNT_SENTINEL).unwrap();
+    assert_eq!(key(&f.path), Key::Stored);
+
+    let text = said(&mut graphify(&f.path));
+    assert!(text.contains("present, in the encrypted store"), "{text}");
+    no_part_of_the_key(&text);
+    no_part_of_the_account(&text);
+}
+
+#[test]
+fn a_pair_in_the_environment_is_named_by_both_variables_and_neither_half_is_printed() {
+    let f = fixture();
+    let org = f.db.create_org_as("carrier", sources::twilio::NAME).unwrap();
+
+    // One variable is half a key: the other half is what is missing.
+    let text = said(graphify(&f.path).env("TWILIO_ACCOUNT_SID", ACCOUNT_SENTINEL));
+    assert!(text.contains("missing — set TWILIO_AUTH_TOKEN"), "{text}");
+    no_part_of_the_account(&text);
+
+    let text = said(graphify(&f.path)
+        .env("TWILIO_ACCOUNT_SID", ACCOUNT_SENTINEL)
+        .env("TWILIO_AUTH_TOKEN", SENTINEL));
+    assert!(
+        text.contains("present, from the environment (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)"),
+        "{text}"
+    );
+    no_part_of_the_key(&text);
+    no_part_of_the_account(&text);
+
+    // One half from a variable and one from the store is a whole key, and a stored row
+    // is part of it: it is not called an environment key.
+    Secrets::open(f.dir.path().join(".secret"))
+        .unwrap()
+        .set(&f.db, Some(org), sources::twilio::NAME, SENTINEL)
+        .unwrap();
+    let text = said(graphify(&f.path).env("TWILIO_ACCOUNT_SID", ACCOUNT_SENTINEL));
+    assert!(text.contains("present, in the encrypted store"), "{text}");
+    no_part_of_the_key(&text);
+    no_part_of_the_account(&text);
+}
+
 /// The text guard beside the wire one. `doctor.rs` cannot print what it never holds: it
 /// does not open the secret store, does not ask for a value, and selects neither the
 /// ciphertext nor the tail. Comments may talk about all of these; code may not name them.
@@ -393,7 +480,7 @@ fn the_doctor_never_has_a_key_in_its_hands() {
         assert!(!code.contains(word), "doctor.rs names {word}");
     }
     // Nor a way out: no source is opened, so no connector is ever constructed.
-    for word in ["sources::open", "Source", "reqwest", "vapi::", "tokio", ".await"] {
+    for word in ["sources::open", "Source", "reqwest", "vapi::", "twilio::", "tokio", ".await"] {
         assert!(!code.contains(word), "doctor.rs names {word}");
     }
 }

@@ -4,9 +4,10 @@
 //! first paragraph of `.claude/CLAUDE.md` — and all four are prose, which nothing compiles.
 //! These tests are the compiler: a source the build knows must be named, a platform it
 //! does not read may be named only where the same paragraph says it is not built, a
-//! connector that was written from a vendor's SDK and has never read a real account may be
-//! named only where the same paragraph says that, and the platforms and products the
-//! spec's research table only reached through a search engine are not named at all.
+//! connector that was written from what a vendor publishes and has never read a real
+//! account may be named only where the same paragraph says that — and, in a table or a
+//! list, the same row or item — and the platforms and products the spec's research table
+//! only reached through a search engine are not named at all.
 
 use assert_cmd::Command;
 use graphify::sources::PROVIDERS;
@@ -15,16 +16,18 @@ use std::path::Path;
 /// Platforms the spec plans a connector for and has read from the vendor's own published
 /// artifact. Saying they are planned is true; saying anything that reads as "supported"
 /// is not, so each may appear only in a paragraph that also says [`NOT_BUILT`].
-const PLANNED: [&str; 2] = ["twilio", "retell"];
+const PLANNED: [&str; 1] = ["retell"];
 
 /// The words a paragraph naming a planned platform must carry.
 const NOT_BUILT: &str = "not built";
 
-/// Connectors this build has that no real account has ever been read with (S-120). Built
-/// is true of them; anything that reads as "works" is not known, so each may appear only
-/// in a paragraph that also says [`NEVER_RUN`]. A name leaves this list when a recorded
-/// read of a real account (the probe in `docs/connectors.md`) is its fixture, not before.
-const UNPROVEN: [&str; 2] = ["elevenlabs", "bland"];
+/// Connectors this build has that no real account has ever been read with (S-120,
+/// S-123, S-121). Built is true of them; anything that reads as "works" is not known, so
+/// each may appear only in a paragraph that also says [`NEVER_RUN`] — and, where the
+/// paragraph is a table or a list, only in a row or item that says it itself. A name
+/// leaves this list when a recorded read of a real account (the probe in
+/// `docs/connectors.md`) is its fixture, not before.
+const UNPROVEN: [&str; 3] = ["elevenlabs", "bland", "twilio"];
 
 /// The words a paragraph naming an unproven connector must carry.
 const NEVER_RUN: &str = "never been run against the live service";
@@ -94,11 +97,50 @@ fn faults(text: &str) -> Vec<String> {
             }
         }
         for name in UNPROVEN {
-            if lower.contains(name) && !lower.contains(NEVER_RUN) {
+            if !lower.contains(name) {
+                continue;
+            }
+            if !lower.contains(NEVER_RUN) {
                 out.push(format!(
                     "names {name} in a paragraph that does not say it has {NEVER_RUN}"
                 ));
+                continue;
             }
+            // The paragraph says it somewhere. In a table or a list that is not enough:
+            // each row or item is a claim of its own, and with two such connectors listed
+            // one under the other, the sentence beside the first would otherwise stand in
+            // for the second (S-121).
+            for item in items(paragraph) {
+                let item = item.to_lowercase();
+                if item.contains(name) && !item.contains(NEVER_RUN) {
+                    out.push(format!(
+                        "names {name} in a row or list item that does not itself say it has {NEVER_RUN}"
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The table rows and list items of a paragraph, each whole. A row is one line; an item
+/// runs from the line that opens it to the line before the next one opens. A paragraph of
+/// plain prose has none.
+fn items(paragraph: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in paragraph.lines() {
+        let start = line.trim_start();
+        if start.starts_with('|') {
+            out.push(line.to_string());
+            open = false;
+        } else if start.starts_with("- ") {
+            out.push(line.to_string());
+            open = true;
+        } else if open {
+            let item = out.last_mut().expect("an item is open");
+            item.push('\n');
+            item.push_str(line);
         }
     }
     out
@@ -144,7 +186,7 @@ fn the_rule_catches_what_it_is_for() {
 
     assert_eq!(faults("Works with Vapi and Retell.").len(), 1);
     // The disclaimer has to be in the same paragraph as the name, not somewhere above it.
-    assert_eq!(faults("Not built yet.\n\nWorks with Twilio.").len(), 1);
+    assert_eq!(faults("Not built yet.\n\nWorks with Retell.").len(), 1);
     assert_eq!(faults("Unlike Roark, this is self-hosted.").len(), 1);
     assert_eq!(faults("Use it with LiveKit agents (not built).").len(), 1);
 
@@ -158,6 +200,26 @@ fn the_rule_catches_what_it_is_for() {
     // In the same paragraph, as for a planned one; and "not built" is not the sentence.
     assert_eq!(faults("Never been run against the live service.\n\nPulls from ElevenLabs.").len(), 1);
     assert_eq!(faults("ElevenLabs Agents: not built.").len(), 1);
+    // And the same for the second of them (S-121), which is held to the same sentence.
+    assert_eq!(faults("Reads Twilio Voice call records.").len(), 1);
+    assert_eq!(faults("Twilio Voice (not built).").len(), 1);
+    assert!(faults(
+        "Reads Twilio Voice call records; that connector has never been run against the live service."
+    )
+    .is_empty());
+
+    // A table row and a list item are each a claim of their own: the sentence beside one
+    // connector does not cover the one listed under it.
+    let said = "has never been run against the live service";
+    let count = |text: String| faults(&text).len();
+    assert_eq!(count(format!("| ElevenLabs | {said} |\n| Twilio Voice | pulls call records |")), 1);
+    assert_eq!(count(format!("| ElevenLabs | reads conversations |\n| Twilio Voice | {said} |")), 1);
+    assert_eq!(count(format!("- ElevenLabs: {said}.\n- Twilio Voice: pulls records,\n  by page.")), 1);
+    // An item that runs over several lines is read whole, and a row that says it is fine.
+    assert_eq!(count(format!("- ElevenLabs: {said}.\n- Twilio Voice: pulls records, and\n  {said}.")), 0);
+    assert_eq!(count(format!("| ElevenLabs | {said} |\n| Twilio Voice | {said} |")), 0);
+    // Still one fault, not two, for a paragraph that never says it at all.
+    assert_eq!(faults("- Twilio Voice: pulls call records.").len(), 1);
 }
 
 /// The two lists are two different claims. A name on both would have to be called built

@@ -82,10 +82,13 @@ impl Org {
 pub enum Key {
     /// The provider takes no key.
     NotNeeded,
-    /// Set in the environment, under this variable. The environment wins over the store.
-    Environment(&'static str),
+    /// Set in the environment, under these variables: one for each secret the provider
+    /// takes, and every one of them set. The environment wins over the store.
+    Environment(Vec<&'static str>),
     /// A row in the encrypted store. Not decrypted here, so this says it is present and
-    /// does not say it is readable under the current `GRAPHIFY_SECRET`, or valid.
+    /// does not say it is readable under the current `GRAPHIFY_SECRET`, or valid. For a
+    /// provider that takes more than one secret: every one is present, and at least one
+    /// of them is a stored row rather than a variable.
     Stored,
     /// Neither. Carries the variable that would supply one, where the provider has one.
     Missing(Option<&'static str>),
@@ -166,32 +169,47 @@ pub fn run(path: &Path) -> Result<Report> {
 }
 
 /// Is a key for this org present? Decided without reading one.
+///
+/// A provider that takes more than one secret has a key when it has all of them, and is
+/// missing one from the first that is absent — the variable named is that one's.
 fn key(conn: &Connection, org_id: i64, provider: &str) -> Result<Key> {
     if provider == file::NAME {
         return Ok(Key::NotNeeded);
     }
-    // A provider's key is stored under the provider's own name.
-    let variable = secrets::env_var(provider);
-    if let Some(var) = variable {
-        // The same test `secrets` applies: a variable set to nothing is not an override.
-        if std::env::var(var).is_ok_and(|v| !v.trim().is_empty()) {
-            return Ok(Key::Environment(var));
+    // What the provider's own description says it holds. A provider this build does not
+    // know declares nothing, and its key, if it has one, is under the provider's own name.
+    let declared = secrets::org_names(provider);
+    let names: &[&str] = if declared.is_empty() { &[provider] } else { declared };
+
+    let mut from_environment = Vec::new();
+    for name in names {
+        let variable = secrets::env_var(name);
+        if let Some(var) = variable {
+            // The same test `secrets` applies: a variable set to nothing is not an override.
+            if std::env::var(var).is_ok_and(|v| !v.trim().is_empty()) {
+                from_environment.push(var);
+                continue;
+            }
+        }
+        // `SELECT 1`: that there is a row is the whole question. The row's other columns
+        // are the sealed key and its last four characters, and neither is asked for.
+        let stored = conn
+            .query_row(
+                "SELECT 1 FROM secrets WHERE org_id = ?1 AND name = ?2",
+                rusqlite::params![org_id, name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !stored {
+            return Ok(Key::Missing(variable));
         }
     }
-    // `SELECT 1`: that there is a row is the whole question. The row's other columns are
-    // the sealed key and its last four characters, and neither is asked for.
-    let stored = conn
-        .query_row(
-            "SELECT 1 FROM secrets WHERE org_id = ?1 AND name = ?2",
-            rusqlite::params![org_id, provider],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    Ok(if stored {
-        Key::Stored
+    // Nothing was missing. Every part came from a variable, or at least one is a row.
+    Ok(if from_environment.len() == names.len() {
+        Key::Environment(from_environment)
     } else {
-        Key::Missing(variable)
+        Key::Stored
     })
 }
 
@@ -339,7 +357,9 @@ impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Key::NotNeeded => f.write_str("not needed"),
-            Key::Environment(var) => write!(f, "present, from the environment ({var})"),
+            Key::Environment(vars) => {
+                write!(f, "present, from the environment ({})", vars.join(", "))
+            }
             Key::Stored => f.write_str("present, in the encrypted store (not decrypted or tested here)"),
             Key::Missing(Some(var)) => {
                 write!(f, "missing — set {var}, or add one on the Settings page")

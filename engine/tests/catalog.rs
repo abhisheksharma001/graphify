@@ -6,7 +6,7 @@
 
 use graphify::db::{Db, Org};
 use graphify::secrets::Secrets;
-use graphify::sources::{self, file, vapi};
+use graphify::sources::{self, file, twilio, vapi};
 use tempfile::TempDir;
 
 #[test]
@@ -14,6 +14,8 @@ fn each_provider_says_whether_it_has_a_catalog() {
     let says = |provider: &str| sources::kind(provider).unwrap().catalog;
     assert!(says(vapi::NAME));
     assert!(!says(file::NAME));
+    // A carrier account has calls and no agents: there is no prompt to offer to read.
+    assert!(!says(twilio::NAME));
 }
 
 /// What goes to the browser: a plain boolean beside the provider's name, on every entry.

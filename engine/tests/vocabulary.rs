@@ -120,7 +120,7 @@ const PROVIDERS: &[Provider] = &[Provider {
         Word::Exact("agent-action"),
         // words:end bland
     ],
-}];
+}, TWILIO];
 
 /// S-120. The words were read in the vendor's SDK and have never been seen in a response;
 /// they are the ones no other platform would spell this way. Left out on purpose are the
@@ -155,6 +155,36 @@ const ELEVENLABS: Provider = Provider {
         Word::Exact("voicemail_detection_success"),
         Word::Exact("transfer_to_number_"),
         // words:end elevenlabs
+    ],
+};
+
+/// The telephony leg (S-121). Never run against the live service: these are the words its
+/// two files took from the vendor's published API description.
+const TWILIO: Provider = Provider {
+    name: "twilio",
+    files: &["engine/src/twilio.rs", "engine/src/sources/twilio.rs"],
+    words: &[
+        // words:begin twilio
+        Word::AnyCase("twilio"),
+        // The keys of a call and of a page, as the two files read them. Its plainer keys
+        // — a status, a price, a duration, a start and an end time — are words any file
+        // may need, and so are nobody's: listing one would fail files that never heard
+        // of this provider.
+        Word::Exact("date_created"),
+        Word::Exact("phone_number_sid"),
+        Word::Exact("price_unit"),
+        Word::Exact("next_page_uri"),
+        // What the list is asked for, and where.
+        Word::Exact("PageSize"),
+        Word::Exact("StartTime"),
+        Word::Exact("Calls.json"),
+        // Its codes for which way a call went. Not its codes for how one ended: the
+        // one for a call still going is spelled the same way in the first provider's
+        // vocabulary, and the one for a call nobody picked up in another's (S-123).
+        Word::Exact("outbound-api"),
+        Word::Exact("outbound-dial"),
+        Word::Exact("trunking-terminating"),
+        // words:end twilio
     ],
 };
 
@@ -238,6 +268,47 @@ const EXCEPTIONS: &[Exception] = &[
         fragment: "bland: 'Bland',",
         reason: "the connector's display label: the one place a person is shown a \
                  provider's name, keyed by the provider id the engine sent",
+    },
+    Exception {
+        file: "engine/src/lib.rs",
+        fragment: "pub mod twilio;",
+        reason: "a module is declared where the crate's modules are declared; the line \
+                 names the file and says nothing in its vocabulary",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "twilio::",
+        reason: "the registry: `sources/mod.rs` is the one place a provider's name becomes \
+                 a source (D-14), and it does so by naming that provider's module",
+    },
+    Exception {
+        file: "engine/src/sources/mod.rs",
+        fragment: "pub mod twilio;",
+        reason: "the same registry declaring the module it then names",
+    },
+    Exception {
+        file: "engine/src/ended_reason.rs",
+        fragment: "\"twilio\", \"vonage\"",
+        reason: "the first provider's own ending codes name the carrier that dropped the \
+                 call; the word is a piece of that provider's code, matched as a substring",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "twilio: 'Twilio Voice',",
+        reason: "the connector's display label: the one place a person is shown a \
+                 provider's name, keyed by the provider id the engine sent",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "twilio_account_sid: 'Twilio account SID',",
+        reason: "what the first half of this provider's pair is called beside the field \
+                 it is typed into, keyed by the secret name the engine sent",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "twilio: 'Twilio auth token',",
+        reason: "what the second half of this provider's pair is called beside the field \
+                 it is typed into, keyed by the secret name the engine sent",
     },
 ];
 

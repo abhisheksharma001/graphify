@@ -17,9 +17,10 @@ These sources are built today, and they fill the same dashboard:
 | Source | How | Needs |
 |---|---|---|
 | **Vapi** | `graphify sync --org NAME` pulls your calls over Vapi's API, with GET requests only | a Vapi API key |
-| **Bland** | `graphify sync --org NAME` pulls your calls over Bland's API, with GET requests only. **Never yet run against the live service** — see below | a Bland API key |
+| **Bland** | `graphify sync --org NAME` pulls your calls over Bland's API, with GET requests only. **This connector has never been run against the live service** — see below | a Bland API key |
 | **A file of calls** | `graphify import --org NAME --file PATH` reads call records you already have | nothing: no key, no network |
 | **ElevenLabs Agents** | `graphify sync --org NAME` pulls your conversations over ElevenLabs' API, with GET requests only. **This connector has never been run against the live service**: it was written from the vendor's published SDK, not from a real account | an ElevenLabs API key |
+| **Twilio Voice** (the telephony leg) | `graphify sync --org NAME` pulls the account's call records over Twilio's API, with GET requests only: when a call was, how long, how it ended and what the connection was charged — no transcript, tool calls, latency or model cost. **This connector has never been run against the live service**: it was written from Twilio's published API description and is tested on synthetic fixtures | a Twilio account SID and auth token |
 
 About the ElevenLabs connector, plainly: it has never been run against the live service.
 Nobody has read a real account with it. It was written from the types in the vendor's own
@@ -57,8 +58,6 @@ tried here either.
 is a step in `docs/spec.md` under "Expansion", and until it ships a file import is
 the way in for calls from any other platform:
 
-- a pull connector for Twilio Voice — not built, and it does not start until a read
-  against a real account has been recorded as its fixture;
 - a pull connector for Retell — not built, and blocked on a decision the owner has
   not made (amendment A-3 in the spec);
 - a webhook receiver, browser upload of a file, and charts that compare

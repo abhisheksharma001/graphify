@@ -21,7 +21,7 @@ use graphify::db::Call;
 use graphify::extract::extract;
 use graphify::import;
 use graphify::source::{Field, Scope, Source};
-use graphify::sources::{self, elevenlabs, file::File, vapi::Vapi};
+use graphify::sources::{self, elevenlabs, file::File, twilio::Twilio, vapi::Vapi};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -137,8 +137,30 @@ fn bland() -> Sample {
     }
 }
 
+const TWILIO_PAGES: [&str; 2] = [
+    include_str!("fixtures/twilio_calls_page_1.json"),
+    include_str!("fixtures/twilio_calls_page_2.json"),
+];
+
+/// Two pages of a telephony account's calls. Synthetic, as each file says: written from
+/// the vendor's published API description and never seen from the live service. One call
+/// is finished and priced and fills every column this source declares; one is an id, a
+/// date and a status, and fills almost none of them.
+fn twilio() -> Sample {
+    let calls = TWILIO_PAGES
+        .iter()
+        .flat_map(|page| serde_json::from_str::<Value>(page).unwrap()["calls"].as_array().unwrap().clone())
+        .map(|raw| sources::twilio::record(&raw, 1).unwrap().call)
+        .collect();
+    Sample {
+        provider: "twilio",
+        reports: Twilio::at("http://unused.invalid", "a", "t").reports(),
+        calls,
+    }
+}
+
 fn samples() -> Vec<Sample> {
-    vec![vapi(), file(), elevenlabs(), bland()]
+    vec![vapi(), file(), elevenlabs(), bland(), twilio()]
 }
 
 fn names(fields: impl IntoIterator<Item = Field>) -> Vec<&'static str> {

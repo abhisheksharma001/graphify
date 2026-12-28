@@ -11,8 +11,8 @@ writing another; the others are here so that nobody mistakes them for a model to
 - **Vapi**, a pull connector: `engine/src/vapi.rs` (the client), `engine/src/extract.rs`
   and `engine/src/ended_reason.rs` (the mapping), `engine/src/sources/vapi.rs` (the
   `Source`).
-- **Bland**, a pull connector built **without the probe** the next section requires, and
-  **never run against the live service**: `engine/src/bland.rs` (the client),
+- **Bland**, a pull connector built **without the probe** the next section requires. **It
+  has never been run against the live service**: `engine/src/bland.rs` (the client),
   `engine/src/sources/bland.rs` (the mapping and the `Source`), `engine/tests/bland.rs`.
   Its keys were read in the vendor's published API reference and SDKs, not in a recorded
   response, and its fixture `engine/tests/fixtures/bland_calls.json` is hand-written and
@@ -22,6 +22,7 @@ writing another; the others are here so that nobody mistakes them for a model to
   no connector at all — if somebody only wants their calls in, tell them about
   `graphify import` first.
 - **ElevenLabs Agents**, a pull connector in a directory of its own (S-120): `engine/src/sources/elevenlabs/client.rs` (the client), `engine/src/sources/elevenlabs/record.rs` (the mapping), `engine/src/sources/elevenlabs/mod.rs` (the `Source`), `engine/tests/elevenlabs.rs` (the tests). **It has never been run against the live service.** It was written from the vendor's published SDK without the probe below, and its fixture is hand-written. Read it for how the pieces are laid out, not as evidence about that platform, and not as the way to start a connector.
+- **Twilio Voice**, a pull connector for the telephony leg (S-121): `engine/src/twilio.rs` (the client), `engine/src/sources/twilio.rs` (the mapping and the `Source`), `engine/tests/twilio.rs` (the tests). It takes a pair of secrets, each with its own environment override, and declares no transcript, tools, latency or model cost. **It has never been run against the live service.** It was written from the vendor's published OpenAPI document without the probe below, and its fixtures are hand-written. Read it for how a source that reports little fits the seam, not as evidence about that platform, and not as the way to start a connector.
 
 The rules a connector inherits are in `docs/spec.md`: "Must never", "The source model"
 and "Must never, per provider". Where this page and the spec disagree, the spec wins.
@@ -34,13 +35,18 @@ been run by the repository owner and saved, scrubbed, as the connector's fixture
 from memory: every key the connector reads has to have been seen in a real response.
 `engine/tests/fixtures/call_ended_transfer.json` is what one looks like.
 
-One connector here was built without one. ElevenLabs Agents (S-120) was written from the
-vendor's published SDK, because there was no account to read; its fixture,
-`engine/tests/fixtures/elevenlabs_synthetic.json`, is hand-written and says so in its first
-key. That is why every place that names that connector says that it
-has never been run against the live service. It is not a precedent: the rule above stands
-for the next connector, and it stands for this one until a recorded read replaces that
-fixture.
+Three connectors here were built without one, each from what its vendor publishes and none
+from a read of a real account: ElevenLabs Agents (S-120) from the SDK, Bland (S-123) from
+the API reference and SDKs, and Twilio Voice (S-121) from the OpenAPI document. Their
+fixtures — `engine/tests/fixtures/elevenlabs_synthetic.json`,
+`engine/tests/fixtures/bland_calls.json`, and for the third
+`engine/tests/fixtures/twilio_calls_page_1.json`,
+`engine/tests/fixtures/twilio_calls_page_2.json` and
+`engine/tests/fixtures/twilio_calls_empty.json` — are hand-written, and each says so at its
+top. That is why every place that names one of these connectors says that it
+has never been run against the live service. None is a precedent: the rule above stands
+for the next connector, and it stands for these three until a recorded read replaces each
+one's fixtures.
 
 A platform whose only way to list calls is not a GET cannot be a pull connector under the
 rules as they stand. That is not something a PR decides; it needs a numbered amendment in
@@ -184,4 +190,4 @@ things are:
   item.
 - **Connectors in their own directories (S-107).** The Vapi files are still at the top of
   `engine/src/`.
-- **A second pull connector proven on a real account.** None exists. ElevenLabs Agents (S-120) and Bland (S-123) are built and have never been run against the live service; they have only ever answered a mock. The order the others are planned in, and what each is blocked on, is workstream WS-B in the spec.
+- **A second pull connector proven on a real account.** None exists. ElevenLabs Agents (S-120), Bland (S-123) and Twilio Voice (S-121) are built and have never been run against the live service; they have only ever answered a mock. The order the others are planned in, and what each is blocked on, is workstream WS-B in the spec.

@@ -40,6 +40,44 @@ const partial: Source = {
 
 const SOURCES = [full, thin, partial]
 
+/** The telephony connector this build has (S-121), with the declaration its engine test
+ * pins column for column. It reports a call, its length, how it ended and what the
+ * carrier charged — and nothing an agent did. */
+const carrier: Source = {
+  provider: 'twilio',
+  secrets: ['twilio_account_sid', 'twilio'],
+  catalog: false,
+  reports: [
+    'phone_number_id', 'call_type', 'status', 'created_at', 'started_at', 'ended_at',
+    'duration_s', 'ended_reason', 'ended_group', 'cost', 'cost_transport', 'cost_currency',
+  ],
+}
+
+test('a carrier org is never drawn as an agent-analytics org', () => {
+  // Nothing an agent did is reported, so each of these is a whole card saying why — not
+  // an empty plot, and not a zero.
+  for (const needs of [
+    ['lat_turn_p50_ms', 'lat_turn_p95_ms'],
+    ['lat_model_avg_ms', 'lat_voice_avg_ms', 'lat_transcriber_avg_ms', 'lat_endpointing_avg_ms'],
+    ['tool_calls', 'tool_failures'],
+    ['transferred'],
+    ['transcript'],
+    ['success_eval'],
+    ['llm_prompt_tokens', 'llm_completion_tokens', 'llm_cached_tokens'],
+  ]) {
+    expect(gap(needs, carrier)?.all, needs.join()).toBe(true)
+  }
+  expect(gap(['transcript'], carrier)?.text).toBe('twilio does not report transcripts.')
+
+  // What it does report is drawn, with the parts it cannot fill named beside it.
+  expect(gap(['duration_s'], carrier)).toBeNull()
+  expect(gap(['ended_group'], carrier)).toBeNull()
+  expect(gap(['cost_stt', 'cost_llm', 'cost_tts', 'cost_transport'], carrier)).toEqual({
+    all: false,
+    text: 'twilio does not report transcriber cost, model cost or voice cost.',
+  })
+})
+
 test('a source that fills every column a chart reads has nothing to say', () => {
   expect(gap(['cost_llm', 'cost_tts'], full)).toBeNull()
   expect(unreported(['cost_llm'], full)).toEqual([])

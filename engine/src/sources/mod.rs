@@ -3,6 +3,7 @@
 pub mod elevenlabs;
 pub mod bland;
 pub mod file;
+pub mod twilio;
 pub mod vapi;
 
 use crate::db::{Db, Org};
@@ -11,7 +12,7 @@ use crate::source::{Field, Source};
 use anyhow::{bail, Result};
 
 /// What `orgs.provider` may hold.
-pub const PROVIDERS: [&str; 4] = [vapi::NAME, file::NAME, elevenlabs::NAME, bland::NAME];
+pub const PROVIDERS: [&str; 5] = [vapi::NAME, file::NAME, elevenlabs::NAME, bland::NAME, twilio::NAME];
 
 /// What an org row with no provider in it means: the first provider there was, which is
 /// what the column's default has always said.
@@ -46,7 +47,7 @@ pub struct Kind {
 }
 
 /// One per entry of [`PROVIDERS`], in the same order; a test holds the two together.
-pub const KINDS: [Kind; 4] = [vapi::KIND, file::KIND, elevenlabs::KIND, bland::KIND];
+pub const KINDS: [Kind; 5] = [vapi::KIND, file::KIND, elevenlabs::KIND, bland::KIND, twilio::KIND];
 
 /// The provider's description, or `None` for a word this build does not know.
 pub fn kind(provider: &str) -> Option<&'static Kind> {
@@ -100,6 +101,7 @@ pub fn open_at(
         file::NAME => Ok(Box::new(file::File)),
         elevenlabs::NAME => Ok(Box::new(elevenlabs::ElevenLabs::open(db, secrets, org, base)?)),
         bland::NAME => Ok(Box::new(bland::Bland::stored(db, secrets, org, base)?)),
+        twilio::NAME => Ok(Box::new(twilio::Twilio::open(db, secrets, org, base)?)),
         other => bail!(
             "org {} has provider {other:?}, which this build does not know; it knows {}",
             org.name,

@@ -22,6 +22,14 @@ const SOURCES = [
   { provider: 'file', secrets: [], reports: ['cost', 'transcript'] },
 ]
 
+/** A carrier account (S-121): two secrets, calls, and no agents — as the engine lists it. */
+const CARRIER = {
+  provider: 'twilio',
+  secrets: ['twilio_account_sid', 'twilio'],
+  reports: ['duration_s', 'cost', 'cost_transport', 'cost_currency'],
+  catalog: false,
+}
+
 const org = (id: number, name: string, provider: string): Org => ({
   id,
   name,
@@ -33,21 +41,32 @@ const org = (id: number, name: string, provider: string): Org => ({
 let sent: Sent[]
 /** What the engine answers an import with, in the test that sets it. */
 let importAnswer: { status: number; body: unknown }
+/** The providers the engine lists, and what it answers a connection test with. */
+let listed: unknown[]
+let testAnswer: unknown
 
 beforeEach(() => {
   sent = []
   importAnswer = { status: 200, body: { dry_run: false, report: '' } }
+  listed = SOURCES
+  testAnswer = { ok: true, assistants: 3 }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null })
       const answer = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as Response
-      if (url === '/api/sources') return answer(SOURCES)
+      if (url === '/api/sources') return answer(listed)
       if (url === '/api/secrets') return answer([])
       if (url === '/api/orgs/1/secrets') return answer([{ name: 'vapi', set: false, last4: null }])
       if (url === '/api/orgs/2/secrets') return answer([])
       if (url === '/api/orgs/4/secrets') return answer([{ name: 'bland', set: false, last4: null }])
+      if (url === '/api/orgs/5/secrets')
+        return answer([
+          { name: 'twilio_account_sid', set: true, last4: 'e1f0' },
+          { name: 'twilio', set: true, last4: 'g0Pf' },
+        ])
+      if (url.endsWith('/test')) return answer(testAnswer)
       if (url === '/api/orgs' && method === 'POST') return answer(org(3, 'imports', 'file'))
       if (url === '/api/orgs/2/import')
         return {
@@ -111,6 +130,97 @@ test('an org on Bland is shown under that name, with its one key and a test', as
   expect(screen.getByText('Source: Bland')).toBeTruthy()
   expect(screen.queryByText('Source: bland')).toBeNull()
   expect(screen.getAllByRole('button', { name: 'Test connection' })).toHaveLength(1)
+})
+
+// --- S-121: a provider that takes a pair, and has calls but no agents -------------------
+
+test('a provider that takes a pair names each half, and a passed test counts no assistants', async () => {
+  const user = userEvent.setup()
+  listed = [...SOURCES, CARRIER]
+  testAnswer = { ok: true, assistants: 0 }
+  show([org(5, 'carrier', 'twilio')])
+
+  // Two fields, each called what it is: "twilio key" twice would not say which is which.
+  await screen.findByLabelText('Twilio account SID')
+  expect(screen.getByLabelText('Twilio auth token')).toBeTruthy()
+  expect(screen.queryByLabelText(/ key$/)).toBeNull()
+  expect(screen.getByText('Source: Twilio Voice')).toBeTruthy()
+  // What is stored is shown as a tail and nothing more, for both halves.
+  expect(screen.getByText(/••••e1f0/)).toBeTruthy()
+  expect(screen.getByText(/••••g0Pf/)).toBeTruthy()
+
+  // The engine has said this source has no agents by the time the button is pressed.
+  await waitFor(() => expect(sent.some((r) => r.url === '/api/sources')).toBe(true))
+  await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+  expect(await screen.findByText('Twilio Voice accepted the credentials.')).toBeTruthy()
+  // "Returned 0 assistants" would read as something missing from an account that has none.
+  expect(screen.queryByText(/assistants/)).toBeNull()
+  expect(sent.filter((r) => r.method !== 'GET')).toEqual([
+    { method: 'POST', url: '/api/orgs/5/test', body: null },
+  ])
+})
+
+test('a source the engine has not described keeps the count it always showed', async () => {
+  const user = userEvent.setup()
+  show([org(1, 'acme', 'vapi')])
+
+  await screen.findByLabelText('Vapi key')
+  await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+  expect(await screen.findByText('Vapi returned 3 assistants.')).toBeTruthy()
+})
+
+test('both halves of a pair go up under their own names, and then the connection is tested', async () => {
+  const user = userEvent.setup()
+  listed = [...SOURCES, CARRIER]
+  testAnswer = { ok: true, assistants: 0 }
+  show([])
+
+  await user.click(screen.getByRole('button', { name: '+ Add an org' }))
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+  await user.selectOptions(screen.getByLabelText('Source'), 'twilio')
+  await user.type(screen.getByLabelText('Name'), 'carrier')
+  await user.type(screen.getByLabelText('Twilio account SID'), 'ACcccccccccccccccccccccccccccccccc')
+  await user.type(screen.getByLabelText('Twilio auth token'), 'a-token')
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+
+  expect(await screen.findByText('Connection works.')).toBeTruthy()
+  expect(sent.filter((r) => r.method !== 'GET')).toEqual([
+    { method: 'POST', url: '/api/orgs', body: { name: 'carrier', provider: 'twilio' } },
+    {
+      method: 'PUT',
+      url: '/api/orgs/3/secrets/twilio_account_sid',
+      body: { value: 'ACcccccccccccccccccccccccccccccccc' },
+    },
+    { method: 'PUT', url: '/api/orgs/3/secrets/twilio', body: { value: 'a-token' } },
+    { method: 'POST', url: '/api/orgs/3/test', body: null },
+  ])
+})
+
+test('half a pair is stored and said to be half: nothing is tested with it', async () => {
+  const user = userEvent.setup()
+  listed = [...SOURCES, CARRIER]
+  show([])
+
+  await user.click(screen.getByRole('button', { name: '+ Add an org' }))
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+  await user.selectOptions(screen.getByLabelText('Source'), 'twilio')
+  await user.type(screen.getByLabelText('Name'), 'carrier')
+  await user.type(screen.getByLabelText('Twilio account SID'), 'ACcccccccccccccccccccccccccccccccc')
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+
+  expect(
+    await screen.findByText(
+      'Stored 1 of the 2 keys this source takes. The connection was not tested: add the rest below.',
+    ),
+  ).toBeTruthy()
+  // The org was made and the half that was given was kept; the engine was not asked to
+  // open a source it could only have refused.
+  expect(sent.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.url}`)).toEqual([
+    'POST /api/orgs',
+    'PUT /api/orgs/3/secrets/twilio_account_sid',
+  ])
 })
 
 // --- S-131: a file of calls, from the Settings page ------------------------------------

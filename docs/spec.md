@@ -9239,13 +9239,414 @@ the same reading of the SDK.
   `docker-compose.yml` passes no `ELEVENLABS_API_KEY` through (the key can be stored in
   Settings); `graphify doctor` prints "a elevenlabs source".
 
-### S-121 — Twilio Voice (the telephony leg) ☐
+### S-121 — Twilio Voice (the telephony leg) ☐ (built from the vendor's OpenAPI document and green; never run against the live service; the probe has not been run)
 **Depends on:** S-101, S-103, S-108, probe. **Research:** verified from Twilio's OpenAPI.
 **Change:** `GET …/Calls.json` paged by `next_page_uri`; RFC 2822 → RFC 3339; `duration`
 string → `duration_s` (empty → NULL); `price` string → `cost_transport` only when
 `price_unit` is USD, else NULL; `status` → groups. No transcript, tools, latency or
 analysis: all NULL and declared so. **Must not:** fetch `Recordings` media; present a
 Twilio org as an agent-analytics org without S-142's "not reported" state.
+
+**Why the box is still empty.** The connector is built, registered and green, and **it
+has never been run against the live service**: there was no account and no key on the
+build machine, none was asked for, and no request was made to the vendor's API. Three
+things in the lines above are therefore not met as they are written, and each is the
+owner's to accept or send back:
+
+1. **The probe.** The step depends on one recorded read of a real account. There is
+   none. This run (2026-12-28) was told to take the API's shape from what the vendor
+   publishes instead — its OpenAPI document and its helper library — and to say so in
+   every place the connector is named. The three fixtures are hand-written from that
+   document's schema, and the first key of each says so. `docs/connectors.md` records
+   this beside S-120 and S-123 as an exception to its probe rule, not as a precedent.
+2. **"`price` … only when `price_unit` is USD, else NULL"** was written before S-144
+   gave a cost a unit. As built, and as this run was instructed: a price goes in with
+   the unit the API states as its `cost_currency`, whatever ISO code that is. Nothing
+   is converted, and S-144 keeps an amount that is not in dollars out of every dollar
+   sum and shows it beside them. The amount fills `cost` as well as `cost_transport`:
+   the engine reports an amount in another unit through `cost` alone (`cost_other`),
+   so a euro account's charges would otherwise be stored and never shown. Which sign a
+   charge has is said nowhere in words; what was made of that is "The cost" below.
+3. **"`status` → groups"** is built as a reading of eight words, not from a
+   definition. The document lists a call's statuses and defines none of them — it
+   points at a page of the documentation site, which could not be opened. What each
+   word was taken to mean is the table under "As built", and it is among the first
+   things a real account should be held against.
+
+Everything else in **Change** and **Must not** is built as written.
+
+**Where the shape was read.** Nothing below was seen in a response. It was read, as
+data and without running any of it, in what the vendor publishes:
+
+- the vendor's OpenAPI repository **`twilio/twilio-oai`** at
+  `a3e114330c3a24cf88118553ce9d4c69b7c0b67c`, the commit the research table above names.
+  The repository's tag `2.13.0` points at it; the newest entry in its own `CHANGES.md`
+  is 2.12.1, dated 2026-12-15. One file of it was used:
+  `spec/json/twilio_api_v2010.json`, sha256
+  `8f8e40c6f0e3c9bda98cacb0610316ac2f86ceb5ef4cb68486bb2f6c99e37f3b`;
+- for the three things a document of this kind does not say — how a next page is asked
+  for, where the pair is read from, whether a redirect is followed — the vendor's
+  Python helper **`twilio` 9.14.1** from PyPI: `twilio-9.14.1-py2.py3-none-any.whl`,
+  sha256 `cfb1e5bb411fb3784d4fb339be8dd90b8c4fdcedd80a3219724468eda2ce2cec`, the digest
+  PyPI's own index lists.
+
+The vendor's documentation site was not reachable and was not read.
+
+| Fact the connector relies on | Where it was read |
+|---|---|
+| The host, `https://api.twilio.com` | `twilio_api_v2010.json`: `servers`, repeated on the path |
+| The pair travels as HTTP Basic | the same: `securitySchemes.accountSid_authToken` (`http`, `basic`), which the operation's `security` names; in the helper, `twilio/base/client_base.py` (`auth = (username, password)`) |
+| The list is `GET /2010-04-01/Accounts/{AccountSid}/Calls.json`, operation `ListCall`; `AccountSid` matches `^AC[0-9a-fA-F]{32}$` | the same file: `paths`, and the operation's parameters |
+| The same path takes a `POST` (`CreateCall`: "Create a new outgoing call"), and one call's path a `POST` ("Initiates a call redirect or terminates a call") and a `DELETE` — none of which this connector can send | the same file: `paths` |
+| `PageSize`: 1 to 1000, "The default is 50, and the maximum is 1000"; `PageToken`: "This is provided by the API"; `Page`: "simply for client state" | the same: the operation's parameters |
+| `StartTime>`: "Only include calls that started on or after this date. Specify a date as `YYYY-MM-DD` in UTC"; in a URL it is written `StartTime%3E=` | the same: the parameter, and the `uri` of the example `readEmptyDatesGreater`. The helper sends the same name (`twilio/rest/api/v2010/account/call/__init__.py`) |
+| A page is `calls` and `next_page_uri` — a path with its own query, or null — among other keys | the same: `ListCallResponse` and its five examples |
+| The next page is a GET of the API's own host followed by `next_page_uri`, with nothing added | `twilio/base/page.py` (`next_page_url`, `next_page`), `twilio/base/domain.py` (`absolute_url`) |
+| The vendor's own client does not follow a redirect | `twilio/base/client_base.py` (`allow_redirects: bool = False`) |
+| The environment variables `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` | `twilio/base/client_base.py` |
+| A call: `sid`, `date_created`, `start_time`, `end_time`, `duration`, `price`, `price_unit`, `status`, `direction`, `phone_number_sid` — each a string that may be null | `twilio_api_v2010.json`: the schema `api.v2010.account.call` |
+| Dates are RFC 2822, in UTC. `start_time` is "Empty if the call has not yet been dialed"; `end_time` is "Empty if the call did not complete successfully" | the same schema (`format: date-time-rfc-2822`, and the descriptions) |
+| `duration`: "The length of the call in seconds. This value is empty for busy, failed, unanswered, or ongoing calls." | the same schema |
+| `price`: "The charge for this call, in the currency associated with the account. Populated after the call is completed. May not be immediately available. The price associated with a call only reflects the charge for connectivity." `price_unit`: an ISO currency code, "Always capitalized for calls." | the same schema |
+| The sign of a price is stated nowhere. Every priced call in the document's examples — eleven of them — is below zero (`"-0.200"`, `"-0.03000"`); a recording's price in the same document is `0.04` and a usage record's `2192.84855` | the same file: the examples under the `Calls` paths, and a walk of every `price` in it (21 below zero, 4 above, 11 zero, 13 null) |
+| The statuses `queued`, `ringing`, `in-progress`, `completed`, `busy`, `failed`, `no-answer`, `canceled` — listed, not defined | the same: `call_enum_status` |
+| The directions: `inbound`; `outbound-api` "for calls initiated via the REST API"; `outbound-dial` "for calls initiated by a `<Dial>` verb"; `trunking-terminating` "for outgoing calls from your communications infrastructure to the PSTN"; `trunking-originating` "for incoming calls to your communications infrastructure from the PSTN" | the same schema: `direction` |
+| `phone_number_sid`: "If the call was inbound, this is the SID of the IncomingPhoneNumber resource that received the call. If the call was outbound, it is the SID of the OutgoingCallerId resource from which the call was placed." | the same schema |
+| A call's recordings are a resource of their own, `…/Calls/{CallSid}/Recordings.json`, listed on every call under `subresource_uris` | the same file: `paths`, and the schema |
+| The account resource, `…/Accounts/{Sid}.json`, answers with the account's `auth_token` in its body | the same file: the schema `api.v2010.account` |
+
+**What those sources do not say**, and what was done about each. These are what the
+first read of a real account has to settle:
+
+- **The order of the list.** Both worked examples are newest first; nothing states it.
+  A first sync takes `--last` calls from the front of the list on that assumption. A
+  sync with a `since` reads its whole range and assumes nothing. What is returned is
+  sorted here either way.
+- **How fine `StartTime>` goes.** The document says a day; the helper sends an instant,
+  and one example sends two other date formats. The day is sent, which is right under
+  every reading, and the cut to the instant is made here.
+- **Whether a call that has not been dialled yet** (`start_time` empty) **is listed
+  under `StartTime>`.** If it is not, a sync that sends the filter does not see it.
+- **That a call never starts before the day it was created.** The filter is on the
+  start and the cut is on the creation. Both examples have creation first and the
+  schema has a call exist before it is dialled; nothing says it outright.
+- **The sign of a price**, and **what each status means** (2 and 3 above).
+- **That `duration` and `price` are always strings.** The schema says so. A number in
+  their place would be read as absent, not guessed at.
+- **How the account identifier is spelled in `next_page_uri`.** It is compared with the
+  one stored without regard to case, since the schema takes its hexadecimal part in
+  either.
+- **Whether an account kept in another region answers on the default host.** The helper
+  builds a host from an optional edge and region (`api.{edge}.{region}.twilio.com`).
+  Only `api.twilio.com` is used here and there is nowhere to choose another.
+
+**Files (as built):** `engine/src/twilio.rs` (new: the client, on `DATA_CONNECTORS`),
+`engine/src/sources/twilio.rs` (new: the mapping, the `Source`, its `KIND` and what it
+reports), `engine/src/lib.rs` (the module), `engine/src/sources/mod.rs` (the module, one
+more name on `PROVIDERS` and `KINDS`, one arm in `open_at`), `engine/src/doctor.rs` (a
+key is present when every secret the provider declares is; it had looked for one,
+under the provider's name), `engine/tests/twilio.rs` (new, 49 tests),
+`engine/tests/fixtures/twilio_calls_page_1.json`,
+`engine/tests/fixtures/twilio_calls_page_2.json` and
+`engine/tests/fixtures/twilio_calls_empty.json` (new, hand-written),
+`engine/tests/outbound.rs` (`DATA_CONNECTORS` gains the client; nothing removed),
+`engine/tests/vocabulary.rs` (a row of ten words and seven excused lines: three in the
+registry, one where the first provider's ending codes name a carrier, three display
+labels),
+`engine/tests/reports.rs` (a sample), `engine/tests/positioning.rs` (`twilio` leaves
+`PLANNED` for `UNPROVEN`; a table row or a list item now has to carry the sentence
+itself), `engine/tests/catalog.rs` (one assertion), `engine/tests/doctor.rs` (+2 tests,
+and one more module `doctor.rs` may not name), `engine/Cargo.toml` (the description),
+`ui/src/Settings.tsx`, `ui/src/Settings.test.tsx` (+4), `ui/src/reports.test.tsx` (+1),
+`README.md`, `.claude/CLAUDE.md` (its first paragraph), `docs/connectors.md`. No
+migration (none was needed; 0010 is not used), no dependency, and no change to
+`source.rs`, `sync.rs`, `queries.rs` or the brain. Built on top of S-120 and S-123,
+whose lists and sentences it extends.
+
+**As built.**
+
+- **One path, and only GET.** The account's call list: its first page, each next page,
+  and one call's worth of it (`PageSize=1`) for "Test connection". The connection test
+  does not read the account resource, because that one answers with the account's
+  token in its body. 429 and 5xx are retried with a doubling pause, five times from
+  500 ms, as the first connector does; nothing else is retried, and the connection
+  test is tried once. Redirects are not followed.
+- **The pair.** Two secrets through `Kind.secrets`, `twilio_account_sid` and `twilio`
+  (the token), each sealed in a row of its own and each with its own environment
+  override — `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`, the names the vendor's
+  helper reads. The environment wins over the store for each half separately, and the
+  source opens only with both. They travel as HTTP Basic in the `Authorization` header.
+  The token is in no URL. The account identifier is in the path of every request,
+  because the API puts it there, and so it is kept out of everything else: it is
+  checked for its shape before it goes into a path, an identifier that is not one is
+  refused without being repeated, and an error names what the request was for (`GET
+  Calls returned 401 Unauthorized`), never its URL, and never quotes a response body.
+  Neither struct that holds the pair can be printed.
+- **The window.** `since` goes out as `StartTime>` with the UTC day it falls on, and
+  "created strictly after" is decided here, on `date_created`. With a `since` the whole
+  range is read, in pages of 1000, and the newest `last` of what passed the cut are
+  kept — so which calls those are does not depend on the order of the list. Without
+  one the walk stops once `last` calls are in hand, and `PageSize` is the smaller of
+  1000 and `last`. A `last` of 0 makes no request. What is returned is newest first.
+- **Paging.** The next page is the API's own `next_page_uri`, and it is followed only
+  when it is this account's call list, on the host the walk started on: the next
+  request carries the credentials, and where they go is not for a response body to
+  decide. Anything else in that field is an error. A call on two pages is returned
+  once. A walk still naming a next page after 500 pages is stopped with an error, and
+  an answer with no `calls` list is an error, not an empty account.
+- **The columns.** The call's `id` ← `sid`, and twelve declared columns, each from a
+  key in the table above: `created_at` ← `date_created`, `started_at` ← `start_time`
+  and `ended_at` ← `end_time`, each from RFC 2822 to the seam's fixed-width UTC
+  instant; `duration_s` ← `duration`;
+  `status`; `call_type` ← `direction`, verbatim; `phone_number_id` ←
+  `phone_number_sid`, a resource's id and never a number; `ended_reason` ← `status`,
+  verbatim, on a call that has ended; `ended_group`; `cost`, `cost_transport` and
+  `cost_currency`. A call with no `sid`, or with no readable `date_created`, is refused,
+  and one refused call fails the read rather than being skipped: retention deletes by
+  `created_at`, so a row without one would never be removed.
+- **The cost.** `price` is "the charge for this call" and covers the connection only.
+  Nothing published says in words which sign a charge has, and every priced call in the
+  document's examples is negative. So a price at or below zero is stored as its size,
+  in `cost` and in `cost_transport`, with `price_unit` as `cost_currency`. A price
+  above zero, which no example of a call shows, is not stored at all: the worst a wrong
+  reading of the sign can do is leave a cost out. No price is no cost; so is a price
+  with no unit, or with a unit that is not three capitals. A stated zero is 0. Nothing
+  is converted. The figure is a floor and not the bill: what the vendor charges beside
+  the connection is not on the resource.
+- **The group.** The reason is the status, verbatim, and only a call that is over has
+  one:
+
+  | `status` | `ended_group` | why |
+  |---|---|---|
+  | `queued`, `ringing`, `in-progress` | none, and no reason | the call has not ended |
+  | `completed` | `unknown` | answered and hung up; the resource does not say by whom |
+  | `busy`, `no-answer`, on a call the account placed (`outbound-api`, `outbound-dial`, `trunking-terminating`) | `customer` | the far end was engaged or let it ring — what the first provider's busy and did-not-answer codes group as |
+  | `busy`, `no-answer`, on a call that came in or whose direction is not said | `other` | the word does not say which side declined |
+  | `failed` | `transport` | the carrier could not put the call through |
+  | `canceled`, and any word not on the list | `other` | stopped before it was answered, by a side the word does not name; or a code nobody has mapped |
+
+- **NULL, never 0.** The schema marks every property nullable and describes several as
+  "empty", so null, a missing key and an empty string are all read as "not said". No
+  duration is no duration, and a negative one is none. No price is no cost.
+- **Registration.** Provider `twilio`, `catalog: false` — a carrier account has calls
+  and no agents, so the connection test counts none and nothing offers to read a
+  prompt — and no per-turn reader.
+- **`graphify doctor`** counts a key as present when every secret the provider declares
+  is there, names the variable of the first one that is missing, and names both
+  variables when both halves come from the environment. It still reads no key.
+- **The Settings page.** The engine's list already drives the form, so a provider with
+  two secrets needed no new screen. Four small things changed: the source is shown as
+  "Twilio Voice"; its two fields are "Twilio account SID" and "Twilio auth token"
+  rather than "… key" twice; a passed connection test on a source with no catalog says
+  it "accepted the credentials" rather than "returned 0 assistants"; and an org added
+  with half a pair says so instead of testing a connection that cannot work.
+- **Not an agent-analytics org.** With 31 columns declared as never reported, S-142
+  does the rest: each chart about what an agent did is a card saying why it is empty.
+  `ui/src/reports.test.tsx` holds this connector's declaration to that, and S-108's
+  acceptance — "Twilio (when it exists) declares no transcript and the API says so" —
+  is now met on a real declaration (`it_declares_what_a_telephony_leg_can_report_and_nothing_else`,
+  and `GET /api/sources` in `an_org_is_made_its_pair_is_stored_and_the_connection_is_tested_through_the_api`).
+
+**Declared as never reported, and why** (31 columns; `graphify doctor` prints them, and
+the dashboard shows "—" with the reason): `transcript`, `summary`, `structured`,
+`success_eval`, `turns`, every `lat_*` column and both per-turn lists, `tool_calls`,
+`tool_failures`, the three token counts, `tts_characters`, and five of the six parts of
+a cost — the resource is one connection between a telephone and the carrier, and holds
+nothing an agent said, did or was billed for; `assistant_id` and `assistant_version` —
+there is no agent; `transferred` and `transfer_destination` — a call names its parent
+call and a number it was forwarded from, and neither says a call was handed to a
+person; `recording_url` — a recording is a resource of its own, a second request per
+call, and its address is not a field of a call; `slim` — nothing is kept beyond the
+columns. Not stored at all: the two telephone numbers and the caller's name (personal
+data no column holds), and who or what answered.
+
+**Breaks.** Each was made alone, the named tests run, and the file put back; the tree
+was compared byte for byte afterwards. All 66 went red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the client sends a `POST` where it sends a `GET` | `a_connector_sends_only_what_its_role_allows` (outbound), `every_request_it_makes_is_a_get_of_the_call_list` +27 |
+| 2 | the client file is taken off `DATA_CONNECTORS` | `only_a_named_connector_reaches_out` (outbound) |
+| 3 | the mapping file names the HTTP client | `only_a_named_connector_reaches_out` (outbound) |
+| 4 | the connection test asks for the account's recordings | `every_request_it_makes_is_a_get_of_the_call_list`, `neither_file_can_name_a_recording_or_an_audio_file` +5 |
+| 5 | `recording_url` is declared | `it_declares_what_a_telephony_leg_can_report_and_nothing_else`, `every_column_a_source_declares_is_filled_on_its_fixture` (reports) +1 |
+| 6 | the client spells the path of a call's recordings | `neither_file_can_name_a_recording_or_an_audio_file` |
+| 7 | the mapping reads the key a call's recordings are listed under | `neither_file_can_name_a_recording_or_an_audio_file` |
+| 8 | a request that never arrived keeps its URL in the error | `no_error_names_a_credential_or_a_url` |
+| 9 | a refusal quotes the response body | `no_error_names_a_credential_or_a_url`, `a_rejected_pair_is_reported_through_the_api_without_either_half` +1 |
+| 10 | the token is also sent in the query string | `the_pair_travels_in_the_authorization_header_and_the_token_never_in_a_url` +5 |
+| 11 | an account identifier that is not one is repeated in its error | `an_account_identifier_that_is_not_one_is_refused_without_a_request_or_an_echo`, `the_sync_command_prints_neither_half_when_it_fails` +1 |
+| 12 | the account identifier's shape is not checked before it goes into a path | `an_account_identifier_that_is_not_one_is_refused_without_a_request_or_an_echo`, `the_sync_command_prints_neither_half_when_it_fails` +1 |
+| 13 | the pair is not sent as HTTP Basic | `the_pair_travels_in_the_authorization_header_and_the_token_never_in_a_url` +2 |
+| 14 | redirects are followed | `a_redirect_is_not_followed` +1 |
+| 15 | whatever `next_page_uri` holds is followed | `a_next_page_that_is_not_this_accounts_call_list_is_not_followed` +1 |
+| 16 | the next page may be any path under this account | `a_next_page_that_is_not_this_accounts_call_list_is_not_followed` |
+| 17 | `doctor` calls half a pair in the environment a key | `a_pair_in_the_environment_is_named_by_both_variables_and_neither_half_is_printed` (doctor) |
+| 18 | `doctor` looks for the provider's first secret only | `a_provider_with_two_secrets_is_missing_until_it_has_both` (doctor) +1 |
+| 19 | `doctor.rs` names the provider's module | `the_doctor_never_has_a_key_in_its_hands` (doctor) |
+| 20 | the source opens with the token alone | `the_source_opens_only_with_both_halves_of_the_pair` |
+| 21 | a missing duration is 0 seconds (`.or(Some(0.0))`) | `a_missing_duration_is_null_and_not_zero_seconds` +3 |
+| 22 | a missing price is a cost of 0 (`unwrap_or(0.0)`) | `a_missing_price_is_a_null_cost_and_not_a_cost_of_zero`, `a_missing_price_is_a_null_transport_cost_and_not_zero` +2 |
+| 23 | a charge is stored with its sign, as a negative cost | `a_charge_is_stored_as_its_size_and_a_positive_price_is_not_stored`, the kit +2 |
+| 24 | a price above zero is stored as a cost | `a_charge_is_stored_as_its_size_and_a_positive_price_is_not_stored` |
+| 25 | a price with no unit is taken to be dollars | `a_cost_and_its_unit_arrive_together_or_not_at_all` |
+| 26 | a unit in lower case is corrected into one | `a_cost_and_its_unit_arrive_together_or_not_at_all` |
+| 27 | a negative duration is kept | `a_missing_duration_is_null_and_not_zero_seconds` |
+| 28 | a call with no readable creation date is stored anyway | `a_call_with_no_id_or_no_creation_date_is_refused` +3 |
+| 29 | dates are passed on as the API wrote them | `an_rfc_2822_date_becomes_a_fixed_width_utc_instant`, the kit +4 |
+| 30 | the call created exactly at `since` is let through | `since_is_sent_as_its_day_and_cut_to_the_instant`, the kit |
+| 31 | `last` is not applied | `last_caps_the_page_size_and_stops_the_walk` +1 |
+| 32 | a finished call is said to have been ended by the customer | `a_status_and_a_direction_become_a_reason_and_a_group` +2 |
+| 33 | busy and unanswered are the customer's whichever way the call went | `a_status_and_a_direction_become_a_reason_and_a_group` |
+| 34 | a call still going is given a reason | `a_call_in_progress_has_not_ended`, the kit +1 |
+| 35 | a read with a cut stops at the first page holding an older call | `with_a_cut_the_order_of_the_list_decides_nothing` |
+| 36 | a call on two pages is kept twice | `a_call_on_two_pages_is_returned_once` |
+| 37 | a walk that never ends is not an error | `a_walk_that_never_ends_is_stopped` |
+| 38 | an answer with no list of calls is an empty account | `an_answer_without_a_list_of_calls_is_an_error_not_an_empty_account` +1 |
+| 39 | the day sent is the day in the instant's own offset, not in UTC | `the_day_sent_is_the_utc_day` |
+| 40 | a call with no date is the first let go from a long range | `a_call_with_no_date_is_refused_and_not_dropped_from_a_long_range` |
+| 41 | a 401 is retried like a 429 | `a_401_is_reported_and_not_retried` +2 |
+| 42 | the connection test retries | `a_check_that_fails_is_not_tried_again` |
+| 43 | `transcript` is declared | `it_declares_what_a_telephony_leg_can_report_and_nothing_else`, `every_column_a_source_declares_is_filled_on_its_fixture` (reports) +2 |
+| 44 | `duration_s`, which is filled, is left off the declaration | `no_source_fills_a_column_it_did_not_declare` (reports) +2 |
+| 45 | the source says it has agents to list (`catalog: true`) | `each_provider_says_whether_it_has_a_catalog` (catalog) +2 |
+| 46 | the account identifier is not declared as a secret | `it_declares_what_a_telephony_leg_can_report_and_nothing_else` +4 |
+| 47 | a key of this platform's in `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 48 | the platform's name in `ui/src/Overview.tsx` | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 49 | the row is taken out of the vocabulary table | `the_table_covers_every_provider_this_build_knows` (vocabulary) |
+| 50 | a word is listed that the connector's files never say | `the_walk_reads_the_tree_and_the_words_are_real` (vocabulary) |
+| 51 | the platform's name in the brain (`label.py`) | brain: `test_no_providers_word_is_in_the_brain` |
+| 52 | the README's row is taken out | `every_source_this_build_knows_is_named` (positioning) |
+| 53 | the README's row drops the sentence (the row above it still has it) | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 54 | the manifest's description does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 55 | `twilio` is taken off `UNPROVEN` | `the_rule_catches_what_it_is_for` (positioning) |
+| 56 | `twilio` is put back on `PLANNED` | `an_unproven_connector_is_one_this_build_has` (positioning) +2 |
+| 57 | the guide names a connector file that does not exist | `every_file_the_guide_names_exists` (conformance) |
+| 58 | the guide's bullet drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 59 | a table row or list item is no longer held to the sentence by itself | `the_rule_catches_what_it_is_for` (positioning) |
+| 60 | the guide's paragraph on the three connectors built without a probe drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 61 | the Bland row of the README says it in other words, as it did when this step met it ("Never yet run against the live service") | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 62 | the Bland bullet of the guide says it in other words, as it did when this step met it ("never run against the live service") | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 63 | a fixture's label loses "never seen from the live API" | `every_fixture_says_it_is_synthetic_and_where_its_shape_came_from` |
+| 64 | both halves of the pair are labelled "… key" | ui: `a provider that takes a pair names each half, and a passed test counts no assistants` +2 |
+| 65 | a passed connection test always counts assistants | ui: `a provider that takes a pair names each half, and a passed test counts no assistants` |
+| 66 | half a pair is tested as if it were a whole one | ui: `half a pair is stored and said to be half: nothing is tested with it` |
+
+Two more were made on a copy of the tree, because the file they change is
+`.claude/CLAUDE.md` and that is not a file a script here edits, even for a minute:
+
+| # | break (on a copy) | went red |
+|---|---|---|
+| 67 | `.claude/CLAUDE.md`'s first paragraph is left as it was before this step | `every_source_this_build_knows_is_named`: `.claude/CLAUDE.md, first paragraph does not mention the twilio source` |
+| 68 | the paragraph names the connector and drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+
+**Verified (2026-12-28),** on top of `9d0e17a` (S-120, S-123, S-124 and S-168, and the
+S-155 and S-167 fixes): `cargo test -q` 843 passed, 0 failed, 48 suites; `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 253 passed over
+26 files; `uv run pytest -q` 315 passed.
+
+**Run, as far as honesty allows.** The built binary, on a scratch database: `graphify
+serve`; `GET /api/sources` lists `twilio` with its two secrets, its twelve columns and
+`catalog: false`; `POST /api/orgs` with provider `twilio` makes the org; `graphify
+doctor` says its key is `missing — set TWILIO_ACCOUNT_SID, or add one on the Settings
+page`; a made-up pair is stored through `PUT /api/orgs/1/secrets/…` (each answer shows
+`last4` only, and neither half is in the database file in clear). The shipped binary has
+no way to aim a provider anywhere but its real host — which is as it should be — so the
+sync itself was run through the engine's library: the same `sync::run` the command
+calls, with the one difference that the source was opened by `sources::open_at` against
+a local mock, which serves the two fixture pages only to a GET of that account's call
+list carrying that pair as Basic. `synced 6 new, 6 total, purged 0`, then `synced 0 new,
+6 total`: four requests in all, every one a GET of the call list (`?PageSize=250` and
+the page it named; then `?PageSize=1000&StartTime%3E=2026-12-27` and the page that
+named). Back on the binary: `graphify doctor` names the org, its provider, its key as
+present, 6 calls and the 31 columns never reported; `GET /api/stats?org=1&window=7d`
+gives 6 calls, `cost` and `cost_transport` 0.0085 in dollars with `cost_other` of 0.02
+EUR over one call beside them, an average duration of 135.5 s over the two calls that
+have one, by ending group `customer` 2, `transport` 1 and `unknown` 3 — the two finished
+calls and, by the stats query's own rule for a call with no group, the one still in
+progress — and `null` for every figure the source does not report. Both processes were
+stopped by their ids. **None of this is a run against the service.** It shows the
+connector agrees with its fixtures, and the fixtures were written by the same hand from
+the same reading of the document.
+
+**Learned:**
+- **The seam held.** A source with no transcript, no agent and a price in any currency
+  went in without a line changed in `source.rs`, `sync.rs` or `queries.rs`: what S-103,
+  S-108, S-142 and S-144 were built for. The one place that had assumed "a provider has
+  one key, under its own name" was `graphify doctor`, which would have called half a
+  pair a key.
+- **A list's order is not a fact until somebody states it.** The first version of the
+  walk stopped at the first call older than `since`. That is right only if the list is
+  newest first, which two examples suggest and nothing says. Reading the whole range
+  costs pages on a busy account and removes the assumption; the first sync still
+  leans on it, and says so.
+- **When an identifier has to be in the URL, the URL cannot be in an error.** The HTTP
+  client's own error names the address it could not reach, and this API's address
+  names the account. Every error is therefore built from what the request was for, and
+  one test reads every error the connector can return, in every form it can be shown
+  in, for any piece of either half.
+- **The account resource is the obvious connection test and the wrong one**: it answers
+  with the token in its body. One call's worth of the list asks the same question.
+- **A price is not a cost until its sign is known.** The examples make "negative means
+  charged" the only reading with evidence, and storing nothing for a positive price
+  makes the cost of being wrong a missing figure rather than a wrong one.
+- **"The same paragraph says so" is weaker in a table.** With connectors that have
+  never been run listed one under the other, the sentence beside one satisfied the rule
+  for the next. The rule now holds each row and each list item by itself. It was not a
+  hypothetical: when this step met S-123 on the branch, the Bland row of the README and
+  its bullet in the guide each said it in other words ("Never yet run…", "never
+  run…") and passed on the strength of the row beside them (rows 61 and 62).
+- **A word is one provider's only until a second provider says it.** `no-answer` was on
+  this connector's list in `vocabulary.rs` until S-123's mapping, which spells an
+  unanswered call the same way, landed beside it. It came off the list: a word two
+  platforms share is nobody's, which is the rule the list's own comment gives for
+  `status` and `price`.
+
+**Not done:**
+- **No read of a real account**, and so no recorded fixture. Until there is one,
+  `twilio` stays on `UNPROVEN`, the sentence stays in every place that names it, and
+  everything under "What those sources do not say" is open.
+- **A call is stored as it is first read and not read again** — the same as for the
+  first connector, and it costs more here: a price "may not be immediately available",
+  so a call synced before its price lands is stored with no cost and keeps none, and
+  one synced while in progress keeps that status.
+- **No recording address.** `recording_url` would take a second request per call to a
+  resource this connector is not allowed to name, so it is NULL and declared so.
+- **No transfers.** Nothing on the resource says a call was handed to a person.
+- **One account, one host.** Sub-accounts are other accounts with identifiers of their
+  own, and a regional host cannot be chosen.
+- **The UI names two of the three unproven sources.** "Twilio Voice" and its two field
+  labels are in `ui/src/Settings.tsx`, each excused by name in `vocabulary.rs`, as
+  S-123's "Bland" is; `elevenlabs` is shown by its id (S-120 left that for a field on
+  `Kind`). One such field would serve all three and retire the excused lines. Until
+  then the Settings page has no notice that a connector is unproven, and S-142's
+  sentence says "twilio does not report transcripts", with the provider's id.
+- **The pattern wizard is not told this source has no transcript.** It offers a paste
+  box where there is no catalog (S-150); a labelling run on such an org would find out
+  call by call that there was nothing to read.
+- `graphify sync --help` still says "Pull calls from Vapi" (S-160's leftover);
+  `docker-compose.yml` passes neither variable through (the pair can be stored in
+  Settings); `graphify doctor` prints "a twilio source".
+
+**Decided on the owner's behalf**, each one small enough to undo:
+1. **The box stays empty**, as S-120's does, for the three reasons at the top. If a
+   connector built from published sources is to count as done, that is one character.
+2. **The sign of a price**, and that a charge fills `cost` as well as `cost_transport`.
+3. **The table from statuses to groups** — above all `completed` → `unknown`, which
+   puts a finished call beside one that has not ended in a chart by group.
+4. **`twilio` on `UNPROVEN`**, and the rule that a table row or list item says the
+   sentence itself. The rule is shared: a later connector's row has to say it too, and
+   two lines that were already there had to (7).
+5. **The Settings page's four changes** and the three excused label lines.
+6. **`.claude/CLAUDE.md`'s first paragraph** names the connector, because
+   `positioning.rs` holds that paragraph to the list of sources (rows 67 and 68). It
+   is the one file here that tells agents what to do, so the owner should read that
+   hunk; it changes the sentence about what is built and none of the rules.
+7. **S-120's and S-123's sentences were changed**, not left alone: the guide's
+   paragraph on connectors built without a probe and its last bullet now speak of
+   three; the README's line planning this connector is gone; and the Bland row of the
+   README and its bullet in the guide were reworded so that each carries the sentence
+   word for word ("This connector has never been run…", "It has never been run…").
 
 ### S-122 — Retell ☐ (blocked on A-3)
 **Depends on:** S-101, S-103, A-3, probe. **Research:** verified from the vendor SDK.

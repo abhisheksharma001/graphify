@@ -29,12 +29,31 @@ const LABELS: Record<string, string> = {
   vapi: 'Vapi',
   bland: 'Bland',
   file: 'File import',
+  twilio: 'Twilio Voice',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   typesafe: 'TypeSafe',
 }
 
 export const label = (name: string) => LABELS[name] ?? name
+
+/** What a key is called beside the field it is typed into, where "<provider> key" would
+ * not say which one. A provider that takes a pair names each half. */
+const KEY_LABELS: Record<string, string> = {
+  twilio_account_sid: 'Twilio account SID',
+  twilio: 'Twilio auth token',
+}
+
+export const keyLabel = (name: string) => KEY_LABELS[name] ?? `${label(name)} key`
+
+/** What a connection test that passed says. A source with agents says how many it found.
+ * One the engine says has none — a carrier account has calls and no agents — is not said
+ * to have "returned 0 assistants", which reads as something missing. When the engine has
+ * not said which kind this is, the count is shown as it always was. */
+const passed = (provider: string, source: Source | null, assistants: number) =>
+  source?.catalog === false
+    ? `${label(provider)} accepted the credentials.`
+    : `${label(provider)} returned ${assistants} assistants.`
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -94,7 +113,7 @@ function KeyField({
 
   return (
     <form className="key" onSubmit={submit}>
-      <label htmlFor={id}>{label(status.name)} key</label>
+      <label htmlFor={id}>{keyLabel(status.name)}</label>
       <Stored status={status} />
       <input
         id={id}
@@ -207,10 +226,12 @@ function Limits({
 function TestKey({
   org,
   provider,
+  source,
   onError,
 }: {
   org: number
   provider: string
+  source: Source | null
   onError: (e: unknown) => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -226,7 +247,7 @@ function TestKey({
       // A key that does not work is an answer, so it is reported in the same place and
       // in the same words as one that does — with the verdict written out, never left to
       // a colour to carry.
-      setResult(answer.ok ? `${label(provider)} returned ${answer.assistants} assistants.` : answer.error)
+      setResult(answer.ok ? passed(provider, source, answer.assistants) : answer.error)
     } catch (err) {
       if (err instanceof Unauthorized) onError(err)
       else {
@@ -404,10 +425,13 @@ function ImportFile({
 /** One org: its key and its connectivity, or its import; and its retention. */
 function OrgCard({
   org,
+  source,
   onSaved,
   onError,
 }: {
   org: Org
+  /** What the engine said about this org's source, or null when it has not. */
+  source: Source | null
   onSaved: () => void
   onError: (e: unknown) => void
 }) {
@@ -455,7 +479,7 @@ function OrgCard({
         ))
       )}
       {keys !== null && keys.length > 0 && (
-        <TestKey org={org.id} provider={provider} onError={onError} />
+        <TestKey org={org.id} provider={provider} source={source} onError={onError} />
       )}
       {/* A source with no key is one filled by import: this is where its calls come in. */}
       {keys !== null && keys.length === 0 && (
@@ -522,11 +546,23 @@ function AddOrg({
     try {
       const org = await api.createOrg(name.trim(), chosen.provider)
       for (const k of keys) await api.setSecret(org.id, k.secret, k.value)
-      if (keys.length > 0) {
+      if (keys.length > 0 && keys.length < chosen.secrets.length) {
+        // A provider that takes a pair cannot be asked anything with half of one. The
+        // engine would say so as an error, about an org that was in fact created.
+        setNote(
+          `Stored ${keys.length} of the ${chosen.secrets.length} keys this source takes. The connection was not tested: add the rest below.`,
+        )
+      } else if (keys.length > 0) {
         const answer = await api.testOrg(org.id)
         // The org exists either way — a key that does not work is worth saying out loud,
         // but it is not a reason to have refused to create the org.
-        setNote(answer.ok ? `Key works: ${answer.assistants} assistants.` : `Key failed: ${answer.error}`)
+        setNote(
+          !answer.ok
+            ? `Key failed: ${answer.error}`
+            : chosen.catalog === false
+              ? 'Connection works.'
+              : `Key works: ${answer.assistants} assistants.`,
+        )
       }
       setName('')
       close()
@@ -579,7 +615,7 @@ function AddOrg({
       </select>
       {chosen?.secrets.map((secret) => (
         <Fragment key={`${chosen.provider}-${secret}`}>
-          <label htmlFor={`new-key-${secret}`}>{label(secret)} key</label>
+          <label htmlFor={`new-key-${secret}`}>{keyLabel(secret)}</label>
           <input
             id={`new-key-${secret}`}
             type="password"
@@ -696,7 +732,7 @@ export default function Settings({
       {orgs.map((org) => (
         // Keyed by id, so the fields of one org are never the fields of another with the
         // values swapped underneath them.
-        <OrgCard key={org.id} org={org} onSaved={onOrgs} onError={onError} />
+        <OrgCard key={org.id} org={org} source={api.sourceOf(org, sources)} onSaved={onOrgs} onError={onError} />
       ))}
 
       <AddOrg sources={sources} onAdded={onOrgs} onError={onError} />

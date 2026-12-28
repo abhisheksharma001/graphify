@@ -2,7 +2,7 @@
 name = "graphify"
 version = "0.1.0"
 edition = "2021"
-description = "Open-source call analytics for voice agents: pull calls from Vapi, ElevenLabs Agents or Bland (the ElevenLabs and Bland connectors have never been run against the live service) or import a file of them, chart them, and re-count plain-English patterns for free"
+description = "Open-source call analytics for voice agents: pull calls from Vapi, ElevenLabs Agents, Bland or Twilio Voice (the ElevenLabs, Bland and Twilio connectors have never been run against the live service) or import a file of them, chart them, and re-count plain-English patterns for free"
 license = "MIT"
 
 [dependencies]
