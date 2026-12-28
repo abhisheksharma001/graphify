@@ -463,7 +463,10 @@ export type Job = {
    *
    * Null while the job runs, and null for the one ending the engine has nothing to add
    * to: a brain that raised, said what it had spent and exited. Its complaint is already
-   * in `log` and is the right thing to show, which is what the null is for. */
+   * in `log` and is the right thing to show, which is what the null is for.
+   *
+   * One kind of `done` always carries one: a pattern's check (S-155), which says here
+   * what it wrote on the pattern as it closed, or that it wrote nothing and why. */
   note: string | null
   /** The brain's last line, parsed. `null` while the job is still running. */
   output: unknown
@@ -704,22 +707,12 @@ export const copyPattern = (id: number, org: number) =>
 
 /** Start a check of a pattern's rule against its own org's newest calls. A labelling job:
  * it parks on its price and reads nothing until `go`. `calls` is how many the price is
- * for. */
+ * for.
+ *
+ * The go is the last request a check needs (S-155). When the job ends `done` the engine
+ * has already measured the rule against its labels and written the agreement on the
+ * pattern, in the transaction that closed the job; the job's `note` says so, or says why
+ * it wrote nothing. The engine still answers `POST /api/patterns/{id}/agreement`, which
+ * is how the record used to be asked for, and nothing here sends it. */
 export const checkPattern = (id: number, body: { model: string; max_usd: number; last: number }) =>
   send<Started & { calls: number }>('POST', `/api/patterns/${id}/check`, body)
-
-/** What a finished check measured, as the engine wrote it on the pattern. */
-export type Agreement = {
-  agreement: number
-  agreed: number
-  of: number
-  matched_by_rule: number
-  matched_by_model: number
-  /** Labelled calls retention removed before they could be measured. In no figure above. */
-  gone: number
-  pattern: Pattern
-}
-
-/** Measure the rule against a finished check's labels and write it down. Free. */
-export const recordAgreement = (id: number, job: number) =>
-  send<Agreement>('POST', `/api/patterns/${id}/agreement`, { job })

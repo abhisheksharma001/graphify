@@ -21,7 +21,14 @@
 //! read back by the browser, and a traceback out of an HTTP library is a plausible way for
 //! a key to end up in one. The engine knows exactly which strings it passed, so it does not
 //! have to guess at what a key looks like.
+//!
+//! One kind of job is started for something the engine knows about, and finishes it. A
+//! *check* is a labelling job that `start_check` began for one pattern: when it ends `done`
+//! it writes that pattern's agreement in the transaction that closes its row (S-155). The
+//! measuring is `copy`'s; what is here is that it happens at the ending, once, and never
+//! at the cost of the ending.
 
+use crate::copy;
 use crate::db::{Db, Ending};
 use crate::notices::Notices;
 use crate::secrets::{self, Secret, Secrets};
@@ -288,6 +295,10 @@ struct Spawn {
     body: String,
     /// Which org pays for this. `jobs` has no org column, so it also goes into `input`.
     org: i64,
+    /// The pattern this labelling is a check of, when it is one (S-155). `None` for every
+    /// other job, the wizard's own labelling included: that one asks the same kind of
+    /// question and is somebody's draft, which nobody said to write on a pattern.
+    checks: Option<i64>,
     redact: Redact,
 }
 
@@ -348,7 +359,36 @@ pub fn start(
     org: i64,
     request: &Value,
 ) -> Result<i64> {
-    let (id, spawn) = begin(records.db, secrets, binary, kind, org, request)?;
+    let (id, spawn) = begin(records.db, secrets, binary, kind, org, request, None)?;
+    Ok(launch(jobs, records, id, spawn))
+}
+
+/// Start the labelling job that checks one pattern against its own org's calls (S-155).
+///
+/// To anyone watching it this is `start` with `Kind::Label`: it quotes, it parks, and it
+/// reads nothing until its go. The difference is at the far end. This job knows which
+/// pattern it was started for, and if it ends `done` it writes that pattern's agreement as
+/// it closes — so the go is the last thing anybody has to send, and a browser that goes
+/// away after it has lost nothing.
+///
+/// Its own entry point rather than an eighth argument to `start`, and deliberately not a
+/// field of the request: the request is forwarded to the brain as it stands, and the
+/// brain is not what writes the agreement.
+pub fn start_check(
+    jobs: &Arc<Jobs>,
+    records: Records,
+    secrets: &Secrets,
+    binary: &str,
+    org: i64,
+    pattern: i64,
+    request: &Value,
+) -> Result<i64> {
+    let (id, spawn) = begin(records.db, secrets, binary, Kind::Label, org, request, Some(pattern))?;
+    Ok(launch(jobs, records, id, spawn))
+}
+
+/// Hand a job that has its row to a thread of its own, and answer with its id.
+fn launch(jobs: &Arc<Jobs>, records: Records, id: i64, spawn: Spawn) -> i64 {
     let jobs = Arc::clone(jobs);
     let notices = Arc::clone(records.notices);
     let db = Arc::clone(records.db);
@@ -363,7 +403,7 @@ pub fn start(
             spawn,
         )
     });
-    Ok(id)
+    id
 }
 
 /// Run one brain function on this thread, and return its id once the row is closed out.
@@ -386,7 +426,7 @@ pub fn run_blocking(
     org: i64,
     request: &Value,
 ) -> Result<i64> {
-    let (id, spawn) = begin(db, secrets, binary, kind, org, request)?;
+    let (id, spawn) = begin(db, secrets, binary, kind, org, request, None)?;
     let notices = Arc::new(Notices::new());
     supervise(
         &Jobs::new(),
@@ -409,6 +449,7 @@ fn begin(
     kind: Kind,
     org: i64,
     request: &Value,
+    checks: Option<i64>,
 ) -> Result<(i64, Spawn)> {
     let body = serde_json::to_string(request)?;
     if body.contains('\n') {
@@ -429,7 +470,13 @@ fn begin(
             keys.push((var, key));
         }
     }
-    let input = serde_json::json!({ "org": org, "body": request });
+    let mut input = serde_json::json!({ "org": org, "body": request });
+    if let Some(pattern) = checks {
+        // Beside the request, where the org is, and not inside it: `body` is what the
+        // brain is handed. The row says what the job was for; the job itself reads it
+        // from `Spawn`, not from here.
+        input["pattern"] = serde_json::json!(pattern);
+    }
     let id = db.create_job(kind.as_str(), RUNNING, org, &input.to_string(), &crate::now())?;
     let spawn = Spawn {
         kind,
@@ -439,6 +486,7 @@ fn begin(
         keys,
         body,
         org,
+        checks,
     };
     Ok((id, spawn))
 }
@@ -1215,7 +1263,10 @@ fn classify(
             };
             // Still `done`. The output parsed and the work is in it; failing a job that has
             // already been paid for loses the work without recovering the money.
-            finish(records, id, DONE, Some(text), usd, spawn.org, &note);
+            match spawn.checks {
+                Some(pattern) => finish_check(records, id, spawn, pattern, text, usd, &note),
+                None => finish(records, id, DONE, Some(text), usd, spawn.org, &note),
+            }
         }
         Err(e) => finish(
             records,
@@ -1272,30 +1323,115 @@ fn finish(
         finished_at: &now,
     };
     if let Err(e) = db.finish_job(id, end) {
-        // What it costs, and not only what failed. The row is still `running`, which is
-        // truthful and is also one of the four live slots, and nothing frees it before the
-        // next boot's sweep. S-40's lesson, applied where it is now due: this sentence is
-        // read by a person on the notices board, and an operator told that a statement
-        // failed has not been told that a slot is gone until a restart.
-        let said = format!(
-            "could not close this job out: {e:#}. It stays `running` and holds one of \
-             the {MAX_LIVE} job slots until graphify is started again."
-        );
-        // The board is pushed with the database lock still held, which is safe in the one
-        // direction it has to be: nothing anywhere takes the board first and the database
-        // second, because the only other reader of the board is a handler that reads it
-        // and nothing else.
-        //
-        // Three ways of saying so, and only the first is not best-effort. The board is in
-        // memory, so it is the one that does not depend on the part that is broken; stderr
-        // is where `cli` already sends what the operator has to see; the log lives in the
-        // database that just refused a write. None is scrubbed and none needs to be: this
-        // error comes from SQLite about its own statement, not from the brain about its
-        // output, which is the difference S-37 had to learn the hard way.
-        records.notices.push(format!("job {id}: {said}"));
-        eprintln!("job {id}: {said}");
-        let _ = db.append_job_log(id, &said);
+        unclosed(records, &db, id, &e);
     }
+}
+
+/// Close out a check that ran to its end: what `finish` does for a `done` row, and with
+/// it the agreement the check was started to measure (S-155).
+///
+/// The record used to be a request the browser sent after this one was over — the third
+/// of three, and the only one that could be lost with the money already spent. Here it is
+/// part of the ending: measured under the lock that is about to write it, and written in
+/// the transaction that closes the row, so there is no moment at which the job reads
+/// `done` and its figure is still to come.
+///
+/// The measurement can be refused — the pattern lost its rule while the job ran, the cap
+/// stopped the run before it labelled a call, retention took every call it read — and a
+/// measurement can fail to land. Neither is allowed to cost the close. The row is then
+/// closed the way any other `done` row is, with a sentence saying that nothing was written
+/// and why; the labels stay in `output`, and `POST /api/patterns/{id}/agreement` still
+/// takes them. A paid job left open because a figure would not write would be the one
+/// thing `finish` exists to prevent, arrived at from a new direction.
+fn finish_check(
+    records: Records,
+    id: i64,
+    spawn: &Spawn,
+    pattern: i64,
+    output: &str,
+    usd: f64,
+    note: &str,
+) {
+    let now = crate::now();
+    let db = lock(records.db);
+    // The check's own clause opens the sentence, and what `classify` had to say about the
+    // cost follows it. In that order because the opening is what tells a reader — the
+    // screen among them — which of the two endings this was.
+    let with_cost = |said: String| match note {
+        "" => said,
+        note => format!("{said}; {note}"),
+    };
+    let labelled = copy::Labelled {
+        job: id,
+        org: Some(spawn.org),
+        asked: Some(&spawn.body),
+        output: Some(output),
+    };
+
+    let why = match copy::measure(&db, pattern, &labelled) {
+        Ok(measured) => {
+            let said = with_cost(measured.said());
+            let end = done(output, usd, spawn.org, &said, &now);
+            match db.finish_check(id, end, &measured.agreement()) {
+                Ok(()) => {
+                    // After the commit and not before it, unlike `finish`: until then the
+                    // sentence is a claim, and the log is not rolled back with the rest.
+                    let _ = db.append_job_log(id, &said);
+                    return;
+                }
+                Err(e) => format!("{e:#}"),
+            }
+        }
+        Err(refused) => refused.to_string(),
+    };
+
+    let said = with_cost(copy::unwritten(pattern, &why));
+    match db.finish_job(id, done(output, usd, spawn.org, &said, &now)) {
+        // After the commit here too: "kept in this job" is only true of a row that closed.
+        Ok(()) => {
+            let _ = db.append_job_log(id, &said);
+        }
+        Err(e) => unclosed(records, &db, id, &e),
+    }
+}
+
+/// The ending of a job that did its work: `done`, holding what it printed.
+fn done<'a>(output: &'a str, usd: f64, org: i64, note: &'a str, at: &'a str) -> Ending<'a> {
+    Ending {
+        status: DONE,
+        output: Some(output),
+        cost_usd: usd,
+        org_id: org,
+        note: Some(note),
+        finished_at: at,
+    }
+}
+
+/// Say that a row could not be closed, everywhere that can still be told.
+fn unclosed(records: Records, db: &Db, id: i64, e: &anyhow::Error) {
+    // What it costs, and not only what failed. The row is still `running`, which is
+    // truthful and is also one of the four live slots, and nothing frees it before the
+    // next boot's sweep. S-40's lesson, applied where it is now due: this sentence is
+    // read by a person on the notices board, and an operator told that a statement
+    // failed has not been told that a slot is gone until a restart.
+    let said = format!(
+        "could not close this job out: {e:#}. It stays `running` and holds one of \
+         the {MAX_LIVE} job slots until graphify is started again."
+    );
+    // The board is pushed with the database lock still held, which is safe in the one
+    // direction it has to be: nothing anywhere takes the board first and the database
+    // second, because the only other reader of the board is a handler that reads it
+    // and nothing else.
+    //
+    // Three ways of saying so, and only the first is not best-effort. The board is in
+    // memory, so it is the one that does not depend on the part that is broken; stderr
+    // is where `cli` already sends what the operator has to see; the log lives in the
+    // database that just refused a write. None is scrubbed and none needs to be: this
+    // error comes from SQLite about its own statement, not from the brain about its
+    // output, which is the difference S-37 had to learn the hard way.
+    records.notices.push(format!("job {id}: {said}"));
+    eprintln!("job {id}: {said}");
+    let _ = db.append_job_log(id, &said);
 }
 
 fn append(db: &Arc<Mutex<Db>>, id: i64, line: &str) {

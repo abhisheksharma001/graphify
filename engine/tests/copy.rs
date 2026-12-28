@@ -4,6 +4,9 @@
 //! first org's calls, labels or matches with it**, and the number that says how good the
 //! rule is — `agreement` — is never carried either. It is measured again, on the other
 //! org's own calls, by a labelling job that shows its price and waits for a go.
+//!
+//! S-155: that job writes down what it measured when it finishes. The go is the last
+//! thing anybody has to send, so a browser that goes away after it loses nothing.
 
 use graphify::auth::Auth;
 use graphify::copy::{self, Ask, Refused};
@@ -431,31 +434,49 @@ echo '{"labels":[{"call_id":"a1","match":true,"evidence":"I want a real human"},
 struct Served {
     base: String,
     dir: std::path::PathBuf,
+    /// The database file, for a second connection on it.
+    store: std::path::PathBuf,
+    home: i64,
     away: i64,
     pattern: i64,
     _keep: (TempDir, TempDir),
 }
 
+impl Served {
+    /// A second connection on the same file: for asking what landed, and for changing
+    /// something under a job while it is parked on its price.
+    fn db(&self) -> Db {
+        Db::open(&self.store).unwrap()
+    }
+}
+
 async fn served() -> Served {
+    served_with(LABELS, "").await
+}
+
+/// A server whose brain is the script `brain`, over the world after `sql` has been run on
+/// it. The SQL is how a test makes one table refuse a write (see `engine/tests/jobs.rs`).
+async fn served_with(brain: &str, sql: &str) -> Served {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let brain = path.join("brain.sh");
-    std::fs::write(&brain, format!("{RECORD}{LABELS}")).unwrap();
-    std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = path.join("brain.sh");
+    std::fs::write(&script, format!("{RECORD}{brain}")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // The world is built on a connection that is then dropped; the server opens its own.
     let keep = tempfile::tempdir().unwrap();
+    let store = keep.path().join("graphify.db");
     let w = world_in(keep);
-    let (away, pattern) = (w.away, w.pattern);
+    let (home, away, pattern) = (w.home, w.away, w.pattern);
     let World { _dir: keep, db, .. } = w;
-    let store = Secrets::open(path.join(".secret")).unwrap();
-    let app = App::new(db, store, Auth::new(None))
-        .with_brain(brain.to_string_lossy())
+    db.conn().execute_batch(sql).unwrap();
+    let secrets = Secrets::open(path.join(".secret")).unwrap();
+    let app = App::new(db, secrets, Auth::new(None))
+        .with_brain(script.to_string_lossy())
         .with_job_clocks(Duration::from_secs(600), Duration::from_secs(600));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
-    Served { base: format!("http://{addr}"), dir: path, away, pattern, _keep: (keep, dir) }
+    Served { base: format!("http://{addr}"), dir: path, store, home, away, pattern, _keep: (keep, dir) }
 }
 
 async fn send(method: reqwest::Method, url: &str, body: Value) -> (u16, Value) {
@@ -484,7 +505,7 @@ fn went(dir: &Path) -> bool {
 }
 
 /// The whole path a person takes, and where the money is: copy (free), check (a price and
-/// nothing read), go (the read), record (free).
+/// nothing read), go (the read). The record that used to follow is still answered.
 #[tokio::test]
 async fn a_copy_is_free_and_its_check_reads_nothing_until_the_go() {
     let s = served().await;
@@ -528,7 +549,8 @@ async fn a_copy_is_free_and_its_check_reads_nothing_until_the_go() {
     job_until(&s, job, jobs::DONE).await;
     assert!(went(&s.dir));
 
-    // Record. Free, and it is this org's figure.
+    // The third request, which an older client still sends. Free, and it is this org's
+    // figure — already written by the job's own finish (S-155), and written again as it was.
     let (status, r) = post(&format!("{}/api/patterns/{copy}/agreement", s.base), json!({ "job": job })).await;
     assert_eq!(status, 200, "{r}");
     assert_eq!((r["agreed"].clone(), r["of"].clone()), (json!(2), json!(3)));
@@ -555,4 +577,461 @@ async fn the_routes_say_what_is_wrong_with_the_status_it_deserves() {
 
 async fn post_owned(url: String, body: Value) -> (u16, Value) {
     post(&url, body).await
+}
+
+// --- S-155: the job's own finish writes the agreement ----------------------------------
+
+/// A brain the cap stopped before it labelled anything: a result, no labels, no cost.
+const NO_LABELS: &str = r#"
+read -r request
+echo "ESTIMATE 0.0428"
+read -r go
+if [ "$go" != "GO" ]; then exit 1; fi
+echo '{"labels":[],"usd":0,"stopped":"cap"}'
+"#;
+
+/// A brain that takes the go and falls over, having said what it had spent by then.
+const FALLS_OVER: &str = r#"
+read -r request
+echo "ESTIMATE 0.0428"
+read -r go
+if [ "$go" != "GO" ]; then exit 1; fi
+echo "the model's answer would not parse" >&2
+echo '{"usd":0.0050}'
+exit 1
+"#;
+
+/// The figure cannot be written on a pattern: `agreement` is only ever set by a record.
+/// SQLite told to fail by SQL, as `engine/tests/jobs.rs` does it.
+const NO_FIGURE: &str = "CREATE TRIGGER no_figure BEFORE UPDATE OF agreement ON patterns
+   BEGIN SELECT RAISE(ABORT, 'the pattern is not writable'); END;";
+
+/// The close cannot be written: `finished_at` is only ever set by the close.
+const NO_CLOSE: &str = "CREATE TRIGGER no_close BEFORE UPDATE OF finished_at ON jobs
+   BEGIN SELECT RAISE(ABORT, 'the row is not writable'); END;";
+
+/// Every write a record makes leaves a mark as it lands: one per label row put on a
+/// pattern, one per figure set on one. "Once" is then something a test can count.
+const COUNTED: &str = "CREATE TABLE written (what TEXT);
+   CREATE TRIGGER label_written AFTER INSERT ON pattern_labels
+   BEGIN INSERT INTO written VALUES ('label'); END;
+   CREATE TRIGGER figure_written AFTER UPDATE OF agreement ON patterns
+   BEGIN INSERT INTO written VALUES ('figure'); END;";
+
+/// A brain that labels the three calls and does not say what that cost.
+const NO_COST: &str = r#"
+read -r request
+echo "ESTIMATE 0.0428"
+read -r go
+if [ "$go" != "GO" ]; then exit 1; fi
+echo '{"labels":[{"call_id":"a1","match":true},{"call_id":"a2","match":false},{"call_id":"shared","match":false}],"stopped":null}'
+"#;
+
+/// A brain that takes the go, says what it has spent so far, and is still reading.
+const STILL_READING: &str = r#"
+read -r request
+echo "ESTIMATE 0.0428"
+read -r go
+if [ "$go" != "GO" ]; then exit 1; fi
+echo "SPENT 0.004000" >&2
+exec sleep 300
+"#;
+
+async fn get(url: &str) -> (u16, Value) {
+    send(reqwest::Method::GET, url, Value::Null).await
+}
+
+/// How many label rows and how many figures have been written since `COUNTED` was set up.
+fn written(db: &Db) -> (i64, i64) {
+    let of = |what: &str| -> i64 {
+        db.conn().query_row("SELECT count(*) FROM written WHERE what = ?1", [what], |r| r.get(0)).unwrap()
+    };
+    (of("label"), of("figure"))
+}
+
+/// Wait for a job's log to say `words`, and answer the job as it then is. For a job whose
+/// row is not going to move.
+async fn job_saying(s: &Served, id: i64, words: &str) -> Value {
+    for _ in 0..1500 {
+        let job = get(&format!("{}/api/jobs/{id}", s.base)).await.1;
+        if job["log"].as_str().is_some_and(|log| log.contains(words)) {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("job {id} never said {words:?}");
+}
+
+/// Copy the pattern to the other org and start its check. Answers the copy and the job
+/// once the job is parked on its price, having read nothing.
+async fn parked_check(s: &Served) -> (i64, i64) {
+    let (status, made) = post(&format!("{}/api/patterns/{}/copy", s.base, s.pattern), json!({ "org": s.away })).await;
+    assert_eq!(status, 201, "{made}");
+    let copy = made["pattern"]["id"].as_i64().unwrap();
+    let (status, started) =
+        post(&format!("{}/api/patterns/{copy}/check", s.base), json!({ "model": "sonnet", "max_usd": 2.0 })).await;
+    assert_eq!(status, 202, "{started}");
+    let job = started["id"].as_i64().unwrap();
+    job_until(s, job, jobs::WAITING).await;
+    (copy, job)
+}
+
+/// Say go and wait for the job to end as `ends`. The go is the last thing a browser sends.
+async fn told_to_go(s: &Served, job: i64, ends: &str) -> Value {
+    let (status, said) = post(&format!("{}/api/jobs/{job}/go", s.base), json!({})).await;
+    assert_eq!(status, 200, "{said}");
+    job_until(s, job, ends).await
+}
+
+/// One pattern, as the list gives it to the browser.
+async fn listed(s: &Served, org: i64, id: i64) -> Value {
+    let (status, rows) = get(&format!("{}/api/patterns?org={org}", s.base)).await;
+    assert_eq!(status, 200, "{rows}");
+    rows.as_array().unwrap().iter().find(|p| p["id"] == json!(id)).cloned().unwrap_or(Value::Null)
+}
+
+/// A pattern's label rows: whose call, which call, what the model said, what the rule said.
+fn label_rows(db: &Db, pattern: i64) -> Vec<(i64, String, bool, bool)> {
+    db.conn()
+        .prepare("SELECT org_id, call_id, llm_match, rule_match FROM pattern_labels WHERE pattern_id = ?1 ORDER BY call_id")
+        .unwrap()
+        .query_map([pattern], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// A pattern's figure: `(agreement, sample_size)`. `None` for a pattern that is gone.
+fn figure(db: &Db, pattern: i64) -> Option<(Option<f64>, Option<i64>)> {
+    db.pattern(pattern).unwrap().map(|p| (p.agreement, p.sample_size))
+}
+
+/// What an org was charged on the day a job closed. The day is the row's own, so a test
+/// that runs across midnight still asks about the right one.
+fn charged(db: &Db, org: i64, job: &Value) -> f64 {
+    db.spend_on(&job["finished_at"].as_str().unwrap()[..10], org).unwrap()
+}
+
+fn note(job: &Value) -> &str {
+    job["note"].as_str().unwrap_or_default()
+}
+
+/// The step's test. Start, go, and nothing else: by the time the job reads `done` the
+/// pattern carries this org's figure and its label rows, written once, and the engine has
+/// said so on the job. Without the record in the job's own finish the pattern still reads
+/// NULL here.
+#[tokio::test]
+async fn a_check_that_finishes_has_written_its_own_agreement_once() {
+    let s = served_with(LABELS, COUNTED).await;
+    let (copy, job) = parked_check(&s).await;
+    assert_eq!(written(&s.db()), (0, 0), "a copy, or a price, wrote a measurement");
+    // Parked on its price: nothing is measured, which is NULL and not 0.
+    let before = listed(&s, s.away, copy).await;
+    assert_eq!((before["agreement"].clone(), before["sample_size"].clone()), (Value::Null, Value::Null));
+
+    let done = told_to_go(&s, job, jobs::DONE).await;
+
+    // No third request was sent, and the list the browser reads has the figure.
+    let after = listed(&s, s.away, copy).await;
+    assert_eq!(after["sample_size"], json!(3), "{after}");
+    assert!((after["agreement"].as_f64().unwrap_or(-1.0) - 2.0 / 3.0).abs() < 1e-9, "{after}");
+    let db = s.db();
+    assert_eq!(
+        label_rows(&db, copy),
+        [
+            (s.away, "a1".to_string(), true, true),
+            (s.away, "a2".to_string(), false, false),
+            (s.away, "shared".to_string(), true, false),
+        ]
+    );
+    // Once: three label rows and one figure landed, not six and two.
+    assert_eq!(written(&db), (3, 1));
+    // The engine's own sentence about this ending says what it wrote, and where — whole,
+    // because the screen shows it as it is — and the log carries the same words.
+    assert_eq!(
+        note(&done),
+        format!(
+            "this check is written on pattern {copy}: the rule and the model agree on 2 of 3 calls; \
+             the rule matched 1 and the model 2"
+        ),
+        "{done}"
+    );
+    assert!(note(&done).starts_with(copy::WRITTEN), "{done}");
+    assert!(done["log"].as_str().unwrap().contains(note(&done)), "{done}");
+    // One close: the cost is on the row and in the ledger, once.
+    assert_eq!(done["cost_usd"], json!(0.0123));
+    assert_eq!(charged(&db, s.away, &done), 0.0123);
+    // The row says which pattern it was a check of. The brain was never told.
+    let input: Value = serde_json::from_str(db.job(job).unwrap().unwrap().input.as_deref().unwrap()).unwrap();
+    assert_eq!(input["pattern"], json!(copy), "{input}");
+    let asked: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("request.json")).unwrap()).unwrap();
+    assert!(asked.get("pattern").is_none() && asked.get("pattern_id").is_none(), "{asked}");
+    // The first org's pattern keeps the figure its own sample gave it, and its own rows.
+    assert_eq!(figure(&db, s.pattern), Some((Some(0.9), Some(3))));
+    assert!(label_rows(&db, s.pattern).iter().all(|row| row.0 == s.home));
+}
+
+/// An older client still sends the third request. It is answered as it always was, finds
+/// the figure already there, and changes nothing: the same rows, once.
+#[tokio::test]
+async fn recording_a_finished_check_again_through_the_route_changes_nothing() {
+    let s = served().await;
+    let (copy, job) = parked_check(&s).await;
+    told_to_go(&s, job, jobs::DONE).await;
+    let db = s.db();
+    let (rows, was) = (label_rows(&db, copy), figure(&db, copy));
+    assert_eq!(rows.len(), 3, "the job wrote no label rows of its own");
+
+    for _ in 0..2 {
+        let (status, r) = post(&format!("{}/api/patterns/{copy}/agreement", s.base), json!({ "job": job })).await;
+        assert_eq!(status, 200, "{r}");
+        assert_eq!((r["agreed"].clone(), r["of"].clone(), r["gone"].clone()), (json!(2), json!(3), json!(0)));
+        assert_eq!(r["pattern"]["sample_size"], json!(3));
+    }
+
+    assert_eq!(label_rows(&db, copy), rows);
+    assert_eq!(figure(&db, copy), was);
+}
+
+/// S-152's rule about a call retention took, at the place the record now happens: the
+/// call is left out of both sides of the figure, counted, and the count is said.
+#[tokio::test]
+async fn a_labelled_call_purged_before_the_job_ended_is_left_out_and_counted() {
+    let s = served().await;
+    let (copy, job) = parked_check(&s).await;
+    // After the request named the call and before the job ends, as a `sync` at six would.
+    s.db().conn().execute("DELETE FROM calls WHERE org_id = ?1 AND id = 'shared'", [s.away]).unwrap();
+
+    let done = told_to_go(&s, job, jobs::DONE).await;
+
+    let db = s.db();
+    assert_eq!(figure(&db, copy), Some((Some(1.0), Some(2))));
+    assert_eq!(label_rows(&db, copy).iter().map(|row| row.1.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+    assert!(note(&done).contains("agree on 2 of 2 calls"), "{done}");
+    assert!(note(&done).contains("1 labelled call ") && note(&done).contains("neither figure"), "{done}");
+}
+
+/// The other conditions S-152 set, where they are now enforced: at the job's own finish,
+/// against the pattern as it is then. Each case changes something under a parked check.
+/// The job is paid for, so it closes `done`, books its cost and keeps its labels; it
+/// writes nothing on the pattern — NULL stays NULL, never 0 — and says why. The route,
+/// asked afterwards, gives the same reason and writes nothing either.
+#[tokio::test]
+async fn a_check_whose_pattern_is_no_longer_what_it_was_asked_about_writes_nothing() {
+    // (what changes while the job is parked, the reason given, the route's status)
+    let cases = [
+        ("UPDATE patterns SET criterion = 'the caller was rude' WHERE id = ?1", "different criterion or plan", 409),
+        ("UPDATE patterns SET plan = '{\"rows\":[]}' WHERE id = ?1", "different criterion or plan", 409),
+        // The Must-never: labels bought on one org's calls, and a pattern that is another's.
+        (
+            "UPDATE patterns SET org_id = (SELECT id FROM orgs WHERE name = 'acme') WHERE id = ?1",
+            "another org's calls",
+            409,
+        ),
+        ("UPDATE patterns SET rule = NULL WHERE id = ?1", "no rule to check", 409),
+        (
+            "DELETE FROM calls WHERE org_id = (SELECT org_id FROM patterns WHERE id = ?1)",
+            "none of the calls",
+            409,
+        ),
+        ("DELETE FROM patterns WHERE id = ?1", "no pattern", 404),
+    ];
+    for (sql, why, refusal) in cases {
+        let s = served().await;
+        let (copy, job) = parked_check(&s).await;
+        assert!(s.db().conn().execute(sql, [copy]).unwrap() >= 1, "{sql} changed nothing");
+
+        let done = told_to_go(&s, job, jobs::DONE).await;
+
+        let db = s.db();
+        assert_eq!(done["cost_usd"], json!(0.0123), "{sql}: {done}");
+        assert_eq!(charged(&db, s.away, &done), 0.0123, "{sql}");
+        assert_eq!(done["output"]["labels"].as_array().map(Vec::len), Some(3), "{sql}: {done}");
+        assert!(note(&done).starts_with(&format!("this check wrote nothing on pattern {copy}: ")), "{sql}: {done}");
+        assert!(!note(&done).starts_with(copy::WRITTEN), "{sql}: {done}");
+        assert!(note(&done).contains(why), "{sql}: {done}");
+        assert!(note(&done).ends_with("what it returned is kept in this job"), "{sql}: {done}");
+        assert!(label_rows(&db, copy).is_empty(), "{sql}");
+        assert!(matches!(figure(&db, copy), None | Some((None, None))), "{sql}");
+
+        let (status, said) = post(&format!("{}/api/patterns/{copy}/agreement", s.base), json!({ "job": job })).await;
+        assert_eq!(status, refusal, "{sql}: {said}");
+        assert!(said["error"].as_str().unwrap_or_default().contains(why), "{sql}: {said}");
+        assert!(label_rows(&db, copy).is_empty(), "{sql}");
+    }
+}
+
+/// Only a check records itself. The wizard's labelling asks the same question of the same
+/// calls and is somebody's draft: nobody said to write it on a pattern, so it is not
+/// written on one. The route still does it when it is asked to.
+#[tokio::test]
+async fn a_labelling_that_was_not_started_as_a_check_writes_on_no_pattern() {
+    let s = served().await;
+    let (status, made) = post(&format!("{}/api/patterns/{}/copy", s.base, s.pattern), json!({ "org": s.away })).await;
+    assert_eq!(status, 201, "{made}");
+    let copy = made["pattern"]["id"].as_i64().unwrap();
+    let (status, started) = post(
+        &format!("{}/api/patterns/label?org={}", s.base, s.away),
+        json!({
+            "criterion": CRITERION, "plan": serde_json::from_str::<Value>(PLAN).unwrap(),
+            "call_ids": ["shared", "a1", "a2"], "model": "sonnet", "max_usd": 2.0,
+        }),
+    )
+    .await;
+    assert_eq!(status, 202, "{started}");
+    let job = started["id"].as_i64().unwrap();
+    job_until(&s, job, jobs::WAITING).await;
+
+    let done = told_to_go(&s, job, jobs::DONE).await;
+
+    let db = s.db();
+    assert_eq!(figure(&db, copy), Some((None, None)));
+    assert!(label_rows(&db, copy).is_empty());
+    assert_eq!(done["note"], Value::Null, "{done}");
+    let input: Value = serde_json::from_str(db.job(job).unwrap().unwrap().input.as_deref().unwrap()).unwrap();
+    assert!(input.get("pattern").is_none(), "{input}");
+
+    let (status, r) = post(&format!("{}/api/patterns/{copy}/agreement", s.base), json!({ "job": job })).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(figure(&db, copy).unwrap().1, Some(3));
+}
+
+/// Only a check that ends `done`. One that fell over after the go has spent money and has
+/// no labels: it books what it said it spent and writes nothing.
+#[tokio::test]
+async fn a_check_that_does_not_end_done_writes_nothing() {
+    let s = served_with(FALLS_OVER, "").await;
+    let (copy, job) = parked_check(&s).await;
+
+    let failed = told_to_go(&s, job, jobs::FAILED).await;
+
+    let db = s.db();
+    assert_eq!(failed["cost_usd"], json!(0.005), "{failed}");
+    assert_eq!(charged(&db, s.away, &failed), 0.005);
+    assert_eq!(figure(&db, copy), Some((None, None)));
+    assert!(label_rows(&db, copy).is_empty());
+    assert!(!note(&failed).contains("pattern"), "{failed}");
+}
+
+/// Nor one a person stopped while it was reading. It is booked at what it had spent, as
+/// any stopped run is, and the pattern is left as it was.
+#[tokio::test]
+async fn a_check_that_is_stopped_after_its_go_writes_nothing() {
+    let s = served_with(STILL_READING, "").await;
+    let (copy, job) = parked_check(&s).await;
+    let (status, said) = post(&format!("{}/api/jobs/{job}/go", s.base), json!({})).await;
+    assert_eq!(status, 200, "{said}");
+    job_saying(&s, job, "SPENT 0.004000").await;
+
+    let (status, said) = post(&format!("{}/api/jobs/{job}/stop", s.base), json!({})).await;
+    assert_eq!(status, 200, "{said}");
+    let stopped = job_until(&s, job, jobs::STOPPED).await;
+
+    let db = s.db();
+    assert_eq!(stopped["cost_usd"], json!(0.004), "{stopped}");
+    assert_eq!(charged(&db, s.away, &stopped), 0.004);
+    assert_eq!(figure(&db, copy), Some((None, None)));
+    assert!(label_rows(&db, copy).is_empty());
+    assert!(!note(&stopped).contains("pattern"), "{stopped}");
+}
+
+/// A check that labelled its calls and did not say what that cost is booked at its quote,
+/// as any job is, and the row says both things: what it wrote first — the opening is what
+/// a reader tells the two endings apart by — and then what was booked.
+#[tokio::test]
+async fn a_check_that_did_not_say_what_it_cost_says_so_after_what_it_wrote() {
+    let s = served_with(NO_COST, "").await;
+    let (copy, job) = parked_check(&s).await;
+
+    let done = told_to_go(&s, job, jobs::DONE).await;
+
+    let db = s.db();
+    assert_eq!(figure(&db, copy), Some((Some(1.0), Some(3))));
+    assert_eq!(done["cost_usd"], json!(0.0428), "{done}");
+    assert_eq!(charged(&db, s.away, &done), 0.0428);
+    assert_eq!(
+        note(&done),
+        format!(
+            "this check is written on pattern {copy}: the rule and the model agree on 3 of 3 calls; \
+             the rule matched 1 and the model 1; this job did not say what it cost, so it is booked \
+             at the $0.0428 it quoted"
+        ),
+        "{done}"
+    );
+}
+
+/// The ordinary way for a paid check to have nothing to measure: the cap stopped it before
+/// it labelled a call. The job is `done` and says so; the pattern keeps its dash.
+#[tokio::test]
+async fn a_check_that_labelled_nothing_says_so_and_leaves_the_pattern_unmeasured() {
+    let s = served_with(NO_LABELS, "").await;
+    let (copy, job) = parked_check(&s).await;
+
+    let done = told_to_go(&s, job, jobs::DONE).await;
+
+    let after = listed(&s, s.away, copy).await;
+    assert_eq!((after["agreement"].clone(), after["sample_size"].clone()), (Value::Null, Value::Null), "{after}");
+    assert!(note(&done).contains(&format!("wrote nothing on pattern {copy}")), "{done}");
+    assert!(note(&done).contains("labelled no calls"), "{done}");
+}
+
+/// The close, the cost and the agreement are one transaction, and the money comes first.
+/// When the figure cannot be written, the label rows that went in ahead of it come back
+/// out, and the job is closed and booked without them rather than left open.
+#[tokio::test]
+async fn an_agreement_that_cannot_be_written_does_not_keep_a_paid_job_open() {
+    let s = served_with(LABELS, NO_FIGURE).await;
+    let (copy, job) = parked_check(&s).await;
+
+    let done = told_to_go(&s, job, jobs::DONE).await;
+
+    let db = s.db();
+    assert_eq!(done["cost_usd"], json!(0.0123), "{done}");
+    assert_eq!(charged(&db, s.away, &done), 0.0123);
+    assert!(label_rows(&db, copy).is_empty(), "half a measurement was left behind");
+    assert_eq!(figure(&db, copy), Some((None, None)));
+    assert!(note(&done).contains(&format!("wrote nothing on pattern {copy}")), "{done}");
+    assert!(note(&done).contains("the pattern is not writable"), "{done}");
+}
+
+/// The mirror, and what one transaction buys over two writes in a row: a check whose row
+/// cannot be closed has written no agreement. A figure is only ever on a pattern beside
+/// a job that reads `done` (S-152), and this one still reads `running`.
+#[tokio::test]
+async fn a_check_whose_row_cannot_be_closed_writes_no_agreement() {
+    let s = served_with(LABELS, NO_CLOSE).await;
+    let (copy, job) = parked_check(&s).await;
+    let (status, said) = post(&format!("{}/api/jobs/{job}/go", s.base), json!({})).await;
+    assert_eq!(status, 200, "{said}");
+
+    // The row does not move, so the log is what says the engine got there and gave up.
+    let stuck = job_saying(&s, job, "could not close this job out").await;
+
+    assert_eq!(stuck["status"], jobs::RUNNING);
+    let db = s.db();
+    assert!(label_rows(&db, copy).is_empty(), "labels were written by a job that never closed");
+    assert_eq!(figure(&db, copy), Some((None, None)));
+    assert_eq!(db.conn().query_row("SELECT count(*) FROM spend", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    // And it claims nothing about the check, written or kept: neither happened.
+    assert!(!stuck["log"].as_str().unwrap().contains("this check"), "{stuck}");
+    assert_eq!(stuck["note"], Value::Null, "{stuck}");
+}
+
+/// The screen that starts a check tells a check that wrote its agreement from one that
+/// closed without by how the engine's sentence opens. That makes the opening a contract
+/// between two languages, and this is what holds both ends of it: the sentence a real
+/// check writes starts with `copy::WRITTEN` (asserted above, on a job that ran), and the
+/// screen's source says the same words.
+#[test]
+fn the_screen_reads_the_opening_the_engine_writes() {
+    let screen = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("ui/src/patterns/Elsewhere.tsx");
+    let source = std::fs::read_to_string(&screen).unwrap_or_else(|e| panic!("{} is not readable: {e}", screen.display()));
+    let line = format!("const WRITTEN = '{} '", copy::WRITTEN);
+
+    assert!(
+        source.contains(&line),
+        "{} no longer holds `{line}`: the screen would report a check that wrote its agreement \
+         as one that wrote nothing",
+        screen.display()
+    );
 }

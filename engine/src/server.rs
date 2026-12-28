@@ -1017,27 +1017,7 @@ fn start(
 /// ask box does not forward a body: the engine builds that request itself, out of the
 /// statistics and the sample it just priced.
 fn spawn(app: &App, kind: Kind, org: i64, body: &Value) -> Result<Response, ApiError> {
-    let id = spawn_id(app, kind, org, body)?;
-    // 202: the row exists and the child is starting. Everything after this is read through
-    // `GET /api/jobs/{id}`.
-    Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "status": jobs::RUNNING }))).into_response())
-}
-
-/// [`spawn`], for a caller with something of its own to say beside the job's id.
-fn spawn_id(app: &App, kind: Kind, org: i64, body: &Value) -> Result<i64, ApiError> {
-    {
-        let db = app.db();
-        known_org(&db, org)?;
-        if db.live_jobs(jobs::RUNNING, jobs::WAITING)? >= jobs::MAX_LIVE {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!(
-                    "{} jobs are already running or waiting for a go; finish or abandon one first",
-                    jobs::MAX_LIVE
-                ),
-            ));
-        }
-    }
+    room_for_a_job(app, org)?;
     let id = jobs::start(
         &app.jobs,
         app.records(),
@@ -1047,7 +1027,26 @@ fn spawn_id(app: &App, kind: Kind, org: i64, body: &Value) -> Result<i64, ApiErr
         org,
         body,
     )?;
-    Ok(id)
+    // 202: the row exists and the child is starting. Everything after this is read through
+    // `GET /api/jobs/{id}`.
+    Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "status": jobs::RUNNING }))).into_response())
+}
+
+/// The two things every start is refused for before a child exists: an org that is not
+/// there, and a queue with no slot left in it.
+fn room_for_a_job(app: &App, org: i64) -> Result<(), ApiError> {
+    let db = app.db();
+    known_org(&db, org)?;
+    if db.live_jobs(jobs::RUNNING, jobs::WAITING)? >= jobs::MAX_LIVE {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "{} jobs are already running or waiting for a go; finish or abandon one first",
+                jobs::MAX_LIVE
+            ),
+        ));
+    }
+    Ok(())
 }
 
 // --- the ask box ----------------------------------------------------------------------
@@ -1433,9 +1432,13 @@ struct CheckRequest {
 
 /// Start a check of a pattern's rule against its own org's calls.
 ///
-/// This is a labelling job and nothing more: the engine builds the request from the
-/// pattern's own criterion and plan, and the job parks on its price exactly as the
-/// wizard's does. Nothing is read until `POST /api/jobs/{id}/go`.
+/// This is a labelling job: the engine builds the request from the pattern's own
+/// criterion and plan, and the job parks on its price exactly as the wizard's does.
+/// Nothing is read until `POST /api/jobs/{id}/go`.
+///
+/// It differs from the wizard's in one thing, at the far end (S-155): it is started as a
+/// check of this pattern, so when it ends `done` it writes the pattern's agreement itself,
+/// as it closes. The go is the last request this needs.
 async fn check_pattern(
     State(app): State<App>,
     Path(id): Path<i64>,
@@ -1445,7 +1448,16 @@ async fn check_pattern(
         let db = app.db();
         copy::check(&db, id, &copy::Ask { model: &body.model, max_usd: body.max_usd, last: body.last })?
     };
-    let job = spawn_id(&app, Kind::Label, check.org_id, &check.body)?;
+    room_for_a_job(&app, check.org_id)?;
+    let job = jobs::start_check(
+        &app.jobs,
+        app.records(),
+        &app.secrets,
+        &app.brain,
+        check.org_id,
+        id,
+        &check.body,
+    )?;
     // The number of calls the price is for goes beside the job, because the button that
     // carries the price says how many it will read.
     Ok((
@@ -1462,8 +1474,12 @@ struct Measured {
     job: i64,
 }
 
-/// Write down what a finished check measured: the rule against the labels, on this org's
-/// calls. Free; the labels were paid for by the go.
+/// Write down what a finished labelling measured: the rule against the labels, on this
+/// org's calls. Free; the labels were paid for by the go.
+///
+/// A check does this for itself as it closes (S-155), so nothing the engine ships sends
+/// this any more. It stays for a client that still does — recording a job again writes the
+/// same rows and the same figure — and for a labelling that was not started as a check.
 async fn record_agreement(
     State(app): State<App>,
     Path(id): Path<i64>,

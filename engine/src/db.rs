@@ -127,6 +127,20 @@ pub struct CheckedLabel<'a> {
     pub evidence: Option<&'a str>,
 }
 
+/// What a check measured, whole: the label rows, and the figure they add up to. One value
+/// because the two are written together or not at all — on their own by
+/// `record_agreement`, and by `finish_check` in the transaction that closes the job which
+/// bought them (S-155).
+#[derive(Debug)]
+pub struct Agreement<'a> {
+    pub pattern_id: i64,
+    /// The pattern's own org, which is whose calls these are.
+    pub org_id: i64,
+    pub labels: Vec<CheckedLabel<'a>>,
+    /// The fraction of `labels` the rule and the model agree about.
+    pub agreement: f64,
+}
+
 /// The tables keyed to a call, which a purge takes with it. Named here rather than written
 /// into one statement so there is a list to check: `engine/tests/db.rs` reads every
 /// `call_id` column out of the schema and fails, naming the table, if one is missing from
@@ -911,36 +925,37 @@ impl Db {
     /// that raised and said what it spent: the complaint is already on stderr and in the
     /// log, and adding to it there would only push it further from the top.
     ///
-    /// The only helper here that runs more than one statement, for that reason.
+    /// The statements themselves are `close_job`, at the foot of this file, so that
+    /// `finish_check` below can run the same ones with one more fact beside them.
     pub fn finish_job(&self, id: i64, end: Ending<'_>) -> Result<()> {
-        let Ending {
-            status,
-            output,
-            cost_usd,
-            org_id,
-            note,
-            finished_at,
-        } = end;
-        // The ledger is keyed by day and the row by the instant, and they are the same
-        // moment: taking the date off the timestamp is what keeps them from being two.
-        let day = finished_at.get(..10).unwrap_or(finished_at);
         // Unchecked because the borrow checker cannot see what is true here: every caller
         // holds the `Db` behind a mutex and nothing else in the tree opens a transaction,
         // so there is no nesting for the checked form to prevent.
         let tx = self.conn.unchecked_transaction()?;
-        if cost_usd > 0.0 {
-            tx.execute(
-                "INSERT INTO spend (day, org_id, usd) VALUES (?1, ?2, ?3)
-                   ON CONFLICT(day, org_id) DO UPDATE SET usd = usd + excluded.usd",
-                params![day, org_id, cost_usd],
-            )?;
-        }
-        tx.execute(
-            "UPDATE jobs SET status = ?2, output = ?3, cost_usd = ?4, note = ?5,
-                    finished_at = ?6
-              WHERE id = ?1",
-            params![id, status, output, cost_usd, note, finished_at],
-        )?;
+        close_job(&tx, id, &end)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Close a check out, book what it cost and write what it measured, in one
+    /// transaction (S-155).
+    ///
+    /// `finish_job`'s reasoning, one fact further out. A check is a labelling run somebody
+    /// paid for in order to put a figure on a pattern, and the figure used to be written
+    /// by a later request the browser might never send: labels bought, a row reading
+    /// `done`, and a dash on the pattern. Ordering the two writes would only move that gap
+    /// to the instant between them. Inside one transaction a check that reads `done` has
+    /// its agreement on the pattern, and a figure is never on a pattern beside a job that
+    /// does not read `done` — which is the proof `copy::record` has always asked a job for.
+    ///
+    /// The close goes first so that a failure names the more serious thing. Either way
+    /// nothing is written: the caller closes the job without the measurement, because a
+    /// figure that will not land must not be what keeps a cost from being booked.
+    pub fn finish_check(&self, id: i64, end: Ending<'_>, measured: &Agreement<'_>) -> Result<()> {
+        // Unchecked for the reason `finish_job` gives.
+        let tx = self.conn.unchecked_transaction()?;
+        close_job(&tx, id, &end)?;
+        write_agreement(&tx, measured)?;
         tx.commit()?;
         Ok(())
     }
@@ -1120,38 +1135,9 @@ impl Db {
     /// the same job recorded twice — is replaced, not doubled. Labels of calls not named
     /// here are left alone: in the modes with a model in the loop they are what stops a
     /// call being read twice.
-    pub fn record_agreement(
-        &mut self,
-        pattern_id: i64,
-        org_id: i64,
-        labels: &[CheckedLabel<'_>],
-        agreement: f64,
-    ) -> Result<()> {
+    pub fn record_agreement(&mut self, measured: &Agreement<'_>) -> Result<()> {
         let tx = self.conn.transaction()?;
-        for label in labels {
-            tx.execute(
-                "DELETE FROM pattern_labels
-                  WHERE pattern_id = ?1 AND org_id = ?2 AND call_id = ?3",
-                params![pattern_id, org_id, label.call_id],
-            )?;
-            tx.execute(
-                "INSERT INTO pattern_labels
-                        (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    pattern_id,
-                    org_id,
-                    label.call_id,
-                    label.llm_match,
-                    label.rule_match,
-                    label.evidence
-                ],
-            )?;
-        }
-        tx.execute(
-            "UPDATE patterns SET agreement = ?2, sample_size = ?3 WHERE id = ?1",
-            params![pattern_id, agreement, labels.len() as i64],
-        )?;
+        write_agreement(&tx, measured)?;
         tx.commit()?;
         Ok(())
     }
@@ -1180,4 +1166,63 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The statements that close a job: what it cost into the day's ledger, and its ending
+/// onto the row. Always inside a transaction — `Db::finish_job` says why they are one fact.
+fn close_job(tx: &Connection, id: i64, end: &Ending<'_>) -> rusqlite::Result<()> {
+    // The ledger is keyed by day and the row by the instant, and they are the same
+    // moment: taking the date off the timestamp is what keeps them from being two.
+    let day = end.finished_at.get(..10).unwrap_or(end.finished_at);
+    if end.cost_usd > 0.0 {
+        tx.execute(
+            "INSERT INTO spend (day, org_id, usd) VALUES (?1, ?2, ?3)
+               ON CONFLICT(day, org_id) DO UPDATE SET usd = usd + excluded.usd",
+            params![day, end.org_id, end.cost_usd],
+        )?;
+    }
+    tx.execute(
+        "UPDATE jobs SET status = ?2, output = ?3, cost_usd = ?4, note = ?5,
+                finished_at = ?6
+          WHERE id = ?1",
+        params![id, end.status, end.output, end.cost_usd, end.note, end.finished_at],
+    )?;
+    Ok(())
+}
+
+/// The statements that write what a check measured: the label rows, then the figure.
+/// Always inside a transaction, so a figure is never on a pattern without the rows it
+/// was counted from.
+fn write_agreement(tx: &Connection, measured: &Agreement<'_>) -> rusqlite::Result<()> {
+    let Agreement {
+        pattern_id,
+        org_id,
+        labels,
+        agreement,
+    } = measured;
+    for label in labels {
+        tx.execute(
+            "DELETE FROM pattern_labels
+              WHERE pattern_id = ?1 AND org_id = ?2 AND call_id = ?3",
+            params![pattern_id, org_id, label.call_id],
+        )?;
+        tx.execute(
+            "INSERT INTO pattern_labels
+                    (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                pattern_id,
+                org_id,
+                label.call_id,
+                label.llm_match,
+                label.rule_match,
+                label.evidence
+            ],
+        )?;
+    }
+    tx.execute(
+        "UPDATE patterns SET agreement = ?2, sample_size = ?3 WHERE id = ?1",
+        params![pattern_id, agreement, labels.len() as i64],
+    )?;
+    Ok(())
 }
