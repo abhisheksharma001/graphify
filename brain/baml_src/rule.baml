@@ -21,7 +21,7 @@ class Rule {
   any_phrases string[] @description("Case-insensitive substrings. A line containing any one of them hits.")
   regex string[] @description("Regular expressions over the same lines, compiled case-insensitively.")
   speaker string? @description("user, bot, or any. Null is any. Whose lines the phrases and regexes may look at.")
-  ended_reasons string[] @description("Raw Vapi ended reasons, any one of which counts.")
+  ended_reasons string[] @description("The calls' own raw codes for how a call ended, verbatim, any one of which counts.")
   ended_groups string[] @description("Ended groups, any one of which counts.")
   tool_called string[] @description("Tool names, any one of which having run counts.")
   tool_not_called string[] @description("Tool names, none of which may have run.")

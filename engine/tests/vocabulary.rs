@@ -144,12 +144,6 @@ const EXCEPTIONS: &[Exception] = &[
                  (WS-F, \"Say what it is now\") owns the CLI's description",
     },
     Exception {
-        file: "brain/baml_src/rule.baml",
-        fragment: "Raw Vapi ended reasons",
-        reason: "a field description inside a prompt; rewording it changes what a model is \
-                 sent, which is S-153's step (\"No provider's name in a prompt\") and its test",
-    },
-    Exception {
         file: "ui/src/Settings.tsx",
         fragment: "vapi: 'Vapi',",
         reason: "the connector's display label: the one place a person is shown a \

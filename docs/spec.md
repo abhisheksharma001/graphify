@@ -9476,8 +9476,37 @@ prefer `ended_groups`.
 ### S-152 — Copy a pattern to another org ☐
 **Depends on:** S-151. Re-validated against that org's own sample (labels cost money:
 cost shown, go required); agreement recorded per org.
-### S-153 — No provider's name in a prompt ☐
+### S-153 — No provider's name in a prompt ☑
 **Depends on:** S-106. The brain's BAML and Python name no provider; a test holds it.
+
+**Files (as built):** `brain/baml_src/rule.baml` (one field description),
+`brain/tests/test_prompts.py` (new, 16 tests), `brain/tests/test_vocabulary.py` and
+`engine/tests/vocabulary.rs` (the `rule.baml` exception deleted from both; the brain's
+list is now empty and a test holds it empty).
+
+**What changed in what a model is sent.** One sentence, in the output schema of
+`SynthesizeRule` and `RefineRule`: `ended_reasons` was "Raw Vapi ended reasons, any one of
+which counts." and is "The calls' own raw codes for how a call ended, verbatim, any one of
+which counts." Nothing else in any prompt named a provider.
+
+**The test.** `test_vocabulary.py` reads `baml_src/` as files. `test_prompts.py` reads
+what leaves: every function is rendered with `b.request.X(...)` (built, never sent) with
+the real `plan.DSL` in it, and the body may name none of the voice platforms "Expansion"
+researches — built or only planned, whole words, any case. The same list is walked over
+`brain/src` and `brain/baml_src`. The companies whose *models* the brain calls are not on
+it: `clients.baml` has to name those.
+
+**Learned:** S-106's guard could only ever hold the brain to the providers that exist,
+because its words are read out of the engine's table, and that table gains a row when a
+connector lands — i.e. after the prompt that names it. A prompt is the one place where
+that order is the wrong way round, so this test carries its own list.
+**Not evaluated against a model.** There is no key on the build machine and a model call
+needs a shown cost and a go. The rewording is checked for what it says, not for what a
+model does with it; the first paid synthesis after this step is the first evidence.
+
+**Break:** `Raw Vapi codes` put back in `rule.baml` → 4 red:
+`test_no_prompt_names_a_platform[SynthesizeRule]`, `[RefineRule]`,
+`test_no_source_file_of_the_brain_names_a_platform`, `test_no_providers_word_is_in_the_brain`.
 ### S-154 — Speakers are normalised at the seam `[Rust]` ☑
 **Depends on:** S-110. Each source maps its roles to `User` / `AI`; `rules.rs` stops
 accepting synonyms.
