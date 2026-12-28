@@ -348,10 +348,11 @@ const MAX_LINKS: usize = 16;
 fn create_private(path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    // Names SQLite does not take for a file on disk: nothing to make, and making one
-    // would leave a file called `:memory:` behind.
+    // Two names SQLite does not take for a file at that path — a database in memory and
+    // a temporary one. Nothing to make, and making one would leave a file called
+    // `:memory:` behind. (The third such name, an address, never gets here: `Db::open`.)
     let name = path.as_os_str().to_string_lossy();
-    if name.is_empty() || name == ":memory:" || name.starts_with("file:") {
+    if name.is_empty() || name == ":memory:" {
         return Ok(());
     }
 
@@ -382,6 +383,13 @@ fn create_private(path: &Path) -> Result<()> {
     )
 }
 
+/// Whether a database is named by an address (`file:…`) and not by a path. SQLite reads
+/// an address for itself — which file, and with what parameters — so the file behind one
+/// is not a file `create_private` can find and make first.
+fn is_address(path: &Path) -> bool {
+    path.as_os_str().to_string_lossy().starts_with("file:")
+}
+
 pub struct Db {
     conn: Connection,
     /// The file this connection was opened on. Kept because the engine spawns the brain
@@ -393,18 +401,36 @@ pub struct Db {
 impl Db {
     /// Open (creating parent dirs and the file if needed) and migrate to the latest schema.
     /// Safe to call on an existing file: migrations are tracked in `user_version`. A file
-    /// made here is mode 0600 (S-186); one that is already there keeps its mode.
+    /// made here is mode 0600 (S-186); one that is already there keeps its mode; and a
+    /// database named by a `file:` address is opened and never made.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir)
-                    .with_context(|| format!("creating {}", dir.display()))?;
+        let mut conn = if is_address(path) {
+            // An address is opened if its database is there, and never made (S-186): what
+            // SQLite makes it makes 0644, and this cannot make the file first because
+            // only SQLite knows which file it is. So no CREATE flag — which a `mode=rwc`
+            // in the address cannot add back — and no folder made from the address's text.
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI;
+            Connection::open_with_flags(path, flags).with_context(|| {
+                format!(
+                    "opening {}: a database named by a `file:` address is opened if it is \
+                     there and never made, because it could not be made private; name a \
+                     new database by its path",
+                    path.display()
+                )
+            })?
+        } else {
+            if let Some(dir) = path.parent() {
+                if !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir)
+                        .with_context(|| format!("creating {}", dir.display()))?;
+                }
             }
-        }
-        create_private(path)?;
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+            create_private(path)?;
+            Connection::open(path).with_context(|| format!("opening {}", path.display()))?
+        };
         // Two processes share this file the moment anything schedules a sync: the server
         // holds it open all day, and at six the sync opens it again. SQLite's default for
         // a caller that finds the file locked is to fail it immediately with "database is

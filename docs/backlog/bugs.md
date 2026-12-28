@@ -349,3 +349,30 @@ the umask is already 077). · Found by the security review of 2026-12-28 (findin
 info). · Fixed by S-186 for a file graphify makes from then on: it is made 0600 before
 SQLite opens it. A file that is already there keeps the mode it has; what to do about
 those is written up there as open, with the review's other notes.
+
+2026-12-28 · `engine/src/db.rs` (`Db::open`, `create_private`) · S-186 makes a new
+database file 0600 — unless the database is named by an address. `GRAPHIFY_DB=file:x.db`
+is SQLite's to read (which file, with what parameters), `create_private` steps aside for
+it, and SQLite makes the file its own way: 0644 under the usual umask, every transcript
+readable by every account, which is what S-186 closed for a path. `Db::open` also takes
+the address for a path when it makes the folder: `file:sub/x.db` leaves a folder called
+`file:sub` behind, and then fails. · Reproduce: in an empty folder,
+`GRAPHIFY_DB=file:x.db graphify demo; stat -c %a x.db` → `644`, with the build of
+b7df800 as with the one before it. · Found while building S-186, which wrote it up as
+open; closed in that step's second commit. · Fixed by S-186: a database named by an
+address is opened if it is there and never made — no CREATE flag, which a `mode=rwc` in
+the address cannot add back, and no folder made from the address's text. The error says
+to name a new database by its path. An address for a database in memory, or for a
+temporary one, opens as before.
+
+2026-12-28 · `engine/tests/private.rs` (`locks_held_here`) · The test that holds
+"opening the database again gives up no lock" failed once in 80 runs of its binary with
+nothing wrong: the list read after the second open showed the same write lock twice.
+The kernel's list of locks (`/proc/locks`) is not a snapshot. It is walked while the
+other tests in the binary take and drop locks on databases of their own, and an entry
+can be met twice, or passed over, on the way through. The test read it once and compared
+lists. · Reproduce: build the `private` test binary at b7df800 and run it 80 times in a
+row. · Found by running it repeatedly before handing S-186 over. · Fixed by S-186's
+second commit: the list is read five times and an entry seen in any reading counts, as a
+set. 300 runs, 0 failures; the break the test exists for (`create` where `create_new`
+is) still turns it red.

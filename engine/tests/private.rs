@@ -122,20 +122,29 @@ fn a_file_that_is_already_there_keeps_the_mode_it_has() {
     assert_eq!(mode(&path), 0o444);
 }
 
-/// The locks the kernel says this process holds on a file, as `TYPE start end`, sorted.
-/// `None` where the kernel keeps no such list to read (anything but Linux).
-fn locks_held_here(path: &Path) -> Option<Vec<String>> {
+/// The locks the kernel says this process holds on a file, as `TYPE start end`. `None`
+/// where the kernel keeps no such list to read (anything but Linux).
+///
+/// The list is not a snapshot. It is walked while the other tests in this binary take and
+/// drop locks on databases of their own, and an entry can be passed over, or met twice,
+/// on the way through. So it is read several times and an entry seen in any reading
+/// counts: a lock that has really been given up is in none of them.
+fn locks_held_here(path: &Path) -> Option<std::collections::BTreeSet<String>> {
     use std::os::unix::fs::MetadataExt as _;
-    let listed = std::fs::read_to_string("/proc/locks").ok()?;
     let inode = format!(":{}", std::fs::metadata(path).unwrap().ino());
     let me = std::process::id().to_string();
-    let mut out: Vec<String> = listed
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .filter(|f| f.len() == 8 && f[1] == "POSIX" && f[4] == me && f[5].ends_with(&inode))
-        .map(|f| format!("{} {} {}", f[3], f[6], f[7]))
-        .collect();
-    out.sort();
+    let mut out = std::collections::BTreeSet::new();
+    for _ in 0..5 {
+        let listed = std::fs::read_to_string("/proc/locks").ok()?;
+        out.extend(
+            listed
+                .lines()
+                .map(|line| line.split_whitespace().collect::<Vec<_>>())
+                .filter(|f| f.len() == 8 && f[1] == "POSIX" && f[4] == me && f[5].ends_with(&inode))
+                .map(|f| format!("{} {} {}", f[3], f[6], f[7])),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     Some(out)
 }
 
@@ -234,28 +243,67 @@ fn a_file_that_cannot_be_made_private_is_not_made_at_all() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
+/// `graphify demo` run in `dir` with the database named `name`, as the environment names it.
+fn demo_named(dir: &Path, name: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_graphify"))
+        .arg("demo")
+        .current_dir(dir)
+        .env("GRAPHIFY_DB", name)
+        .output()
+        .unwrap()
+}
+
+/// What is in a folder, by name, sorted.
+fn holds(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
 #[test]
-fn a_name_sqlite_does_not_take_for_a_file_leaves_nothing_new_behind() {
-    // Three names SQLite reads as something other than a file at that path: a database
-    // in memory, a temporary one, and an address. What a command does with them is what
-    // it did before; what it must not start doing is leave an empty file called
-    // `:memory:` or `file:x.db` in the folder it was run from.
-    for (name, left) in [(":memory:", vec![]), ("", vec![]), ("file:x.db", vec!["x.db"])] {
+fn a_name_that_is_no_file_leaves_no_file_behind() {
+    // Names SQLite reads as something other than a file at that path: a database in
+    // memory and a temporary one, each by its plain name and by an address. What a
+    // command does with them is what it did before. It must not start leaving an empty
+    // file called `:memory:` in the folder it was run from, and it must not start
+    // refusing an address because no file is behind it — none is meant to be.
+    for name in [":memory:", "", "file::memory:", "file:held?mode=memory", "file:"] {
         let dir = tempfile::tempdir().unwrap();
-        let done = Command::new(env!("CARGO_BIN_EXE_graphify"))
-            .arg("demo")
-            .current_dir(dir.path())
-            .env("GRAPHIFY_DB", name)
-            .output()
-            .unwrap();
+        let done = demo_named(dir.path(), name);
         assert!(done.status.success(), "{name:?}: {}", String::from_utf8_lossy(&done.stderr));
-        let mut found: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        found.sort();
-        assert_eq!(found, left, "GRAPHIFY_DB={name:?}");
+        assert_eq!(holds(dir.path()), Vec::<String>::new(), "GRAPHIFY_DB={name:?}");
     }
+}
+
+#[test]
+fn a_database_named_by_an_address_is_opened_and_never_made() {
+    // `file:x.db` is an address, and SQLite reads it for itself: which file, with what
+    // parameters. So the file behind it is not one that can be made private first — and
+    // what SQLite makes, it makes 0644. Not there: refused, and nothing is made, by
+    // SQLite or by us, not even a folder named after the address. `mode=rwc` asks SQLite
+    // to make it anyway, and may not.
+    for name in ["file:x.db", "file:sub/x.db", "file:x.db?mode=rwc"] {
+        let dir = tempfile::tempdir().unwrap();
+        let done = demo_named(dir.path(), name);
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(!done.status.success(), "GRAPHIFY_DB={name:?} made a database");
+        assert!(said.contains("never made") && said.contains("by its path"), "{said}");
+        assert_eq!(holds(dir.path()), Vec::<String>::new(), "GRAPHIFY_DB={name:?}");
+    }
+
+    // There, because it was made by its path: the address opens it, as it always did,
+    // and the mode it was made with is the mode it keeps.
+    let dir = tempfile::tempdir().unwrap();
+    let made = demo_named(dir.path(), "x.db");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    assert_eq!(mode(&dir.path().join("x.db")), 0o600);
+    let opened = demo_named(dir.path(), "file:x.db");
+    assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stderr));
+    assert_eq!(holds(dir.path()), ["x.db"]);
+    assert_eq!(mode(&dir.path().join("x.db")), 0o600);
 }
 
 #[test]

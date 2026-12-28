@@ -11905,13 +11905,15 @@ is not this step's entry to edit. It is three.
 way). **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 11, info; the file
 mode **confirmed** by running it, and each of the finding's other notes confirmed the
 same way and listed below). **Change:** a database file that does not exist yet is
-created mode 0600 before SQLite opens it. **Must not:** change the mode of a file that is
+created mode 0600 before SQLite opens it; a database named by a `file:` address, which
+cannot be made that way, is opened if it is there and never made. **Must not:** change the mode of a file that is
 already there, or build anything for the review's other notes — they are written up here
 as open questions.
 
-**Files (as built):** `engine/src/db.rs` (`create_private`, `MAX_LINKS`, one line in
-`Db::open`), `engine/tests/private.rs` (new, 11 tests), `README.md`,
-`docs/backlog/bugs.md`. **No migration.** Nothing in the brain: it opens the database
+**Files (as built):** `engine/src/db.rs` (`create_private`, `MAX_LINKS`, `is_address`,
+the two ways `Db::open` now opens), `engine/tests/private.rs` (new, 12 tests),
+`README.md`, `docs/backlog/bugs.md`. Two commits: the file's mode, then the address.
+**No migration.** Nothing in the brain: it opens the database
 `mode=rw` or `mode=ro` and never makes one.
 
 **What was wrong.** `Db::open` let SQLite make the file, and SQLite makes a file 0644
@@ -11940,28 +11942,45 @@ same 0644 where the link leads.
 - **The journal follows.** SQLite gives the rollback journal it keeps beside the database
   the database's own mode; a test watches one being written at 0600.
 - **A file that is already there keeps the mode it has**, whatever it is. See Choices.
-- Three names SQLite does not take for a file at that path — `:memory:`, the empty name,
-  and a `file:` address — are passed through untouched, as before. See Open for the third.
+- Two names SQLite does not take for a file at that path — `:memory:` and the empty name
+  — are passed through untouched, as before.
+- **A database named by an address (`file:…`) is opened if it is there, and never made**
+  (the second commit). An address is SQLite's to read — which file, with what
+  parameters — so the file behind one cannot be found and made first, and what SQLite
+  makes it makes 0644. So `Db::open` opens an address without the flag that lets SQLite
+  create. A missing database is an error that says to name a new one by its path;
+  `mode=rwc` in the address cannot add the flag back (SQLite refuses a mode wider than
+  the flags it was given); and no folder is made from the address's text
+  (`file:sub/x.db` used to leave a folder called `file:sub`). An address for a database
+  in memory, or for a temporary one, has no file behind it and opens as before.
 
-**Breaks.** Sixteen, every one red.
+**Breaks.** Eighteen, every one red.
 
 | # | break | went red |
 |---|---|---|
-| 1 | the file not made first (the code as it was) | `a_new_database_is_its_owners_alone`, `the_command_makes_it_private_whatever_the_umask`, `the_journal_sqlite_keeps_beside_it_is_private_too`, `a_link_to_a_file_not_there_yet_…`, `a_file_that_cannot_be_made_private_is_not_made_at_all` |
-| 2–5 | made 0644; 0640; 0660; 0700 | the first four of those, each time |
+| 1 | the file not made first (the code as it was) | `a_new_database_is_its_owners_alone`, `the_command_makes_it_private_whatever_the_umask`, `the_journal_sqlite_keeps_beside_it_is_private_too`, `a_link_to_a_file_not_there_yet_…`, `a_database_named_by_an_address_is_opened_and_never_made`, `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 2–5 | made 0644; 0640; 0660; 0700 | the first five of those, each time |
 | 6 | a file that is there is opened too (`create`, not `create_new`) | `opening_it_again_gives_up_no_lock_this_process_holds_on_it` |
 | 7 | a file that is there is an error | `a_file_that_is_already_there_keeps_the_mode_it_has` (+3) |
 | 8 | a file that cannot be made is left to SQLite | `a_file_that_cannot_be_made_private_is_not_made_at_all` |
 | 9 | a link is not followed | `a_link_to_a_file_not_there_yet_gets_a_private_file_where_it_leads` |
 | 10 | a relative link read from the wrong folder | the same |
 | 11–12 | no link may be followed; only one | the same |
-| 13–16 | the three odd names made as files: all; `:memory:`; the empty name; a `file:` address | `a_name_sqlite_does_not_take_for_a_file_leaves_nothing_new_behind` |
+| 13–15 | the two names that are no file made as files: both; `:memory:`; the empty name | `a_name_that_is_no_file_leaves_no_file_behind` |
+| 16 | an address taken for a path | `a_database_named_by_an_address_is_opened_and_never_made`, `a_name_that_is_no_file_leaves_no_file_behind` |
+| 17 | an address may be made by SQLite (the CREATE flag back) | `a_database_named_by_an_address_is_opened_and_never_made` |
+| 18 | every address refused, a database in memory too | the two of row 16 |
+
+Not a break in this build, and so not in the table: opening an address without SQLite's
+URI flag. The SQLite bundled here is compiled to read addresses whatever the flags say
+(`SQLITE_USE_URI`). The flag stays because it is what says so in the code, and for a
+SQLite that is not this one.
 
 **Verified.** Red first: with eight tests written and `Db::open` as it was, four failed —
 a new database was 644, the command's under umask 022 was 644, the journal was 644, the
 file a link leads to was 644 — and four passed (the ones that say what is not changed).
 Green: 8 passed. Three more tests were added after the fix (the lock, the odd names, the
-file that cannot be made) and were seen red by breaking the code: rows 6, 8 and 13–16.
+file that cannot be made) and were seen red by breaking the code: rows 6, 8 and 13–15.
 Engine suite 769 passed, 0 failed, 51 suites; clippy clean. Against real binaries, on
 scratch folders (`graphify demo`, then `stat`):
 
@@ -11979,6 +11998,26 @@ scratch folder is closed to other accounts higher up, so it would have proved no
 The test of a folder that cannot be written to returns early when run as root, as here;
 it runs on a machine where the tests are not root.
 
+**The second commit** (the address; the lock test). The address's test and the change
+were written together, so red was got the other way round: the finished test, run
+against `db.rs` as the first commit left it, failed — `GRAPHIFY_DB="file:x.db" made a
+database` — while the 11 others passed; with the change, 12 passed. Rows 16–18 are its
+breaks. Engine suite 770 passed, 0 failed, 51 suites; clippy clean. Real binaries, empty
+scratch folders, umask 022, `graphify demo`:
+
+| `GRAPHIFY_DB=` | before (48bcf4b; the first commit changed none of this) | after |
+|---|---|---|
+| `file:x.db`, and no such database | made: `x.db`, 644 | exit 1, nothing made; the error says to name a new database by its path |
+| `file:sub/x.db` | exit 1, and a folder called `file:sub` left behind | exit 1, nothing made |
+| `file:x.db?mode=rwc` | made: 644 | exit 1 (`access mode not allowed: rwc`), nothing made |
+| `file:x.db?vfs=unix-none` | made: 644 | exit 1, nothing made |
+| `file:x.db`, made first by its path | opened; the file 644, as that build made it | opened; the file 600, as this build made it |
+| `file::memory:`, `file:held?mode=memory`, `file:` | 240 calls, nothing on disk | the same |
+
+The lock test: its binary, run 80 times, failed once (the same write lock listed twice
+in one reading of the kernel's list); reading the list five times and counting an entry
+seen in any reading, 300 runs did not fail, and break 6 still turns it red.
+
 **Learned.**
 - The file that holds the conversations had a looser mode than the file that holds the
   key to the stored API keys. Whatever makes a file decides who can read it; letting a
@@ -11987,6 +12026,13 @@ it runs on a machine where the tests are not root.
   test and can lose a database: opening the file to see whether it is there. On this
   machine, with a write in progress, opening and closing one more descriptor on the file
   left the kernel's list of this process's locks on it empty.
+- That list is read while it changes. A test that read it once and compared failed one
+  run in eighty with nothing wrong. A witness that is not a snapshot has to be read more
+  than once, and the question put so that reading again cannot hide what is looked for:
+  a lock really given up is in no later reading.
+- A name can be a path to us and an address to the library. Every place that does
+  something with the database's name before SQLite does — makes its folder, makes its
+  file, asks whether it exists — has to know which of the two it is holding.
 
 **Choices made for the owner.**
 - **0600, the key file's mode.** The dashboard, the brain and the MCP server all run as
@@ -12003,6 +12049,12 @@ it runs on a machine where the tests are not root.
   (0644) and cannot now.
 - **The folder is left as `create_dir_all` makes it** (0755 under the usual umask): the
   names in it can be listed, the files cannot be read.
+- **A database named by an address is opened, never made.** `GRAPHIFY_DB=file:x.db`
+  where there is no `x.db` used to make one, 0644, and is now an error that says what to
+  do instead. Nothing documents the form, nothing in the repository uses it, and it
+  already only half worked (the second open question). Refused, not made and then
+  `chmod`ed: between the two the file is readable, and which file an address means is
+  SQLite's to say, not ours to guess. An address whose database is there opens as it did.
 
 **Open, for the owner.** The first two are what this step leaves; the rest are the
 review's other notes, each confirmed on a scratch database with this build and **none
@@ -12011,12 +12063,12 @@ built**.
   when the file has any group or other bit (cheap, changes nothing); tighten it to 0600
   on open and say that it was done; or refuse to start, as `.secret` does. The first is
   the one that cannot break anything.
-- **A database named by a `file:` address** (`GRAPHIFY_DB=file:x.db`) is still made by
-  SQLite, 0644: the address is SQLite's to parse, not ours. Nothing documents that form,
-  and it only half works — the brain and the read-only open take the same text as a
-  plain path and do not find the file. Refusing a `file:` name in `Db::open`, or opening
-  without SQLite's URI flag so that the name is a plain path everywhere, would close it;
-  both change what an undocumented setting does.
+- **The address form itself.** A `file:` name can no longer make a readable file, and it
+  still only half works: `Db::open` reads it as an address, while the brain and the
+  read-only open (`graphify mcp`, `graphify doctor`) take the same text for a plain path
+  and say there is no database. Either every opener reads an address, or `GRAPHIFY_DB`
+  is a path and an address is refused outright. Which, is a decision about a setting
+  nobody has documented.
 - **Retention runs only inside `sync` and `import`** (`purge_calls` has those two
   callers). A scratch database holding a call dated 20 days ago, in an org that keeps 14:
   `GET /api/calls` listed it and `GET /api/calls/old` returned its transcript; `graphify
