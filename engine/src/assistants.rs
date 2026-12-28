@@ -20,9 +20,14 @@ use std::fmt;
 #[derive(Debug)]
 pub struct Report {
     pub org: String,
+    /// Tools written: new, or rewritten over the org's own row.
     pub tools: usize,
     pub written: usize,
     pub unchanged: usize,
+    /// What the source listed and this did not store, because a row with the same id is
+    /// another org's (S-183). See [`held_elsewhere`].
+    pub tools_elsewhere: usize,
+    pub assistants_elsewhere: usize,
     /// Every assistant the org has, in the order the source listed them. An assistant with no
     /// name is listed by id: that is its real identity, not a stand-in for a missing one.
     pub names: Vec<String>,
@@ -34,8 +39,37 @@ impl fmt::Display for Report {
             f,
             "org {}: {} tools, {} assistants written, {} unchanged",
             self.org, self.tools, self.written, self.unchanged
-        )
+        )?;
+        match held_elsewhere(self.assistants_elsewhere, self.tools_elsewhere) {
+            Some(held) => write!(f, "; {held}"),
+            None => Ok(()),
+        }
     }
+}
+
+/// "1 assistant and 2 tools not stored, because another org already holds those ids", or
+/// `None` when there were none.
+///
+/// The `assistants` and `tools` tables have room for one row per id, whichever org it
+/// belongs to. Two orgs list the same id when one account is connected under two names;
+/// the first to sync holds the rows and the second is told here that it does not. Its
+/// calls then show no assistant name ("—"), which is true: nothing is stored for it.
+pub fn held_elsewhere(assistants: usize, tools: usize) -> Option<String> {
+    let counted = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        n => Some(format!("{n} {what}s")),
+    };
+    let held: Vec<String> =
+        [counted(assistants, "assistant"), counted(tools, "tool")].into_iter().flatten().collect();
+    if held.is_empty() {
+        return None;
+    }
+    let ids = if assistants + tools == 1 { "that id" } else { "those ids" };
+    Some(format!(
+        "{} not stored, because another org already holds {ids}",
+        held.join(" and ")
+    ))
 }
 
 pub async fn run(db: &Db, org: &str, source: &dyn Source) -> Result<Report> {
@@ -45,28 +79,33 @@ pub async fn run(db: &Db, org: &str, source: &dyn Source) -> Result<Report> {
     let fetched_at = now();
     let catalog = source.catalog(org.id).await?;
 
-    let mut tools = 0;
+    let (mut tools, mut tools_elsewhere) = (0, 0);
     for mut row in catalog.tools {
         row.fetched_at = Some(fetched_at.clone());
-        db.upsert_tool(&row)?;
-        tools += 1;
+        match db.upsert_tool(&row)? {
+            true => tools += 1,
+            false => tools_elsewhere += 1,
+        }
     }
 
-    let (mut written, mut unchanged) = (0, 0);
+    let (mut written, mut unchanged, mut assistants_elsewhere) = (0, 0, 0);
     let mut names = Vec::new();
     for mut row in catalog.assistants {
         names.push(row.name.clone().unwrap_or_else(|| row.id.clone()));
         // A provider versions an assistant on every edit, and the prompt is the part that
-        // changes what the brain sees, so those two together decide staleness.
-        if db.assistant_fingerprint(&row.id)?
+        // changes what the brain sees, so those two together decide staleness. Asked of
+        // this org's own row: another org's copy of the id is not this org's current one.
+        if db.assistant_fingerprint(org.id, &row.id)?
             == Some((row.version.clone(), row.prompt_sha256.clone()))
         {
             unchanged += 1;
             continue;
         }
         row.fetched_at = Some(fetched_at.clone());
-        db.upsert_assistant(&row)?;
-        written += 1;
+        match db.upsert_assistant(&row)? {
+            true => written += 1,
+            false => assistants_elsewhere += 1,
+        }
     }
 
     Ok(Report {
@@ -74,6 +113,8 @@ pub async fn run(db: &Db, org: &str, source: &dyn Source) -> Result<Report> {
         tools,
         written,
         unchanged,
+        tools_elsewhere,
+        assistants_elsewhere,
         names,
     })
 }

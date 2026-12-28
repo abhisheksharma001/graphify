@@ -1052,7 +1052,41 @@ fn start(
     if kind.reads_calls_by_id() {
         body.insert("org_id".into(), json!(org));
     }
+    // And a pattern it names is that org's too (S-183), before anything is started.
+    {
+        let db = app.db();
+        known_org(&db, org)?;
+        own_pattern(&db, org, &body)?;
+    }
     spawn(&app, kind, org, &Value::Object(body))
+}
+
+/// Refuse a brain request whose `pattern_id` is not a pattern of `org` (S-183).
+///
+/// What a labelling job buys is stored against the pattern it names and under the org it
+/// was asked for, and everything that reads those rows takes the two to agree: "this
+/// pattern said no about call X" means the pattern's own org's call X. A request that
+/// named org A in its URL and org B's pattern in its body put A's verdicts where B's
+/// counts read them. The org is the engine's to say and the pattern is the browser's, so
+/// this is where the two are held together — before a process is started or a price shown.
+///
+/// No `pattern_id`, or a null one, is nothing to check: the wizard's first labelling has
+/// no pattern yet. Another org's pattern and one that does not exist get one answer,
+/// because they are the same fact about this org.
+fn own_pattern(db: &Db, org: i64, body: &serde_json::Map<String, Value>) -> Result<(), ApiError> {
+    let id = match body.get("pattern_id") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(named) => named.as_i64().ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "pattern_id must be a whole number")
+        })?,
+    };
+    match db.pattern(id)? {
+        Some(pattern) if pattern.org_id == Some(org) => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("org {org} has no pattern {id}"),
+        )),
+    }
 }
 
 /// Check there is room for another child, then start one. Split out of `start` because the

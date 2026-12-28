@@ -54,6 +54,10 @@ pub struct Report {
     /// Calls the source handed over that were not stored, because their `created_at` is
     /// not an instant that can be read back (S-180).
     pub unreadable: usize,
+    /// Assistants and tools the source listed that were not stored, because another org
+    /// already holds a row with the same id (S-183).
+    pub assistants_elsewhere: usize,
+    pub tools_elsewhere: usize,
 }
 
 impl fmt::Display for Report {
@@ -83,6 +87,11 @@ impl fmt::Display for Report {
                 self.unreadable,
                 s(self.unreadable)
             )?;
+        }
+        if let Some(held) =
+            assistants::held_elsewhere(self.assistants_elsewhere, self.tools_elsewhere)
+        {
+            write!(f, "\n{held}")?;
         }
         Ok(())
     }
@@ -159,7 +168,8 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
     // recognise a transfer that the call's own ended reason does not name, so a stale tools table
     // silently under-counts transfers on every call written below. The counts are dropped
     // on purpose: this is a precondition of extracting, not something `sync` was asked for.
-    assistants::run(db, &opts.org, source).await?;
+    // What it could not store is kept, because that is something the operator has to hear.
+    let catalog = assistants::run(db, &opts.org, source).await?;
 
     let stored = db.count_calls(org.id)?;
     let mut left = NotStored::default();
@@ -206,6 +216,8 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
         purged_unreadable: purged.unreadable,
         refused: left.ahead,
         unreadable: left.unreadable,
+        assistants_elsewhere: catalog.assistants_elsewhere,
+        tools_elsewhere: catalog.tools_elsewhere,
     })
 }
 

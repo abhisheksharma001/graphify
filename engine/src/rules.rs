@@ -401,6 +401,7 @@ pub fn apply(db: &mut Db) -> Result<Vec<Applied>> {
         report.push(run_one(
             db,
             pattern.id,
+            org_id,
             &pattern.name,
             json,
             &by_org[&org_id],
@@ -431,6 +432,7 @@ pub fn apply_org(db: &mut Db, org_id: i64) -> Result<Vec<Applied>> {
         report.push(run_one(
             db,
             pattern.id,
+            org_id,
             &pattern.name,
             json,
             &calls,
@@ -459,7 +461,7 @@ pub fn apply_one(db: &mut Db, id: i64) -> Result<Option<Applied>> {
     let name = pattern.name.unwrap_or_else(|| format!("#{id}"));
     let mode = pattern.mode.clone().unwrap_or_else(|| FREE.to_string());
     let calls = subjects(db, org_id)?;
-    Ok(Some(run_one(db, id, &name, json, &calls, &mode)?))
+    Ok(Some(run_one(db, id, org_id, &name, json, &calls, &mode)?))
 }
 
 /// One pattern over one org's calls: validate, match, store, count.
@@ -477,6 +479,7 @@ pub fn apply_one(db: &mut Db, id: i64) -> Result<Option<Applied>> {
 fn run_one(
     db: &mut Db,
     id: i64,
+    org_id: i64,
     name: &str,
     json: &str,
     calls: &[Subject],
@@ -489,7 +492,7 @@ fn run_one(
         .map(|c| c.id.clone())
         .collect();
     if mode != FREE {
-        let rejected = rejected(db, id)?;
+        let rejected = rejected(db, id, org_id)?;
         hits.retain(|call| !rejected.contains(call));
     }
     db.replace_rule_matches(id, &hits)?;
@@ -536,15 +539,21 @@ fn stored_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-/// The calls a model has read for this pattern and said no about.
+/// The calls of the pattern's org that a model has read for this pattern and said no about.
 ///
 /// `pattern_labels` is where a verdict lives, so this is a read of what was already paid
 /// for rather than a second record of it that could fall out of step.
-fn rejected(db: &Db, pattern_id: i64) -> Result<HashSet<String>> {
+///
+/// By pattern *and* org (S-183). What comes back is a set of bare call ids, laid over the
+/// org's calls by the caller, and an id names a call only inside an org: a no stored under
+/// this pattern about another org's call of the same id is not a no about this one.
+fn rejected(db: &Db, pattern_id: i64, org_id: i64) -> Result<HashSet<String>> {
     let conn = db.conn();
-    let mut stmt = conn
-        .prepare("SELECT call_id FROM pattern_labels WHERE pattern_id = ?1 AND llm_match = 0")?;
-    let rows = stmt.query_map([pattern_id], |r| r.get::<_, String>(0))?;
+    let mut stmt = conn.prepare(
+        "SELECT call_id FROM pattern_labels
+          WHERE pattern_id = ?1 AND org_id = ?2 AND llm_match = 0",
+    )?;
+    let rows = stmt.query_map([pattern_id, org_id], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
 }
 

@@ -510,7 +510,7 @@ pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let column = if f.pattern.is_some() { "l.evidence" } else { "NULL" };
     let sql = format!(
         "{cte} SELECT {CALL_COLUMNS}, {column} FROM sel
-           LEFT JOIN assistants a ON a.id = sel.assistant_id
+           LEFT JOIN assistants a ON a.org_id = sel.org_id AND a.id = sel.assistant_id
            {evidence}
           ORDER BY sel.created_at DESC"
     );
@@ -677,7 +677,7 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
                         sel.lat_turn_avg_ms, sel.transcript, sel.recording_url,
                         sel.structured, sel.slim, sel.turn_latencies_ms, sel.turn_latencies
                    FROM calls sel
-                   LEFT JOIN assistants a ON a.id = sel.assistant_id
+                   LEFT JOIN assistants a ON a.org_id = sel.org_id AND a.id = sel.assistant_id
                   WHERE sel.org_id = ?1 AND sel.id = ?2"
             ),
             rusqlite::params![org_id, id],
@@ -1154,7 +1154,7 @@ pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats
                           sum(sel.transferred),
                           sum(CASE WHEN sel.cost_currency = '{USD}' THEN sel.cost END),
                           avg(sel.duration_s)
-               FROM sel LEFT JOIN assistants a ON a.id = sel.assistant_id
+               FROM sel LEFT JOIN assistants a ON a.org_id = sel.org_id AND a.id = sel.assistant_id
               GROUP BY 1, 2 ORDER BY 3 DESC"
         );
         let mut stmt = conn.prepare(&sql)?;

@@ -212,10 +212,12 @@ def _salvage(
     try:
         verdicts: dict[str, bool] = {}
         for chunk in _chunks(asked, SQL_VARS):
+            # The pattern's own org's calls (S-183): `asked` is a list of bare ids, and an
+            # id names a call only inside an org.
             rows = conn.execute(
-                "SELECT call_id, llm_match FROM pattern_labels WHERE pattern_id = ? "
+                "SELECT call_id, llm_match FROM pattern_labels WHERE pattern_id = ? AND org_id = ? "
                 f"AND llm_match IS NOT NULL AND call_id IN ({_marks(chunk)})",
-                [pattern.id, *chunk],
+                [pattern.id, pattern.org_id, *chunk],
             )
             verdicts.update({row["call_id"]: bool(row["llm_match"]) for row in rows})
         # Back into the order they were asked about in, for the reason `label.run` sorts its
@@ -282,10 +284,12 @@ def _store(conn: Any, pattern: Pattern, labels: Sequence[dict[str, Any]]) -> Non
             [(pattern_id, pattern.org_id, i) for i in matched],
         )
     for chunk in _chunks(missed, SQL_VARS):
+        # By org as well (S-183), for the reason the insert above names one: the verdict was
+        # about this org's call, and another org's rule row for the same id is not its.
         conn.execute(
-            "DELETE FROM pattern_matches WHERE pattern_id = ? AND source = 'rule' "
+            "DELETE FROM pattern_matches WHERE pattern_id = ? AND org_id = ? AND source = 'rule' "
             f"AND call_id IN ({_marks(chunk)})",
-            [pattern_id, *chunk],
+            [pattern_id, pattern.org_id, *chunk],
         )
     conn.commit()
 
@@ -304,13 +308,19 @@ def _candidates(conn: Any, pattern: Pattern) -> list[str]:
     if pattern.assistant_ids:
         where.append(f"c.assistant_id IN ({_marks(pattern.assistant_ids)})")
         args += pattern.assistant_ids
-    where.append("c.id NOT IN (SELECT call_id FROM pattern_labels WHERE pattern_id = ?)")
-    args.append(pattern.id)
+    # Both by org as well as by pattern (S-183). A label or a rule row about another org's
+    # call with the same id says nothing about this one: it has not been read, and the
+    # rule has not matched it.
+    where.append(
+        "c.id NOT IN (SELECT call_id FROM pattern_labels WHERE pattern_id = ? AND org_id = ?)"
+    )
+    args += [pattern.id, pattern.org_id]
     if pattern.mode == "hybrid":
         where.append(
-            "c.id IN (SELECT call_id FROM pattern_matches WHERE pattern_id = ? AND source = 'rule')"
+            "c.id IN (SELECT call_id FROM pattern_matches "
+            "WHERE pattern_id = ? AND org_id = ? AND source = 'rule')"
         )
-        args.append(pattern.id)
+        args += [pattern.id, pattern.org_id]
     args.append(CANDIDATE_LIMIT)
     rows = conn.execute(
         f"SELECT c.id FROM calls c WHERE {' AND '.join(where)} "

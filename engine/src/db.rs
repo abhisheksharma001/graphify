@@ -602,18 +602,33 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
     }
 
-    pub fn upsert_tool(&self, t: &Tool) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO tools (id, org_id, name, type, is_transfer, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    /// Write one tool of an org's catalog. `false` means it was not written, because the
+    /// row with this id is another org's (S-183).
+    ///
+    /// `tools.id` is a key by itself (`0001_init.sql`), so there is room for one row per
+    /// id in the whole database. This used to be `INSERT OR REPLACE`, which made an org's
+    /// sync the owner of any id it listed: a tool another org had stored went to the
+    /// syncing org, and with it whether that org's calls count as transferred. An org now
+    /// writes a new row or rewrites its own, and leaves anybody else's exactly as it is.
+    pub fn upsert_tool(&self, t: &Tool) -> Result<bool> {
+        let written = self.conn.execute(
+            "INSERT INTO tools (id, org_id, name, type, is_transfer, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, type = excluded.type,
+                is_transfer = excluded.is_transfer, fetched_at = excluded.fetched_at
+              WHERE tools.org_id = excluded.org_id",
             params![t.id, t.org_id, t.name, t.kind, t.is_transfer, t.fetched_at],
         )?;
-        Ok(())
+        Ok(written > 0)
     }
 
-    pub fn upsert_assistant(&self, a: &Assistant) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO assistants (
+    /// Write one assistant of an org's catalog. `false` means it was not written, because
+    /// the row with this id is another org's (S-183) — for the reason on [`Db::upsert_tool`],
+    /// and here the row carries a system prompt.
+    pub fn upsert_assistant(&self, a: &Assistant) -> Result<bool> {
+        let written = self.conn.execute(
+            "INSERT INTO assistants (
                 id, org_id, name, version, model_provider, model, voice_provider,
                 transcriber_provider, transcriber_model, system_prompt, prompt_sha256,
                 first_message, tool_ids, structured_schema, fetched_at
@@ -621,7 +636,19 @@ impl Db {
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, ?15
-             )",
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, version = excluded.version,
+                model_provider = excluded.model_provider, model = excluded.model,
+                voice_provider = excluded.voice_provider,
+                transcriber_provider = excluded.transcriber_provider,
+                transcriber_model = excluded.transcriber_model,
+                system_prompt = excluded.system_prompt,
+                prompt_sha256 = excluded.prompt_sha256,
+                first_message = excluded.first_message, tool_ids = excluded.tool_ids,
+                structured_schema = excluded.structured_schema,
+                fetched_at = excluded.fetched_at
+              WHERE assistants.org_id = excluded.org_id",
             params![
                 a.id,
                 a.org_id,
@@ -640,20 +667,22 @@ impl Db {
                 a.fetched_at,
             ],
         )?;
-        Ok(())
+        Ok(written > 0)
     }
 
-    /// The pair that decides whether a stored assistant is still current: its version and
-    /// the hash of its system prompt. `None` means the assistant is not stored at all.
+    /// The pair that decides whether an org's stored assistant is still current: its
+    /// version and the hash of its system prompt. `None` means that org has not stored it
+    /// — whether or not another org holds a row with the same id (S-183).
     pub fn assistant_fingerprint(
         &self,
+        org_id: i64,
         id: &str,
     ) -> Result<Option<(Option<String>, Option<String>)>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT version, prompt_sha256 FROM assistants WHERE id = ?1",
-                params![id],
+                "SELECT version, prompt_sha256 FROM assistants WHERE org_id = ?1 AND id = ?2",
+                params![org_id, id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)

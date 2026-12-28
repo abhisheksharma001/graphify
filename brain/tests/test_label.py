@@ -8,6 +8,7 @@ provider would fail on the reach, not on the bill. `label.call_batch` is replace
 makes "exactly three model calls" and "stopped at the cap" assertable at all.
 """
 
+import io
 import json
 import sqlite3
 import threading
@@ -122,6 +123,9 @@ def store(tmp_path):
           pattern_id INTEGER, org_id INTEGER, call_id TEXT, llm_match INTEGER,
           rule_match INTEGER, evidence TEXT
         );
+        CREATE TABLE patterns (id INTEGER PRIMARY KEY, org_id INTEGER);
+        -- The pattern the tests below store labels against. It is org 1's (S-183).
+        INSERT INTO patterns (id, org_id) VALUES (7, 1);
         """
     )
     conn.commit()
@@ -812,6 +816,10 @@ def test_the_columns_this_reads_are_the_ones_the_engine_makes():
     assert "CREATE TABLE pattern_labels" in schema
     for column in ("pattern_id", "call_id", "llm_match", "rule_match", "evidence"):
         assert f"  {column} " in schema, column
+    # S-183 reads whose a pattern is: `patterns.id` and `patterns.org_id`.
+    table = schema.split("CREATE TABLE patterns (")[1].split(");")[0]
+    assert "id            INTEGER PRIMARY KEY" in table or "id INTEGER PRIMARY KEY" in " ".join(table.split())
+    assert "org_id" in table
 
 
 # --- what the run has spent so far (S-62) -----------------------------------------------
@@ -858,6 +866,14 @@ def shared_id(store):
     return ["shared"]
 
 
+def owned_by(store, org, pattern=7):
+    """Make `pattern` the given org's. The store starts with pattern 7 in org 1."""
+    conn = sqlite3.connect(store)
+    conn.execute("INSERT OR REPLACE INTO patterns (id, org_id) VALUES (?, ?)", (pattern, org))
+    conn.commit()
+    conn.close()
+
+
 def test_a_call_is_read_from_the_org_the_request_names_and_no_other(store, batches):
     """The words a model is shown are the named org's, and so are the tools in the facts
     line above them. The other org's call with the same id is not in the batch at all."""
@@ -889,6 +905,7 @@ def test_a_label_is_stored_under_the_org_whose_call_it_is_about(store, batches):
     """The engine's purge sweeps a child row whose own org no longer holds its call. A
     label with no org would be an orphan the day it was written."""
     ids = shared_id(store)
+    owned_by(store, org=2)
     batches(answer=lambda b: [types.Label(n=1, match=True, evidence=THEIRS)])
 
     run(store, request(ids, pattern_id=7, org_id=2) + "\nGO\n")
@@ -906,6 +923,74 @@ def test_a_pattern_without_an_org_is_refused_before_anything_is_read(store, batc
     assert result.exit_code == 1
     assert "a pattern_id needs an org_id" in result.output
     assert fake.sent == []
+
+
+# --- whose pattern it is (S-183) ---------------------------------------------------------
+#
+# A label is stored against a pattern and under an org, and the two have to agree: the
+# readers of `pattern_labels` take "this pattern said no about call X" to be about the
+# pattern's own org's call X. The engine refuses a request whose pattern is not the org's
+# before it starts this process. `prepare` asks the database the same question, because
+# this is the process that writes the row and it can be run by hand.
+
+
+def test_a_pattern_of_another_org_is_refused_before_anything_is_priced(store, batches):
+    """Pattern 7 is org 1's. Org 2's calls are not labelled under it: nothing is priced,
+    nothing is sent and nothing is stored."""
+    ids = shared_id(store)
+    fake = batches()
+
+    result = run(store, request(ids, pattern_id=7, org_id=2) + "\nGO\n")
+
+    assert result.exit_code == 1
+    assert "org 2 has no pattern 7" in result.output
+    assert "ESTIMATE" not in result.output
+    assert fake.sent == []
+    assert sqlite3.connect(store).execute("SELECT count(*) FROM pattern_labels").fetchone()[0] == 0
+
+
+def test_a_pattern_nobody_has_is_refused_before_anything_is_priced(store, batches):
+    """Labels stored against an id no pattern has would be waiting for whichever pattern
+    is next given that number."""
+    ids = seed(store, 1)
+    fake = batches()
+
+    result = run(store, request(ids, pattern_id=8, org_id=1) + "\nGO\n")
+
+    assert result.exit_code == 1
+    assert "org 1 has no pattern 8" in result.output
+    assert "ESTIMATE" not in result.output
+    assert fake.sent == []
+
+
+def test_the_door_the_daily_run_uses_is_held_to_it_too(store, batches):
+    """`label_calls` has no `GO` to wait at, so the refusal has to come before its price
+    is printed and not between the price and the first batch."""
+    ids = shared_id(store)
+    fake = batches()
+    conn = sqlite3.connect(store)
+    conn.row_factory = sqlite3.Row
+    out = io.StringIO()
+
+    with pytest.raises(ValueError, match="org 2 has no pattern 7"):
+        labelling.label_calls(json.loads(request(ids, pattern_id=7, org_id=2)), conn, out, io.StringIO())
+
+    assert out.getvalue() == ""
+    assert fake.sent == []
+
+
+def test_the_orgs_own_pattern_is_labelled_as_before(store, batches):
+    """The control for the three above: the same request for the org that owns the
+    pattern is priced, sent and stored."""
+    ids = shared_id(store)
+    fake = batches(answer=lambda b: [types.Label(n=1, match=False, evidence=OURS)])
+
+    result = run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.sent) == 1
+    rows = sqlite3.connect(store).execute("SELECT pattern_id, org_id, call_id FROM pattern_labels").fetchall()
+    assert rows == [(7, 1, "shared")]
 
 
 def test_the_org_columns_are_the_ones_the_engine_makes():

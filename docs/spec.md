@@ -11443,3 +11443,165 @@ database of 240 synthetic calls:
   which the "before" run shows: `GET /api/orgs -> 200` after 11 panics.
 - **A refusal still quotes the value it refused in full** — no longer than the request
   that carried it. S-184 shortens the quotes in import and upload errors.
+
+### S-183 — A pattern, an assistant and a tool are one org's `[Rust]` ☑
+**Depends on:** S-104 (an id names a call only inside an org), S-152 (checks). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28, two entries (review findings 5 and 6, both Low; both
+**confirmed**, by the review's own requests against the binary built from 48bcf4b).
+**Change:** a job that names a pattern is refused unless the pattern belongs to the org
+the request is for; every read keyed by a pattern id or an assistant id alone names the
+org as well, in the engine and in the brain; a call's assistant is looked up by
+`(org_id, id)`; a sync no longer writes over an assistant or tool another org holds.
+**Must not:** add a migration (`0016` is reserved for it if the key has to change); call
+a model in any test; change what an org's own patterns, labels and assistants do.
+
+**Files (as built):** `engine/src/server.rs` (`start`, `own_pattern`),
+`engine/src/rules.rs` (`rejected`, `run_one`), `engine/src/queries.rs` (three joins),
+`engine/src/db.rs` (`upsert_tool`, `upsert_assistant`, `assistant_fingerprint`),
+`engine/src/assistants.rs` (`Report`, `held_elsewhere`, `run`), `engine/src/sync.rs`
+(`Report`), `engine/tests/own_org.rs` (new, 12 tests),
+`brain/src/graphify_brain/label.py` (`prepare`, `_own_pattern`),
+`brain/src/graphify_brain/daily.py` (`_candidates`, `_salvage`, `_store`),
+`brain/tests/test_label.py` (+4 tests, the store gains a `patterns` table),
+`brain/tests/test_daily.py` (+4 tests, two helpers now write the org),
+`docs/backlog/bugs.md`. **No migration. No UI change.**
+
+**What was wrong.** S-104 put the org in a call's key, and three things were still looked
+up by a bare id.
+- *A pattern named by a job.* `start` stamps the org of the URL on a labelling request
+  and passed `pattern_id` through as the browser sent it. The brain checked only that an
+  org came with it. So `POST /api/patterns/label?org=1` with org 2's pattern in the body
+  was started, priced, and on a go stored its labels as `pattern_labels(<org 2's
+  pattern>, org_id 1, …)`.
+- *A verdict.* Four statements read `pattern_labels` or `pattern_matches` by pattern
+  alone and laid the bare call ids they got over one org's calls: `rules::rejected`, and
+  in `daily.py` the "already read" exclusion, the hybrid prefilter and the read-back
+  after a failure (a fifth, the delete of an overruled rule row, wrote the same way).
+  With a wrong-org label stored and a call id both orgs hold, org 2's pattern stopped
+  counting its own call (`matched 0 of 1`), never read it, and could book org 1's verdict.
+- *An assistant and a tool.* `assistants.id` and `tools.id` are primary keys by
+  themselves. The three joins that give a call its assistant's name used the id alone, so
+  a file that says `"assistant_id": "<an id another org's sync stored>"` wore that org's
+  assistant name in the call table, the drawer and the per-assistant stats. The writers
+  matched: "is it stored and current" was asked by id alone, and the write was `INSERT OR
+  REPLACE`, so an org's sync either called another org's row its own "unchanged" one or
+  took it — name, system prompt and all.
+
+The **check** half of the task was read and is sound as it stands: `POST
+/api/patterns/{id}/check` takes no org and builds its request from the pattern's own
+(`copy::check`), and `…/agreement` refuses a job that read another org's calls
+(`copy::labels_for`); `engine/tests/copy.rs` holds both
+(`a_check_is_a_labelling_of_the_patterns_own_orgs_calls`,
+`another_orgs_labels_are_never_recorded_on_this_orgs_pattern`). Nothing was changed there.
+
+**As built.**
+- **`own_pattern`** (engine) runs in `start`, after the org is known and before anything
+  is spawned, for all four kinds that come through that door. No `pattern_id`, or a null
+  one, is nothing to check (the wizard's first labelling has no pattern yet). One that is
+  not a whole number is 400 `pattern_id must be a whole number`. Another org's pattern
+  and one that does not exist are one answer, **404 `org 1 has no pattern 7`**: no job
+  row, no process, no price.
+- **`_own_pattern`** (brain) asks the same in `label.prepare`, before a call is read or a
+  price printed: `label: org 2 has no pattern 7, so there is nowhere to store its
+  labels`. It is the process that writes the row and can be run by hand, and
+  `label_calls` — the door the daily run uses, which has no `GO` to wait at — goes
+  through it too.
+- **The reads** name the org: `rejected(db, pattern, org)`; in `daily.py` the two
+  subqueries of `_candidates`, the `SELECT` of `_salvage` and the `DELETE` of `_store`.
+- **The three joins** are `ON a.org_id = sel.org_id AND a.id = sel.assistant_id`. A call
+  whose org holds no such assistant has no name — NULL, drawn "—" in the table and as the
+  id in the per-assistant chart, as for any assistant never fetched.
+- **The catalog writers** are an upsert that rewrites a row only when it is the same
+  org's (`ON CONFLICT(id) DO UPDATE … WHERE assistants.org_id = excluded.org_id`) and say
+  whether they wrote. `assistant_fingerprint` takes the org. What an org's source listed
+  and could not be stored is counted and said: `graphify assistants` ends `…; 1 assistant
+  and 1 tool not stored, because another org already holds those ids`, and `graphify
+  sync` prints the same sentence on a line of its own.
+
+**Breaks (each was made, the tests run, and the code restored).**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `start` does not ask about the pattern | 4: another org's, nobody's, not a number, every kind |
+| 2 | any pattern that exists will do | 2: another org's, every kind |
+| 3 | a pattern nobody has passes | 1 |
+| 4 | an id that is not a number is passed on | 1 |
+| 5 | `rejected` reads by pattern alone | 1: `a_no_about_another_orgs_call_does_not_unmatch_this_orgs` |
+| 6 | a no is not read at all | 1: the control, `a_no_about_this_orgs_own_call_still_unmatches_it` |
+| 7–9 | the table / drawer / stats join by id alone (one at a time) | 1 each: `a_call_does_not_wear_another_orgs_assistant` |
+| 10 | a tool is rewritten whoever holds it | 1 |
+| 11 | an assistant is rewritten whoever holds it | 2 |
+| 12 | `INSERT OR REPLACE` put back for tools | 1 |
+| 13 | "is it current" asked by id alone | 1: `another_orgs_copy_is_not_this_orgs_up_to_date_one` |
+| 14 | what was left alone is not said | 2 |
+| 15–16 | an assistant / a tool left alone is counted as written | 2, 1 |
+| 17 | brain: `prepare` does not ask about the pattern | 3 |
+| 18 | brain: any pattern that exists will do | 2 |
+| 19 | brain: a pattern nobody has passes | 1 |
+| 20 | brain: "already read" asked by pattern alone | 1 |
+| 21 | brain: the hybrid prefilter asked by pattern alone | 1 |
+| 22 | brain: a no deletes the rule row by pattern alone | 1 |
+| 23 | brain: the salvage reads back by pattern alone | 1 |
+
+Break 23's test passes on the unfixed code for the wrong reason (the other org's label
+hid the call, so it was never asked about); it bites once `_candidates` is fixed, which
+is the order the code is now in.
+
+**Verified.** Red first: `cargo test --test own_org` on the unfixed code, 8 of 12 failed
+(`202 {"id":1,"status":"running"}` where 404 was asked; `"assistant_name":"Collections
+Bot"` on the other org's row; `(0, 1)` matched where `(1, 1)`; the assistant row moved to
+the syncing org; `1 unchanged` for an org that had stored nothing) and the 4 controls
+passed; brain `pytest`, 6 failed of 323. Green: engine 735 passed in 49 suites, clippy
+clean; brain 323 passed. On the binaries, by the review's own requests, on a scratch
+database with a brain that is a shell script:
+
+| | built from 48bcf4b | now |
+|---|---|---|
+| `POST /api/patterns/label?org=1` naming org 2's pattern | 202; the brain is started with `"org_id":1,"pattern_id":1`; 1 job | 404 `org 1 has no pattern 1`; brain never started; 0 jobs |
+| re-apply org 2's pattern with a no about org 1's `dup-1` stored under it | `{"matched":0,"of":1}` | `{"matched":1,"of":1}` |
+| org 1's call naming org 2's assistant id: table, drawer, stats | `ACME Collections Bot (org 2)` ×3 | `null` ×3; org 2's own call keeps its name |
+
+**Learned.**
+- A key that grows a column has to be followed through every table that points at it.
+  S-104 did `calls` and its three children; `assistants` and `tools` are pointed at by
+  `calls.assistant_id` and by name, and were missed because nothing declares that.
+- A read keyed by half a key is invisible while the halves are globally unique, which is
+  true of every provider's ids and false the day a file chooses its own.
+- A test fixture that writes a row the real schema refuses (`pattern_labels` with no org,
+  which `0005`'s trigger aborts) passes for as long as the code under test ignores the
+  column. Two helpers in `brain/tests/test_daily.py` did; they write the org now.
+
+**Choices made for the owner.**
+- **One answer for "another org's" and "nobody's" pattern, and it is 404.** They are the
+  same fact about the org that asked.
+- **Every kind of job is held to it, not only labelling.** Only `label` accepts a
+  `pattern_id` today; the rule is about the door.
+- **The brain checks as well as the engine.** One more read per labelling job.
+- **No migration, so the write side refuses instead of replacing.** An org's sync never
+  changes a row another org holds. The cost is one case: **one account connected as two
+  orgs.** Before, the second org's calls wore the first org's assistant names through the
+  id-only join. Now the first org to sync holds the rows, the second org's calls show "—"
+  for the assistant's name and its transfers are recognised only by ended reason and
+  destination, and every sync of the second org says how many were not stored and why.
+  That is a loss of a convenience for that setup, and it is the honest reading of "an id
+  belongs to one org" until the key changes.
+- **`tools` in the catalog line now counts tools written**, not tools listed.
+- **Labels already stored under another org's pattern are left where they are.** Nothing
+  reads them any more, and the purge takes each one when the call it is about leaves
+  (`purge_calls` sweeps a child row whose own org no longer holds its call), so within
+  `keep_days`.
+
+**Open, for the owner.**
+- **Key `assistants` and `tools` by `(org_id, id)` — migration `0016`.** It is the whole
+  fix for the write side: both orgs of a shared account hold their own rows, and
+  `held_elsewhere` can never be more than zero. Not done here because it rebuilds two
+  tables and every branch in flight appends to the same migration list; the readers and
+  writers are already written for the new key (`WHERE org_id = … AND id = …`), so the
+  migration is the two `CREATE TABLE … PRIMARY KEY (org_id, id)` copies and changing
+  `ON CONFLICT(id)` to `ON CONFLICT(org_id, id)` with the `WHERE` dropped.
+- **Job and pattern ids are not org-scoped in the API** (`/api/jobs/{id}`,
+  `PUT /api/patterns/{id}`, `…/apply`, `…/copy`): one password covers every org, so
+  whoever can reach one can reach all (the review's note under finding 11). Unchanged.
+
+**Not done.** No clean-up of wrong-org labels (see the last choice). No README change:
+the sync line says what happened where it happens.

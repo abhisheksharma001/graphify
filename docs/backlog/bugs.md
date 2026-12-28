@@ -233,3 +233,46 @@ window is read by character and built with the constructors that can fail, and h
 longest length; `last` has a largest value in the parser and again where it becomes a
 `LIMIT`; the MCP server reads bounded lines as bytes, answers `-32700` for one it cannot
 read, and turns a panic in a tool into an error the caller can read.
+
+2026-12-28 · `engine/src/server.rs` (`start`), `brain/src/graphify_brain/label.py`
+(`prepare`), `engine/src/rules.rs` (`rejected`), `brain/src/graphify_brain/daily.py`
+(`_candidates`, `_salvage`, `_store`) · A labelling request is stamped with the org in its
+`?org=`, and the `pattern_id` in its body goes to the brain as the browser sent it.
+Nothing asks whether that pattern is the org's, or whether it exists. After a paid go the
+labels — about org 1's calls — are stored under org 2's pattern. Four readers then find
+them, because they ask by pattern alone: the rule runner's "calls a model said no about"
+(`rejected`), and in the daily run the "already read" exclusion, the hybrid prefilter and
+the read-back after a failure. Where the two orgs each hold a call with the same id — a
+file org chooses its own ids — org 2's hybrid or full pattern stops counting its call
+because a model said no about org 1's call of that name, never reads it because org 1's
+was read, and after a failed run books org 1's verdict as its own. The quoted evidence
+does not cross over: that join names the org. · Reproduce, on a scratch database with a
+stand-in brain that writes down what it was sent: `POST /api/patterns/label?org=1` with
+`{…,"call_ids":["dup-1"],"pattern_id":1}` where pattern 1 belongs to org 2 answers 202
+and the brain reads `"org_id":1,"pattern_id":1`. The second half needs no model: store
+`pattern_labels(pattern_id 1, org_id 1, 'dup-1', llm_match 0)`, give org 2 a call `dup-1`
+that its hybrid pattern's rule matches, and `POST /api/patterns/1/apply` answers
+`matched 0` of 1. · Found by the security review of 2026-12-28 (finding 5, Low). · Fixed
+by S-183: a job that names a pattern is refused unless the pattern is the request's own
+org's, in the engine before anything is started and again in the brain before anything is
+priced; the four reads name the org.
+
+2026-12-28 · `engine/src/queries.rs` (three `LEFT JOIN assistants`), `engine/src/db.rs`
+(`assistant_fingerprint`, `upsert_assistant`, `upsert_tool`),
+`engine/migrations/0001_init.sql` (`assistants.id` and `tools.id` are primary keys by
+themselves) · S-104 put the org in a call's key; the two catalog tables did not follow. A
+call's assistant name is looked up by assistant id alone, so a file imported into org A
+whose records say `"assistant_id": "<an id org B's sync stored>"` shows B's assistant's
+name on A's calls: in the call table, the call drawer and the per-assistant table of the
+stats. (The prompt route asks by org and does not leak.) The writers have the same shape.
+A sync asks "is this assistant stored and current" by id alone and writes with `INSERT OR
+REPLACE` on id alone, so an id another org holds is either reported "unchanged" to an org
+that does not have it, or taken from the org that does — name, prompt and all. · Reproduce:
+with an assistant `asst-shared` stored for org 2, import
+`{"id":"dup-1","created_at":"2026-12-27T10:00:00Z","assistant_id":"asst-shared"}` into
+org 1; `GET /api/calls/dup-1?org=1` answers `"assistant_name":"<org 2's assistant>"`, and
+so do `/api/calls?org=1` and `by_assistant` in `/api/stats?org=1`. · Found by the security
+review of 2026-12-28 (finding 6, Low). · Fixed by S-183 as far as it goes without a
+migration: the three joins and the "is it current" read name the org, and a sync no longer
+writes over a row another org holds — it leaves it and says so. Two orgs that really do
+hold the same id (one account connected twice) need the key changed, which is open there.
