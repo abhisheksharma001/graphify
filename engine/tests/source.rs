@@ -3,7 +3,7 @@
 
 use graphify::db::{Assistant, Call, Db, Org, Tool, ToolCall};
 use graphify::secrets::Secrets;
-use graphify::source::{Catalog, Pending, Record, Scope, Source, Window};
+use graphify::source::{Catalog, Field, Pending, Record, Scope, Source, Window};
 use graphify::sources;
 use graphify::sync::{self, Opts};
 use rusqlite::Connection;
@@ -24,6 +24,10 @@ struct Fake {
 impl Source for Fake {
     fn provider(&self) -> &'static str {
         "fake"
+    }
+
+    fn reports(&self) -> &'static [Field] {
+        Field::ALL
     }
 
     fn catalog(&self, org_id: i64) -> Pending<'_, Catalog> {

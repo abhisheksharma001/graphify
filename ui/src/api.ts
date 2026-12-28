@@ -35,6 +35,9 @@ export type Org = {
 export type Source = {
   provider: string
   secrets: string[]
+  /** The columns of a call this source can fill, by name. One that is not here is absent
+   * from every call the source will ever send — "not reported", which is not "none". */
+  reports: string[]
 }
 
 /** What the settings screen is allowed to know about a key: that there is one, and its

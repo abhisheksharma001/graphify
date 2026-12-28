@@ -5,7 +5,7 @@ pub mod vapi;
 
 use crate::db::{Db, Org};
 use crate::secrets::Secrets;
-use crate::source::Source;
+use crate::source::{Field, Source};
 use anyhow::{bail, Result};
 
 /// What `orgs.provider` may hold.
@@ -18,6 +18,10 @@ pub const PROVIDERS: [&str; 2] = [vapi::NAME, file::NAME];
 pub struct Kind {
     pub provider: &'static str,
     pub secrets: &'static [&'static str],
+    /// The normalised columns this provider can fill (S-108). One not listed here is NULL
+    /// on every call from it, which is a different fact from NULL on one call, and the
+    /// only one a screen can act on before any call has arrived.
+    pub reports: &'static [Field],
     /// The environment variable that overrides each secret, by secret name. Not part of
     /// what `/api/sources` says: a browser has no use for the name of a variable.
     #[serde(skip)]

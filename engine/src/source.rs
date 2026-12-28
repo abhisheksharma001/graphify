@@ -31,6 +31,102 @@ pub const ENDED_GROUPS: [&str; 11] = [
     "unknown",
 ];
 
+/// Declares [`Field`]: one variant per column of `calls` that a source may fill, the
+/// column's name, and how to ask a row whether it has one.
+macro_rules! fields {
+    ($($variant:ident => $column:ident,)+) => {
+        /// A normalised column a source may or may not be able to report (S-108).
+        ///
+        /// Everything on a `calls` row except what is not the source's to say: the id and
+        /// the org, which every row has, and `synced_at`, which is the caller's clock.
+        ///
+        /// A source declares the fields it *can* fill. That is a statement about the
+        /// source, not about a call: a declared field is still `None` on a call the
+        /// provider had nothing to say about, and an undeclared one is `None` on every
+        /// call there will ever be. The second is what lets a screen say "this source
+        /// does not report cost" instead of drawing an empty chart and leaving a reader
+        /// to wonder whether the calls were free.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Field {
+            $($variant,)+
+        }
+
+        impl Field {
+            /// Every field there is, in the order the columns are declared.
+            pub const ALL: &'static [Field] = &[$(Field::$variant,)+];
+
+            /// The `calls` column this field is.
+            pub fn column(self) -> &'static str {
+                match self {
+                    $(Field::$variant => stringify!($column),)+
+                }
+            }
+
+            /// Whether this row has a value for the field. `Some(0.0)` is a value; `None`
+            /// is the only thing that is not.
+            pub fn is_filled(self, call: &Call) -> bool {
+                match self {
+                    $(Field::$variant => call.$column.is_some(),)+
+                }
+            }
+        }
+    };
+}
+
+/// A field goes over the API as the name of its column, which is the name everything
+/// else in the API already uses for it.
+impl serde::Serialize for Field {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.column())
+    }
+}
+
+fields! {
+    AssistantId => assistant_id,
+    AssistantVersion => assistant_version,
+    PhoneNumberId => phone_number_id,
+    CallType => call_type,
+    Status => status,
+    CreatedAt => created_at,
+    StartedAt => started_at,
+    EndedAt => ended_at,
+    DurationS => duration_s,
+    // Named for what it holds rather than after the column: the column's name in camel
+    // case is one provider's key, and `tests/source.rs` refuses it in this file.
+    WhyEnded => ended_reason,
+    EndedGroup => ended_group,
+    Cost => cost,
+    CostStt => cost_stt,
+    CostLlm => cost_llm,
+    CostTts => cost_tts,
+    CostPlatform => cost_platform,
+    CostTransport => cost_transport,
+    CostAnalysis => cost_analysis,
+    LlmPromptTokens => llm_prompt_tokens,
+    LlmCompletionTokens => llm_completion_tokens,
+    LlmCachedTokens => llm_cached_tokens,
+    TtsCharacters => tts_characters,
+    Transferred => transferred,
+    TransferDestination => transfer_destination,
+    ToolCalls => tool_calls,
+    ToolFailures => tool_failures,
+    Turns => turns,
+    LatTurnAvgMs => lat_turn_avg_ms,
+    LatTurnP50Ms => lat_turn_p50_ms,
+    LatTurnP95Ms => lat_turn_p95_ms,
+    LatModelAvgMs => lat_model_avg_ms,
+    LatVoiceAvgMs => lat_voice_avg_ms,
+    LatTranscriberAvgMs => lat_transcriber_avg_ms,
+    LatEndpointingAvgMs => lat_endpointing_avg_ms,
+    TurnLatencies => turn_latencies,
+    SuccessEval => success_eval,
+    Summary => summary,
+    Structured => structured,
+    Transcript => transcript,
+    RecordingUrl => recording_url,
+    Slim => slim,
+}
+
 /// What a source's methods return. Spelled out by hand for the reason `decide.rs` gives:
 /// `async fn` in a trait is not `dyn`-compatible, and which source an org uses is decided
 /// at run time. Not `Send`: `sync` runs a source on the thread that holds the database.
@@ -79,6 +175,11 @@ pub struct Catalog {
 pub trait Source {
     /// The word `orgs.provider` holds for an org that uses this source.
     fn provider(&self) -> &'static str;
+
+    /// The fields this source can fill (S-108). Anything not listed is NULL on every call
+    /// it will ever hand over, and `engine/tests/reports.rs` holds each source to its list
+    /// in both directions.
+    fn reports(&self) -> &'static [Field];
 
     /// Every tool and assistant the org has, in the order the source lists them. A source
     /// with no such notion returns an empty catalog, which is not an error.

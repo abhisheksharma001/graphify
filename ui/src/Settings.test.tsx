@@ -18,8 +18,8 @@ import type { Org } from './api'
 type Sent = { method: string; url: string; body: Record<string, unknown> | null }
 
 const SOURCES = [
-  { provider: 'vapi', secrets: ['vapi'] },
-  { provider: 'file', secrets: [] },
+  { provider: 'vapi', secrets: ['vapi'], reports: ['cost', 'transcript'] },
+  { provider: 'file', secrets: [], reports: ['cost', 'transcript'] },
 ]
 
 const org = (id: number, name: string, provider: string): Org => ({

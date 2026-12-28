@@ -726,6 +726,35 @@ async fn the_sources_are_listed_with_the_secrets_each_one_needs() {
     };
     assert_eq!(secrets("vapi"), json!(["vapi"]));
     assert_eq!(secrets("file"), json!([]));
+    assert!(body[0].get("env").is_none(), "a variable's name is no business of a browser's");
+}
+
+/// S-108: the API says what each source can report, by column name, before any call from
+/// it exists. A file of calls has no payload to trim and no component latencies, and says
+/// so; it does have a transcript, and says that too.
+#[tokio::test]
+async fn the_sources_say_which_columns_each_one_can_report() {
+    let s = plain(|_, _| {}).await;
+
+    let (_, body) = get(&s.url("/api/sources")).await;
+
+    let reports = |p: &str| -> Vec<String> {
+        body.as_array().unwrap().iter().find(|k| k["provider"] == p).unwrap()["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap().to_string())
+            .collect()
+    };
+    let file = reports("file");
+    assert!(file.contains(&"transcript".to_string()));
+    assert!(file.contains(&"cost_platform".to_string()));
+    for absent in ["slim", "lat_model_avg_ms", "turn_latencies"] {
+        assert!(!file.contains(&absent.to_string()), "file claims to report {absent}");
+    }
+    assert!(reports("vapi").contains(&"lat_model_avg_ms".to_string()));
+    // Column names, which is what every other route calls them: never a variant's name.
+    assert!(reports("vapi").iter().all(|c| c.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')));
 }
 
 async fn post_empty(http: &reqwest::Client, url: &str) -> (u16, Value) {

@@ -8,7 +8,7 @@
 use crate::db::{Assistant, Db, Org, Tool};
 use crate::extract::{at, extract, sha256_hex, str_at};
 use crate::secrets::Secrets;
-use crate::source::{Catalog, Pending, Record, Scope, Source, Window};
+use crate::source::{Catalog, Field, Pending, Record, Scope, Source, Window};
 use crate::vapi::{fetch_all_at, fetch_calls_at, FetchOpts, Retry, DEFAULT_BASE};
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -20,6 +20,8 @@ pub const NAME: &str = "vapi";
 pub const KIND: super::Kind = super::Kind {
     provider: NAME,
     secrets: &[NAME],
+    // Every column there is: the schema was drawn from this provider's payload.
+    reports: Field::ALL,
     env: &[(NAME, "VAPI_API_KEY")],
 };
 
@@ -55,6 +57,10 @@ impl Vapi {
 impl Source for Vapi {
     fn provider(&self) -> &'static str {
         NAME
+    }
+
+    fn reports(&self) -> &'static [Field] {
+        KIND.reports
     }
 
     fn catalog(&self, org_id: i64) -> Pending<'_, Catalog> {

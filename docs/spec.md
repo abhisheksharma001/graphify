@@ -8629,11 +8629,12 @@ are all one word), or a key of its JSON or one of its ended-reason codes, matche
 covers `engine/src`, `brain/src`, `brain/baml_src`, `ui/src` — code, strings and comments
 alike — and a breach is reported as `file:line says "word", which is vapi's`.
 
-**Exceptions: eight, each a fragment of a line with its reason beside it.** Two are
-permanent (the `pub mod` declarations; the registry in `sources/mod.rs` naming the module;
-the connector's display label in `Settings.tsx`). Five are debts with a step's name on
-them: `server.rs`'s test-connection handler (S-109, which removes them), two lines of
-`--help` text in `cli.rs` (S-160), one field description in `rule.baml` (S-153). A test
+**Exceptions: eight, each a fragment of a line with its reason beside it.** Four are
+permanent (the two `pub mod` declarations, the registry in `sources/mod.rs` naming the
+module, the connector's display label in `Settings.tsx`). Four are debts with a step's
+name on them: two for `server.rs`'s test-connection handler (S-109, which removes them),
+one for two lines of `--help` text in `cli.rs` (S-160), one for a field description in
+`rule.baml` (S-153). A test
 fails an exception with no reason, one whose fragment is no longer on any line of its
 file, and one short enough to excuse anything.
 
@@ -8678,13 +8679,73 @@ file, and one short enough to excuse anything.
 **Acceptance:** suites green with only paths edited. **Must not:** change a line of logic
 in a moved file.
 
-### S-108 — What a source can and cannot report `[Rust]` ☐
+**Left open by the WS-A run (2026-12-28), on one question for the owner.** Moving the
+client to `sources/vapi/client.rs` cannot be done without editing
+`engine/tests/outbound.rs`: its `DATA_CONNECTORS` list names the file by path
+(`["vapi.rs"]`), and a client at a new path is an `Ordinary` file naming `reqwest`, which
+fails. This step says "`outbound.rs` … lists follow"; the instruction this run was given
+says the GET-only test "must keep passing unedited"; and the list's own comment says
+"This list does not move: it is the one that protects somebody else's data." **The
+question: may `DATA_CONNECTORS` change from `["vapi.rs"]` to
+`["sources/vapi/client.rs"]` — one string, nothing else in that file — as part of this
+step?** If yes, the step is mechanical (three `git mv`, re-exports in `lib.rs`, the file
+list in `vocabulary.rs`). Nothing else in WS-A depends on it; S-108 to S-110 were built
+on the files where they are.
+
+### S-108 — What a source can and cannot report `[Rust]` ☑
 **PR:** one. **Depends on:** S-103. **Change:** `Source::reports() -> &'static [Field]`
 (an enum over the normalised columns); `GET /api/sources` carries it; a conformance test
 asserts a connector never fills a column it does not declare and that a declared column is
 non-NULL on its fixture. **Acceptance:** Twilio (when it exists) declares no transcript
 and the API says so. **Must not:** let a capability stand in for a value — a declared
 column may still be NULL on a given call.
+
+**Files (as built):** `engine/src/source.rs` (`Field`, `Source::reports`),
+`engine/src/sources/{mod,vapi,file}.rs` (`Kind.reports`), `engine/tests/reports.rs` (new,
+9 tests), `engine/tests/server.rs` (+1), `engine/tests/source.rs` (the fake source gains
+the method), `ui/src/api.ts` (the `Source` type gains `reports`).
+
+**As built.** `Field` is one variant per column of `calls` a source may fill — every
+column except `id`, `org_id` and `synced_at` — made by one macro from one list, so the
+variant, the column name and the "does this row have it" check cannot disagree.
+`Vapi` reports `Field::ALL`; `file` reports the 35 that `graphify.call/v1` has a key for
+and not the four component latencies, `turn_latencies` or `slim`. `GET /api/sources`
+carries the list as column names.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `file` stops declaring `summary` | `no_source_fills_a_column_it_did_not_declare`: `file filled columns it does not declare: ["summary"]` |
+| 2 | `file` declares `slim` | `every_column_a_source_declares_is_filled_on_its_fixture`: `file declares columns its fixture never fills: ["slim"]` |
+
+**Verified:** `cargo test -q` 472 passed over 26 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 61 passed.
+
+**Learned:**
+- **The acceptance cannot be met yet and is tested on a source that does not exist.**
+  "Twilio declares no transcript and the API says so" needs a Twilio.
+  `a_source_that_declares_no_transcript_is_caught_handing_one_over` runs the same rule
+  over a made-up telephony declaration; `file` is the real source that declares less than
+  everything, and the API test reads its list.
+- **`Field` is held to the table, not to the struct.** `the_fields_are_the_columns_of_calls`
+  reads `pragma_table_info('calls')` from a migrated database and compares, in order. A
+  column added by a migration with no `Field` beside it fails there.
+- **The existing guard caught the first draft.** The variant for `ended_reason` was
+  `EndedReason`, and `the_seam_names_no_platform_and_no_client` refuses that spelling in
+  `source.rs` in any case, because it is one provider's key. The variant is `WhyEnded`;
+  the guard was not narrowed.
+- **One real fixture call fills all 41 columns for Vapi.** A second, padded call was
+  drafted to cover gaps and deleted when the first turned out to have none.
+
+**Not done:**
+- **Nothing reads `reports` yet.** The UI type carries it; "not reported by this source"
+  as a chart state is S-142.
+- **`tool_calls` rows and the catalog are not declared**, only `calls` columns. A source
+  with no tools hands back none and nothing says so ahead of time.
+- **The conformance test runs each source's row-building function on fixture text, not
+  `Source::calls`.** `File::calls` returns nothing by design, and the wire path is
+  `tests/vapi.rs`'s.
 
 ### S-109 — "Test connection" goes through the seam `[Rust]` ☐
 **PR:** one. **Depends on:** S-103. **Change:** `Source::check()` — one cheap read per
