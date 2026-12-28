@@ -7,7 +7,7 @@
 // cleared before the request leaves, so the value lives in one local variable for the
 // length of one `await` and is in neither React state nor the DOM afterwards.
 //
-// The browser never talks to Vapi. "Test connection" asks the engine to make one `GET`
+// The browser never talks to a provider. "Test connection" asks the engine to make one `GET`
 // with the key it already holds, and reads the verdict.
 
 import { Fragment, useEffect, useRef, useState } from 'react'
@@ -253,7 +253,7 @@ function OrgCard({
 
   // The engine lists the keys this org's provider takes, so an org filled from a file
   // comes back with none: no field to type into and no connection to test.
-  const provider = org.provider ?? 'vapi'
+  const provider = org.provider ?? 'unknown'
 
   return (
     <section className="card org">

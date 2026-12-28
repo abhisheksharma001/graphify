@@ -28,7 +28,7 @@ fn the_fixture_extracts_the_numbers_the_spec_names() {
     assert_eq!(c.turns, Some(2));
     assert_eq!(c.lat_turn_avg_ms, Some(4553.5));
     assert_eq!(c.lat_turn_p95_ms, Some(6030.0));
-    assert_eq!(c.cost_vapi, Some(0.0248));
+    assert_eq!(c.cost_platform, Some(0.0248));
     assert_eq!(c.success_eval.as_deref(), Some("true"));
 
     let structured: Value = serde_json::from_str(c.structured.as_ref().unwrap()).unwrap();
@@ -196,7 +196,7 @@ fn everything_missing_stays_null() {
 
     assert_eq!(c.id, "c1");
     assert_eq!(c.cost, None);
-    assert_eq!(c.cost_vapi, None);
+    assert_eq!(c.cost_platform, None);
     assert_eq!(c.cost_analysis, None);
     assert_eq!(c.duration_s, None);
     assert_eq!(c.turns, None);

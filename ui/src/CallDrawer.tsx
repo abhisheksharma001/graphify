@@ -1,7 +1,7 @@
 // One call, in full.
 //
 // The table can only carry what fits in a row. Everything else about a call is here: what
-// was said, which tools ran and which of them failed, what Vapi made of it afterwards.
+// was said, which tools ran and which of them failed, what the provider made of it afterwards.
 //
 // A `<dialog>` rather than a styled `<div>`, because `showModal()` is what already
 // implements the parts of a modal that are easy to get wrong — Escape closes it, focus
@@ -18,14 +18,14 @@ import { Unauthorized } from './api'
 import { DASH, count, full, millis, money, seconds } from './format'
 import { colour, display } from './groups'
 
-/** Who Vapi puts in front of a line. Anything else at the head of a line is not a
+/** Who a transcript puts in front of a line. Anything else at the head of a line is not a
  * speaker, and the line is treated as the previous turn continuing — so a colon inside a
  * sentence never invents a new speaker, and nothing in the transcript is ever dropped. */
 const SPEAKERS = new Set(['ai', 'user', 'bot', 'assistant', 'system', 'human'])
 
 type Turn = { speaker: string | null; text: string }
 
-/** The transcript as turns. Vapi sends it as one string of `Speaker: line` rows; this is
+/** The transcript as turns. It arrives as one string of `Speaker: line` rows; this is
  * the only place that shape is known about. */
 function turns(transcript: string): Turn[] {
   const out: Turn[] = []
@@ -152,11 +152,11 @@ function Body({ call }: { call: api.CallDetail }) {
           }
         />
         {call.transferred && (
-          <Fact k="Transferred to" v={call.transfer_destination ?? 'somewhere Vapi did not name'} />
+          <Fact k="Transferred to" v={call.transfer_destination ?? 'somewhere the provider did not name'} />
         )}
       </dl>
 
-      {/* Vapi's own words about the call, kept apart from the call's own. A summary it
+      {/* The provider's own words about the call, kept apart from the call's own. A summary it
           did not write is not an empty summary, so the section is simply not here. */}
       {call.summary && (
         <section>
@@ -179,7 +179,7 @@ function Body({ call }: { call: api.CallDetail }) {
           <h3>Recording</h3>
           <p>
             <a href={call.recording_url} target="_blank" rel="noreferrer noopener">
-              Open the recording at Vapi ↗
+              Open the recording at the provider ↗
             </a>
           </p>
           <p className="hint">graphify stores the link and never the audio.</p>
@@ -228,7 +228,7 @@ function Body({ call }: { call: api.CallDetail }) {
             ))}
           </ol>
         ) : (
-          <p className="hint">Vapi returned no transcript for this call.</p>
+          <p className="hint">No transcript was reported for this call.</p>
         )}
       </section>
     </>

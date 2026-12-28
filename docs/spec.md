@@ -8561,13 +8561,50 @@ holds now lands beside it. `Db::call_org` had no other caller and was removed.
   covered on each side by its own suite and by `test_schema.py`, not by a job that spawns
   the real brain: that needs a model key.
 
-### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☐
+### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☑
 **PR:** one. **Depends on:** S-101. **Files:** migration, `db.rs`, `queries.rs`,
 `extract.rs`, `ui/src`. **Today:** a provider's name is a column name, read by
 `queries.rs` and the UI — a standing breach of D-13. **Change:** `ALTER TABLE … RENAME
 COLUMN`; API field renamed; UI label "Platform fee". **Acceptance:** `grep -ri vapi
 engine/src/queries.rs ui/src` returns nothing but connector labels. **Must not:** change a
 number on any chart.
+
+**Files (as built):** `engine/migrations/0006_cost_platform.sql` (new: one `ALTER TABLE …
+RENAME COLUMN`), `engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/extract.rs`,
+`engine/src/import.rs` (the field S-102 already called `cost_platform` in the file format
+now lands in a column of the same name), and in `ui/src`: `api.ts`, `charts/Pack.tsx`,
+`charts/Analysis.tsx`, `CallDrawer.tsx`, `Settings.tsx`, `App.tsx`, `groups.ts`,
+`pdf/calls.ts`. Tests: the call sites in `engine/tests/{server,extract,import}.rs`, and
+the upgrade test in `engine/tests/db.rs`, which now starts from a version-4 file with a
+`cost_vapi` of 0.05 and reads it back as `cost_platform`.
+
+**Verified:** `grep -ri vapi engine/src/queries.rs ui/src` returns one line of product
+code, `Settings.tsx`'s `vapi: 'Vapi'` label, plus the fixture in `Settings.test.tsx`.
+`cargo test -q` 452 passed, clippy clean; `pnpm build` clean, `pnpm test` 61 passed;
+`uv run pytest -q` 288 passed (the brain never read the column, and `test_schema.py`
+applies this migration too). The cost-stack test
+(`the_cost_breakdown_and_the_tokens_sum_across_the_selection`) passes with only its field
+name edited: the six slices still add up to `cost`.
+
+**Learned:**
+- **The acceptance grep was mostly about sentences, not the column.** One field and one
+  legend entry carried the column name; twenty-odd lines of copy and comments carried the
+  provider's — "Vapi returned no transcript for this call" is as much a provider
+  assumption in the UI as a column is, and wrong the first time a `file` org opens a
+  drawer. They now say "the provider" or state the fact without an actor ("No transcript
+  was reported for this call").
+- **The legend entry is `platform fee`, lower case,** beside `llm`, `tts`, `stt`,
+  `transport`, `analysis`. The step says "Platform fee"; every other slice label is lower
+  case and one capital in a legend reads as a different kind of thing. Same colour slot
+  (`--s-4`), same position in the stack: the colour follows the entity.
+- **The API field is renamed with no alias.** `totals.cost_platform`, `per_bucket[].
+  cost_platform` and the call detail's `cost_platform` replace `cost_vapi` outright. The
+  UI ships in the same binary; an outside script reading `cost_vapi` now reads nothing.
+
+**Not done:**
+- **The recording link still says "at the provider".** For a `file` org the URL is
+  wherever the file said. S-142 owns per-source wording.
+- **`CallDrawer.tsx` still parses `Speaker: line` rows and reads `slim`** (S-110).
 
 ### S-106 — A provider's words stay in a provider's files `[Rust]` ☐
 **PR:** one. **Depends on:** S-105. **Files:** `engine/tests/vocabulary.rs` (new),

@@ -149,7 +149,7 @@ export default function App() {
       ) : orgs.length === 0 ? (
         <p className="notice">
           No orgs yet, so there is nothing to chart. Add one on the settings screen: a
-          name and a Vapi key, then sync.
+          name and its source's key, then sync.
         </p>
       ) : view === 'ask' ? (
         query == null ? (

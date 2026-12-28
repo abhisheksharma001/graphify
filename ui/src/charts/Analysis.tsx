@@ -1,4 +1,4 @@
-// What Vapi's own analysis said about the calls.
+// What the provider's own analysis said about the calls.
 //
 // Two things come back from it: `successEvaluation`, which is one string per call, and
 // `structuredData`, which is whatever schema the assistant was configured with. The first
@@ -83,11 +83,11 @@ export default function analysisEntries(stats: Stats, stale: boolean): Entry[] {
     card('success_eval', 'Success evaluation', (title) => (
       <Ranked
         title={title}
-        sub="Vapi's own verdict, counted. A call it did not evaluate is not in here."
+        sub="The provider's own verdict, counted. A call it did not evaluate is not in here."
         items={evaluations}
         unit="calls"
         stale={stale}
-        empty="Vapi ran no success evaluation on these calls."
+        empty="No success evaluation was reported for these calls."
       />
     )),
 

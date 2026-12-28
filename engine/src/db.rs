@@ -13,6 +13,7 @@ const GLOBAL_SECRETS: &str = include_str!("../migrations/0002_global_secrets.sql
 const JOBS_ORG: &str = include_str!("../migrations/0003_jobs_org.sql");
 const JOBS_NOTE: &str = include_str!("../migrations/0004_jobs_note.sql");
 const CALL_ORG_KEY: &str = include_str!("../migrations/0005_call_org_key.sql");
+const COST_PLATFORM: &str = include_str!("../migrations/0006_cost_platform.sql");
 
 /// How long an open connection waits for another one to let go before giving up. Long
 /// enough to cover any statement this file runs; short enough that a genuinely stuck
@@ -163,7 +164,7 @@ pub struct Call {
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub llm_prompt_tokens: Option<i64>,
@@ -282,6 +283,7 @@ impl Db {
             M::up(JOBS_ORG),
             M::up(JOBS_NOTE),
             M::up(CALL_ORG_KEY),
+            M::up(COST_PLATFORM),
         ])
             .to_latest(&mut conn)
             .context("running migrations")?;
@@ -336,7 +338,7 @@ impl Db {
             "INSERT OR REPLACE INTO calls (
                 id, org_id, assistant_id, assistant_version, phone_number_id, call_type, status,
                 created_at, started_at, ended_at, duration_s, ended_reason, ended_group,
-                cost, cost_stt, cost_llm, cost_tts, cost_vapi, cost_transport, cost_analysis,
+                cost, cost_stt, cost_llm, cost_tts, cost_platform, cost_transport, cost_analysis,
                 llm_prompt_tokens, llm_completion_tokens, llm_cached_tokens, tts_characters,
                 transferred, transfer_destination, tool_calls, tool_failures, turns,
                 lat_turn_avg_ms, lat_turn_p50_ms, lat_turn_p95_ms, lat_model_avg_ms,
@@ -370,7 +372,7 @@ impl Db {
                 c.cost_stt,
                 c.cost_llm,
                 c.cost_tts,
-                c.cost_vapi,
+                c.cost_platform,
                 c.cost_transport,
                 c.cost_analysis,
                 c.llm_prompt_tokens,

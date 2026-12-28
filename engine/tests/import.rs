@@ -112,7 +112,7 @@ fn the_platform_fee_lands_in_the_platform_column() {
 
     let (cost, platform, llm): (f64, f64, f64) = Connection::open(&f.path)
         .unwrap()
-        .query_row("SELECT cost, cost_vapi, cost_llm FROM calls", [], |r| {
+        .query_row("SELECT cost, cost_platform, cost_llm FROM calls", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .unwrap();
@@ -133,7 +133,7 @@ fn what_the_file_did_not_say_is_null_and_never_zero() {
     import::run(&mut f.db, "o", &lines(&[bare("b")]), true).unwrap();
 
     for column in [
-        "cost", "cost_stt", "cost_llm", "cost_tts", "cost_vapi", "cost_transport",
+        "cost", "cost_stt", "cost_llm", "cost_tts", "cost_platform", "cost_transport",
         "cost_analysis", "duration_s", "llm_prompt_tokens", "tts_characters", "transferred",
         "tool_calls", "tool_failures", "turns", "lat_turn_avg_ms", "lat_turn_p50_ms",
         "lat_turn_p95_ms", "ended_reason", "ended_group", "success_eval", "summary",

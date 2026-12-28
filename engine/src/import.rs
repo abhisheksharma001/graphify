@@ -259,7 +259,7 @@ pub fn record(value: &Value, org_id: i64) -> Result<Record> {
         cost_stt: r.number("cost_stt")?,
         cost_llm: r.number("cost_llm")?,
         cost_tts: r.number("cost_tts")?,
-        cost_vapi: r.number("cost_platform")?,
+        cost_platform: r.number("cost_platform")?,
         cost_transport: r.number("cost_transport")?,
         cost_analysis: r.number("cost_analysis")?,
         llm_prompt_tokens: r.integer("llm_prompt_tokens")?,

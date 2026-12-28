@@ -4,8 +4,8 @@
 // dashboard reads. The engine sends more; a field absent from a type is one nothing has
 // needed yet, not one that is missing from the response.
 //
-// Nothing in this file talks to Vapi. The browser never holds a key: `/api` is the only
-// origin it knows, and the engine is the only thing that ever calls Vapi.
+// Nothing in this file talks to a provider. The browser never holds a key: `/api` is the only
+// origin it knows, and the engine is the only thing that ever calls one.
 
 /** Something that went wrong where nobody would have seen it. The engine keeps these in
  * memory for the life of the process, because both of the things that raise one are the
@@ -66,7 +66,7 @@ export type Totals = {
   cost_stt: number | null
   cost_llm: number | null
   cost_tts: number | null
-  cost_vapi: number | null
+  cost_platform: number | null
   cost_transport: number | null
   cost_analysis: number | null
   prompt_tokens: number | null
@@ -105,7 +105,7 @@ export type Stats = {
   /** Failed tool calls by tool name, over the whole selection. */
   tool_failures_by_name: Record<string, number>
   by_assistant: ByAssistant[]
-  /** Vapi's `successEvaluation`, counted. A call it did not evaluate is not in here at
+  /** The provider's own success evaluation, counted. A call it did not evaluate is not in here at
    * all — "no verdict" is not a verdict, and must not stand beside the real ones. */
   success_eval_counts: Record<string, number>
   structured_fields: StructuredField[]
@@ -210,14 +210,14 @@ export const globalSecrets = () => get<SecretStatus[]>('/api/secrets')
 export const setGlobalSecret = (name: string, value: string) =>
   send<SecretStatus[]>('PUT', `/api/secrets/${encodeURIComponent(name)}`, { value })
 
-/** One `GET /assistant` at Vapi with the org's stored key, to answer "is this key any
+/** One read at the org's provider with its stored key, to answer "is this key any
  * good". The engine makes the call; the browser never holds the key. */
 export const testOrg = (org: number) => send<TestResult>('POST', `/api/orgs/${org}/test`, null)
 
 export const assistants = (org: number | null) =>
   get<Assistant[]>('/api/assistants', new URLSearchParams(org == null ? {} : { org: String(org) }))
 
-/** One row of `/api/calls`. Every measure is nullable, because a call Vapi never
+/** One row of `/api/calls`. Every measure is nullable, because a call the provider never
  * priced has no cost — not a cost of zero — and the table has to be able to say so. */
 export type Call = {
   id: string

@@ -739,6 +739,18 @@ fn a_database_from_before_the_key_changed_keeps_every_row() {
     );
     assert_eq!(count(&c, "SELECT count(*) FROM pattern_matches WHERE org_id IS NULL"), 0);
 
+    // S-105 renamed the platform's own fee on the way through. The number is the one that
+    // was stored under the old name, and a call that had none still has none.
+    let fee = |id: &str| -> Option<f64> {
+        c.query_row("SELECT cost_platform FROM calls WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(fee("a1"), Some(0.05));
+    assert_eq!(fee("g1"), None, "a fee nobody reported came out as a number");
+    assert!(
+        c.prepare("SELECT cost_vapi FROM calls").is_err(),
+        "the old column is still there beside the new one"
+    );
+
     // The key is the new one: the same id under another org is a second row, and the
     // first is as it was.
     db.upsert_call(&Call { org_id: 2, ..call("a1", "globex's a1", None) }).unwrap();

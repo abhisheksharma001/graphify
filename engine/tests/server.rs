@@ -867,7 +867,7 @@ async fn the_cost_breakdown_and_the_tokens_sum_across_the_selection() {
                 cost_stt: Some(0.01),
                 cost_llm: Some(0.02),
                 cost_tts: Some(0.03),
-                cost_vapi: Some(0.04),
+                cost_platform: Some(0.04),
                 cost_transport: Some(0.05),
                 cost_analysis: Some(0.15),
                 llm_prompt_tokens: Some(1000),
@@ -890,7 +890,7 @@ async fn the_cost_breakdown_and_the_tokens_sum_across_the_selection() {
     let stack = part("cost_stt")
         + part("cost_llm")
         + part("cost_tts")
-        + part("cost_vapi")
+        + part("cost_platform")
         + part("cost_transport")
         + part("cost_analysis");
     assert!(

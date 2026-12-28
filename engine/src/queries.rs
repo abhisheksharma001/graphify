@@ -250,7 +250,7 @@ fn conditions(f: &Filters, floor: Option<&str>) -> Cond {
         parts.push(format!("assistant_id IN ({holes})"));
         params.extend(f.assistant_ids.iter().map(|s| Sql::Text(s.clone())));
     }
-    // String comparison is chronological for the fixed-width UTC instants Vapi returns,
+    // String comparison is chronological for the fixed-width UTC instants every source hands over,
     // the same property the sync cursor rests on.
     if let Some(since) = floor {
         parts.push("created_at >= ?".into());
@@ -481,7 +481,7 @@ pub struct ToolCallRow {
     pub result_excerpt: Option<String>,
 }
 
-/// Everything the call drawer draws. `slim` is the trimmed Vapi payload, passed through
+/// Everything the call drawer draws. `slim` is the trimmed provider payload, passed through
 /// as parsed JSON so the browser does not have to unwrap a string containing JSON.
 #[derive(Debug, Serialize)]
 pub struct CallDetail {
@@ -495,7 +495,7 @@ pub struct CallDetail {
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub lat_turn_avg_ms: Option<f64>,
@@ -526,7 +526,7 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
             &format!(
                 "SELECT {CALL_COLUMNS}, sel.status, sel.call_type, sel.started_at, sel.ended_at,
                         sel.transfer_destination, sel.cost_stt, sel.cost_llm, sel.cost_tts,
-                        sel.cost_vapi, sel.cost_transport, sel.cost_analysis,
+                        sel.cost_platform, sel.cost_transport, sel.cost_analysis,
                         sel.lat_turn_avg_ms, sel.transcript, sel.recording_url,
                         sel.structured, sel.slim
                    FROM calls sel
@@ -545,7 +545,7 @@ pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
                     cost_stt: r.get(22)?,
                     cost_llm: r.get(23)?,
                     cost_tts: r.get(24)?,
-                    cost_vapi: r.get(25)?,
+                    cost_platform: r.get(25)?,
                     cost_transport: r.get(26)?,
                     cost_analysis: r.get(27)?,
                     lat_turn_avg_ms: r.get(28)?,
@@ -645,20 +645,20 @@ pub struct Totals {
     pub tool_failures: Option<i64>,
     pub transfers: Option<i64>,
     pub cost: Option<f64>,
-    /// What the cost was spent on. Vapi bills these separately and they add up to `cost`,
-    /// so a chart can stack them under it. Each stays NULL on its own: a selection Vapi
+    /// What the cost was spent on. A provider bills these separately and they add up to `cost`,
+    /// so a chart can stack them under it. Each stays NULL on its own: a selection the provider
     /// priced but did not break down has a cost and no breakdown, which is not a breakdown
     /// of zeroes.
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub prompt_tokens: Option<i64>,
     pub completion_tokens: Option<i64>,
     pub cached_tokens: Option<i64>,
-    /// Turn latency, and what it was spent waiting on. Vapi reports each of these as a
+    /// Turn latency, and what it was spent waiting on. A source reports each of these as a
     /// per-call average, so these are averages of averages over the calls that carried
     /// one — never over every call, which would average a missing number in as a zero.
     pub latency_avg: Option<f64>,
@@ -854,7 +854,7 @@ struct Point {
     cost_stt: Option<f64>,
     cost_llm: Option<f64>,
     cost_tts: Option<f64>,
-    cost_vapi: Option<f64>,
+    cost_platform: Option<f64>,
     cost_transport: Option<f64>,
     cost_analysis: Option<f64>,
     prompt_tokens: Option<i64>,
@@ -954,7 +954,7 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
     let points = {
         let sql = format!(
             "{cte} SELECT created_at, duration_s, cost, cost_stt, cost_llm, cost_tts,
-                          cost_vapi, cost_transport, cost_analysis, llm_prompt_tokens,
+                          cost_platform, cost_transport, cost_analysis, llm_prompt_tokens,
                           llm_completion_tokens, llm_cached_tokens, tool_failures,
                           transferred, lat_turn_avg_ms, lat_model_avg_ms, lat_voice_avg_ms,
                           lat_transcriber_avg_ms, lat_endpointing_avg_ms,
@@ -969,7 +969,7 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
                 cost_stt: r.get(3)?,
                 cost_llm: r.get(4)?,
                 cost_tts: r.get(5)?,
-                cost_vapi: r.get(6)?,
+                cost_platform: r.get(6)?,
                 cost_transport: r.get(7)?,
                 cost_analysis: r.get(8)?,
                 prompt_tokens: r.get(9)?,
@@ -1059,7 +1059,7 @@ fn totals<'a>(points: impl Iterator<Item = &'a Point>) -> Totals {
         add_f64(&mut t.cost_stt, p.cost_stt);
         add_f64(&mut t.cost_llm, p.cost_llm);
         add_f64(&mut t.cost_tts, p.cost_tts);
-        add_f64(&mut t.cost_vapi, p.cost_vapi);
+        add_f64(&mut t.cost_platform, p.cost_platform);
         add_f64(&mut t.cost_transport, p.cost_transport);
         add_f64(&mut t.cost_analysis, p.cost_analysis);
         add_i64(&mut t.prompt_tokens, p.prompt_tokens);
@@ -1094,7 +1094,7 @@ fn totals<'a>(points: impl Iterator<Item = &'a Point>) -> Totals {
 
 /// A running mean that reports nothing until something contributes to it. Averaged over
 /// the calls that carried the number, never over every call: a call still running has no
-/// duration, and a call Vapi reported no model latency for must not be averaged in as a
+/// duration, and a call with no model latency reported must not be averaged in as a
 /// zero — that would drag every average towards a number nothing measured.
 #[derive(Default)]
 struct Mean {

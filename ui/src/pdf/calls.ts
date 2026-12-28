@@ -2,7 +2,7 @@
 //
 // The rows the table is showing, in its order, through the same formatters — so a cost the
 // screen wrote as "—" is a dash here too. That is the point of the file: a PDF that
-// rendered a call Vapi never priced as $0.00 would be a document making a claim the
+// rendered a call the provider never priced as $0.00 would be a document making a claim the
 // dashboard refuses to make.
 
 import type { Call } from '../api'

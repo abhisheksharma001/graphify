@@ -73,7 +73,7 @@ pub fn extract(
         cost_stt: f64_at(raw, &["costBreakdown", "stt"]),
         cost_llm: f64_at(raw, &["costBreakdown", "llm"]),
         cost_tts: f64_at(raw, &["costBreakdown", "tts"]),
-        cost_vapi: f64_at(raw, &["costBreakdown", "vapi"]),
+        cost_platform: f64_at(raw, &["costBreakdown", "vapi"]),
         cost_transport: f64_at(raw, &["costBreakdown", "transport"]),
         cost_analysis: analysis_cost(raw),
         llm_prompt_tokens: i64_at(raw, &["costBreakdown", "llmPromptTokens"]),
