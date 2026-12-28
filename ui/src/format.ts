@@ -65,3 +65,15 @@ export function tools(calls: number | null, failures: number | null): string {
  * the engine calls it in every message about it. Written once, so the list, the heading and
  * the chart title can never come to disagree about which pattern is which. */
 export const named = (id: number, name: string | null) => name?.trim() || `#${id}`
+
+/** A share, 0 to 1, as a percentage. One decimal: a rate over a few dozen calls moves in
+ * whole points and a rate over thousands is worth the tenth. */
+export function percent(v: number | null): string {
+  return v === null ? DASH : `${(v * 100).toFixed(1)}%`
+}
+
+/** Money per minute of call. Three decimals, because the figure is cents and fractions of
+ * a cent, and two would round a third of the range away. */
+export function perMinute(v: number | null): string {
+  return v === null ? DASH : `$${v.toFixed(3)}/min`
+}

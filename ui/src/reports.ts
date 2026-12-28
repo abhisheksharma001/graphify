@@ -95,11 +95,19 @@ export type Member = { name: string; provider: string | null }
  * over fewer orgs than it claims to be about. */
 export type Absent = { name: string; text: string }
 
-export function absent(members: Member[], sources: Source[] | null, needs: string[]): Absent[] {
+export function absent(
+  members: Member[],
+  sources: Source[] | null,
+  needs: string[],
+  /** `'each'` for a figure made of all its columns at once — a rate has a numerator and a
+   * denominator, and a source that fills one of them cannot have the rate. The default is
+   * a series that can be drawn from any one of them. */
+  needing: 'any' | 'each' = 'any',
+): Absent[] {
   const out: Absent[] = []
   for (const m of members) {
     const g = gap(needs, sourceOf(sources, m.provider))
-    if (g?.all) out.push({ name: m.name, text: g.text })
+    if (g && (g.all || needing === 'each')) out.push({ name: m.name, text: g.text })
   }
   return out
 }

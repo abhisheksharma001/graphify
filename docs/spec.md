@@ -9489,9 +9489,69 @@ and moves to the first org on it if the current one is not.
   Patterns and Ask are still one org at a time; a selection that spans orgs is S-141 and
   S-143.
 
-### S-141 — Compare sources ☐
+### S-141 — Compare sources ☑
 **Depends on:** S-140. Ended group, turn latency p50/p95, cost per minute and transfer
 rate, side by side per org/provider over one window — normalised columns only.
+
+**Files (as built):** `engine/src/compare.rs` (new), `engine/src/server.rs`
+(`GET /api/compare`), `engine/src/queries.rs` (`selection_of`, crate-visible),
+`engine/src/lib.rs`, `engine/tests/across.rs` (+5), `ui/src/Compare.tsx` (new),
+`ui/src/charts/OrgBars.tsx` + `ui/src/charts/OrgEnded.tsx` (new), `ui/src/App.tsx` (the
+Compare tab), `ui/src/api.ts`, `ui/src/format.ts` (`percent`, `perMinute`),
+`ui/src/reports.ts` (`absent(…, 'each')`), `ui/src/index.css`,
+`ui/src/Compare.test.tsx` (new, 5 tests).
+
+**As built.** `GET /api/compare?window=|since=|until=[&provider=]` answers one summary
+per org, each over that org's own calls: calls, `by_ended_group`, turn p50/p95
+(`queries::stats`' own figures), `cost_per_minute` with `priced_calls` and
+`priced_minutes`, and `transfer_rate` with `transfers` and `transfer_known`. Nothing in
+the response is taken across orgs. The Compare tab draws a side-by-side table and four
+charts: ended group as a 100% bar per org in the dashboard's own group colours, p50/p95
+as paired bars, cost per minute and transfer rate as single-hue bars with the value at
+the bar's end. An org is one row; its source is on the row, in the tooltip and in every
+table twin.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the rate sums every cost over every duration | `each_org_is_summarised_over_its_own_calls`: `left: Number(13.0) right: 3.0` (priced minutes took in the unpriced ten-minute call) |
+| 2 | a rate with nothing under it is 0 instead of NULL | `an_org_that_reported_nothing_has_nulls_and_never_zeroes`: `transfer_rate was 0.0 for calls that never said`; `a_cost_over_no_minutes_is_not_a_rate` |
+
+**Verified:** `cargo test -q` 582 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 87 passed over 9 files. Driven in a browser against `graphify demo` plus an
+imported `file` org and an empty org: no console error, no failed request. The p50/p95
+pair passes the dataviz validator in light and dark (worst CVD ΔE 22.7 / 19.5).
+
+**Learned:**
+- **A rate is two sums over the same calls or it is wrong.** Cost per minute is
+  `sum(cost) / sum(minutes)` over the calls that reported *both*: a priced call of
+  unknown length adds money and no minutes, an unpriced one adds minutes and no money.
+  The first draft's fixture has one of each, and break 1 is what they are there for.
+- **Each rate carries its denominator.** "22% transferred" over 27 calls that said and
+  over 36 calls are different claims; `transfer_known` and `priced_calls` are in the
+  response and in the tooltip.
+- **Shares, not counts, for ended group.** Two orgs of 240 and 36 calls on one count axis
+  compare their sizes. Each org's bar is 100% of its own calls; the counts are in the
+  tooltip and the table.
+- **Three states, three spellings.** A number; "—" for a value these calls did not carry;
+  "not reported" for a column the org's source never fills (S-142's `absent`). Under a
+  chart they are two sentences: "No value in this window: …" and "Not in this series: …
+  (`<provider>` does not report …)". Cost per minute needs both of its columns, so a
+  source with minutes and no money is out of it (`absent(…, 'each')`).
+- **Filters that narrow to one org are refused, not ignored.** `?org=`, `assistant_id`,
+  `call_id`, `last`, `pattern`… on `/api/compare` are a 400: an ignored `org=2` would
+  answer with every org under a URL that says one.
+
+**Not done:**
+- **Per org, not per provider.** Rows are orgs, labelled with and filterable by source.
+  A provider-level row would be a figure across orgs, which this step does not take;
+  cost in particular waits on S-144.
+- **No call list and no drill-down** from a bar to the calls behind it.
+- **With today's two sources every compared column is declared by both**, so "Not in
+  this series" is exercised by `ui/src/Compare.test.tsx` over made-up sources and not yet
+  by a real one.
+
 ### S-142 — "Not reported by this source" ☑
 **Depends on:** S-108. A chart whose column a source never fills renders the reason
 instead of an empty plot; a mixed selection says which orgs are missing from the series.

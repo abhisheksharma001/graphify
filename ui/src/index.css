@@ -1446,3 +1446,22 @@ thead th {
   color: var(--ink);
   font-weight: 600;
 }
+
+/* Compare (S-141). The summary table sits over the pack it summarises. */
+.compare-summary {
+  margin-bottom: 16px;
+}
+
+/* "Not reported" in a table cell: the hint ink, so it reads as a statement about the
+ * source and not as a value. */
+.unreported {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+/* The sentence at the end of a control row, saying what the row scopes. */
+.bar-note {
+  align-self: flex-end;
+  margin: 0 0 4px;
+  max-width: 46ch;
+}

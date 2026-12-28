@@ -14,6 +14,7 @@ import { Unauthorized } from './api'
 import type { Assistant, Org, Source } from './api'
 import Ask from './Ask'
 import CallTable from './CallTable'
+import Compare from './Compare'
 import Dashboard from './Dashboard'
 import FilterBar from './FilterBar'
 import Login from './Login'
@@ -31,10 +32,11 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Which of the three screens is showing. Not a route: graphify is one page served from
  * one binary, and a URL to a settings screen is not a thing anyone needs to share. */
-type View = 'dashboard' | 'patterns' | 'ask' | 'settings'
+type View = 'dashboard' | 'compare' | 'patterns' | 'ask' | 'settings'
 
 const TABS: Record<View, string> = {
   dashboard: 'Dashboard',
+  compare: 'Compare',
   patterns: 'Patterns',
   ask: 'Ask',
   settings: 'Settings',
@@ -168,6 +170,10 @@ export default function App() {
           No orgs yet, so there is nothing to chart. Add one on the settings screen: a
           name and its source's key, then sync.
         </p>
+      ) : view === 'compare' ? (
+        /* No filter bar: the bar above the other screens chooses one org, and this
+           screen is about all of them. It has its own two controls. */
+        <Compare orgs={orgs} sources={sources} onError={fail} />
       ) : view === 'ask' ? (
         query == null ? (
           <p className="notice">Loading…</p>

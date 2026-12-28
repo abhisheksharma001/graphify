@@ -11,6 +11,7 @@
 
 use crate::ask;
 use crate::auth::{self, Auth};
+use crate::compare;
 use crate::db::{Db, Org};
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
@@ -217,6 +218,7 @@ pub fn router(app: App) -> Router {
         .route("/api/calls", get(list_calls))
         .route("/api/calls/{id}", get(get_call))
         .route("/api/stats", get(get_stats))
+        .route("/api/compare", get(get_compare))
         .route("/api/dashboard", get(get_dashboard).put(put_dashboard))
         // The four brain functions get a route each rather than one route over a captured
         // name: which functions the API can start is a decision, and a list of four is the
@@ -601,6 +603,21 @@ async fn get_stats(
     let filters = filters(query.as_deref())?;
     let stats = queries::stats(&app.db(), &filters).map_err(too_wide)?;
     Ok(Json(stats).into_response())
+}
+
+/// Every org's own summary over one window (S-141). The same filter parser as everything
+/// else, so a typo is a 400 here too — and the filters that would narrow it to one org
+/// are refused by name rather than ignored.
+async fn get_compare(
+    State(app): State<App>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let filters = filters(query.as_deref())?;
+    if let Some(why) = compare::refusal(&filters) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, why));
+    }
+    let compared = compare::compare(&app.db(), &filters).map_err(too_wide)?;
+    Ok(Json(compared).into_response())
 }
 
 /// A range too wide to chart is the caller's mistake wherever it is caught. The filter

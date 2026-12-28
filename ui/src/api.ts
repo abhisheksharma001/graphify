@@ -283,6 +283,32 @@ export type CallDetail = Call & {
   timeline: TimelineEvent[]
 }
 
+/** One org's calls over the compared window, summarised (S-141). Counts are counts;
+ * everything measured is null until a call contributed to it, and each rate carries the
+ * number of calls it was taken over. Nothing here is a figure across orgs. */
+export type OrgSummary = {
+  org_id: number
+  name: string
+  provider: string
+  calls: number
+  by_ended_group: Record<string, number>
+  latency_p50: number | null
+  latency_p95: number | null
+  cost: number | null
+  /** Over the calls that reported both a cost and a duration, and no others. */
+  cost_per_minute: number | null
+  priced_calls: number
+  priced_minutes: number | null
+  transfers: number | null
+  /** Calls that said either way. The rate's denominator. */
+  transfer_known: number
+  transfer_rate: number | null
+}
+
+export type Comparison = { orgs: OrgSummary[] }
+
+export const compare = (params: URLSearchParams) => get<Comparison>('/api/compare', params)
+
 export const stats = (params: URLSearchParams) => get<Stats>('/api/stats', params)
 
 export const calls = (params: URLSearchParams) => get<Call[]>('/api/calls', params)

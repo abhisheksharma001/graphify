@@ -163,3 +163,171 @@ async fn a_provider_this_build_does_not_know_is_refused_not_answered_with_nothin
         assert!(said.contains("carrier-pigeon") && said.contains("file"), "said: {said}");
     }
 }
+
+// --- S-141: compare sources ------------------------------------------------------------
+
+fn org_named<'a>(body: &'a Value, name: &str) -> &'a Value {
+    body["orgs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == name)
+        .unwrap_or_else(|| panic!("no org {name} in {body}"))
+}
+
+/// The numbers the comparison is made of, for one org, worked by hand.
+#[tokio::test]
+async fn each_org_is_summarised_over_its_own_calls() {
+    let s = served(|db| {
+        let (pulled, filed) = two_sources(db);
+        // Four calls: two minutes at $0.30 and one minute at $0.15 are priced and timed;
+        // one is priced with no duration and one is timed with no price.
+        for (id, cost, secs, group, transferred, p50, p95) in [
+            ("p-1", Some(0.30), Some(120.0), "customer", Some(true), Some(400.0), Some(900.0)),
+            ("p-2", Some(0.15), Some(60.0), "customer", Some(false), Some(600.0), Some(1100.0)),
+            ("p-3", Some(9.00), None, "timeout", Some(false), None, None),
+            ("p-4", None, Some(600.0), "assistant", None, Some(800.0), Some(1500.0)),
+        ] {
+            db.upsert_call(&Call {
+                cost,
+                duration_s: secs,
+                ended_group: Some(group.into()),
+                transferred,
+                lat_turn_p50_ms: p50,
+                lat_turn_p95_ms: p95,
+                ..call(pulled, id, 5)
+            })
+            .unwrap();
+        }
+        db.upsert_call(&call(filed, "f-1", 5)).unwrap();
+    })
+    .await;
+
+    let (status, body) = s.get("/api/compare?window=1d").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["orgs"].as_array().unwrap().len(), 2);
+
+    let p = org_named(&body, "pulled");
+    assert_eq!(p["provider"], graphify::sources::DEFAULT);
+    assert_eq!(p["calls"], 4);
+    assert_eq!(p["by_ended_group"]["customer"], 2);
+    assert_eq!(p["by_ended_group"]["timeout"], 1);
+    assert_eq!(p["latency_p50"], 600.0);
+    assert_eq!(p["latency_p95"], 1500.0);
+    // $0.45 over three minutes. The $9 call has no length and the ten-minute call has no
+    // price; neither is in the rate, and both would have moved it.
+    assert_eq!(p["priced_calls"], 2);
+    assert_eq!(p["priced_minutes"], 3.0);
+    assert!((p["cost_per_minute"].as_f64().unwrap() - 0.15).abs() < 1e-9, "{p}");
+    assert!((p["cost"].as_f64().unwrap() - 9.45).abs() < 1e-9, "{p}");
+    // One of the three calls that said either way. The fourth did not say.
+    assert_eq!(p["transfers"], 1);
+    assert_eq!(p["transfer_known"], 3);
+    assert!((p["transfer_rate"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9, "{p}");
+}
+
+/// An org whose calls carried none of it has a count and nothing else. Not a rate of
+/// zero, not a cost of zero, not a latency of zero.
+#[tokio::test]
+async fn an_org_that_reported_nothing_has_nulls_and_never_zeroes() {
+    let s = served(|db| {
+        let (_, filed) = two_sources(db);
+        db.upsert_call(&call(filed, "f-1", 5)).unwrap();
+        db.upsert_call(&call(filed, "f-2", 6)).unwrap();
+    })
+    .await;
+
+    let (_, body) = s.get("/api/compare?window=1d").await;
+    let f = org_named(&body, "filed");
+    assert_eq!(f["calls"], 2);
+    for key in [
+        "latency_p50",
+        "latency_p95",
+        "cost",
+        "cost_per_minute",
+        "priced_minutes",
+        "transfers",
+        "transfer_rate",
+    ] {
+        assert!(f[key].is_null(), "{key} was {} for calls that never said", f[key]);
+    }
+    // These two are counts of calls, and no call said: zero is the answer.
+    assert_eq!(f["transfer_known"], 0);
+    assert_eq!(f["priced_calls"], 0);
+
+    // An org with no calls in the window is still in the list — it is an org — with a
+    // count of none and an empty map, not a map of zeroes.
+    let p = org_named(&body, "pulled");
+    assert_eq!(p["calls"], 0);
+    assert_eq!(p["by_ended_group"], serde_json::json!({}));
+    assert!(p["cost_per_minute"].is_null());
+}
+
+/// Priced calls that all ran for no time at all have a cost and no rate: the division has
+/// no answer, and neither infinity nor zero is one.
+#[tokio::test]
+async fn a_cost_over_no_minutes_is_not_a_rate() {
+    let s = served(|db| {
+        let (pulled, _) = two_sources(db);
+        db.upsert_call(&Call {
+            cost: Some(0.20),
+            duration_s: Some(0.0),
+            ..call(pulled, "p-1", 5)
+        })
+        .unwrap();
+    })
+    .await;
+
+    let (_, body) = s.get("/api/compare?window=1d").await;
+    let p = org_named(&body, "pulled");
+    assert_eq!(p["priced_calls"], 1);
+    assert!(p["cost_per_minute"].is_null(), "{p}");
+}
+
+/// The window is one window for every org, and the source filter chooses among orgs.
+#[tokio::test]
+async fn the_comparison_is_over_one_window_and_can_be_narrowed_to_a_source() {
+    let s = served(|db| {
+        let (pulled, filed) = two_sources(db);
+        db.upsert_call(&call(pulled, "p-new", 10)).unwrap();
+        db.upsert_call(&call(pulled, "p-old", 60 * 30)).unwrap();
+        db.upsert_call(&call(filed, "f-new", 10)).unwrap();
+        db.upsert_call(&call(filed, "f-old", 60 * 30)).unwrap();
+    })
+    .await;
+
+    let (_, day) = s.get("/api/compare?window=1d").await;
+    assert_eq!(org_named(&day, "pulled")["calls"], 1);
+    assert_eq!(org_named(&day, "filed")["calls"], 1);
+    let (_, week) = s.get("/api/compare?window=7d").await;
+    assert_eq!(org_named(&week, "pulled")["calls"], 2);
+    assert_eq!(org_named(&week, "filed")["calls"], 2);
+
+    let (_, only) = s.get("/api/compare?window=7d&provider=file").await;
+    let names: Vec<&str> =
+        only["orgs"].as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["filed"]);
+}
+
+/// A filter that would make it a question about one org is refused, not ignored: an
+/// ignored `org=2` would answer with every org under a URL that says one.
+#[tokio::test]
+async fn a_filter_that_narrows_to_one_org_is_refused_by_the_comparison() {
+    let s = served(|db| {
+        two_sources(db);
+    })
+    .await;
+
+    for path in [
+        "/api/compare?window=1d&org=1",
+        "/api/compare?window=1d&last=10",
+        "/api/compare?window=1d&assistant_id=a-1",
+        "/api/compare?window=1d&call_id=c-1",
+    ] {
+        let (status, body) = s.get(path).await;
+        assert_eq!(status, 400, "{path} answered {body}");
+        assert!(body["error"].as_str().unwrap().contains("every org"), "{body}");
+    }
+    let (status, _) = s.get("/api/compare?window=1d&typo=1").await;
+    assert_eq!(status, 400);
+}

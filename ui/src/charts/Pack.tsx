@@ -85,6 +85,14 @@ export default function packEntries(
   source: Source | null,
 ): Entry[] {
   const buckets = stats.per_bucket
+  /** The measures this source can fill. One it never will is not given a legend entry
+   * and an empty column of the table: the note under the chart is where it is named. A
+   * source nobody has described keeps them all. */
+  const can = (measures: Measure[]) =>
+    measures.filter((m) => {
+      const column = COLUMN[m.field]
+      return !source || column === undefined || source.reports.includes(column)
+    })
   const card = (
     id: string,
     title: string,
@@ -160,7 +168,7 @@ export default function packEntries(
         buckets={buckets}
         bucketSize={size}
         stale={stale}
-        stack={COST}
+        stack={can(COST)}
         format={money}
         /* A selection can have a cost and no breakdown of it — the total is one field and
          * the slices are six others. Saying so is the difference between "this cost
@@ -177,8 +185,8 @@ export default function packEntries(
         buckets={buckets}
         bucketSize={size}
         stale={stale}
-        stack={LATENCY}
-        lines={PERCENTILES}
+        stack={can(LATENCY)}
+        lines={can(PERCENTILES)}
         format={millis}
       />
     )),
@@ -191,7 +199,7 @@ export default function packEntries(
         buckets={buckets}
         bucketSize={size}
         stale={stale}
-        stack={TOKENS}
+        stack={can(TOKENS)}
         format={tokens}
       />
     )),
