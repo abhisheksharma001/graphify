@@ -1319,16 +1319,76 @@ async fn a_wide_range_is_still_a_fine_question_for_the_call_list() {
 /// other — the case the filter cannot measure, because at filter time there is no data. It
 /// is caught inside `bucketed`, and it is still the caller's mistake, so it still reads as a
 /// 400 rather than as the engine failing to read its own database.
+///
+/// The width it names is the one the rows imply, worked out here from the rows as they were
+/// stored (S-111). It used to be the literal `18251` — fifty years of days and one — which
+/// is the answer only while the oldest row and "now" fall on the same UTC day: `ten_calls`
+/// stamps its rows up to nine minutes back, so for nine minutes after every midnight the
+/// program said `18252`, correctly, and the test said it was wrong.
 #[tokio::test]
 async fn a_range_left_open_at_one_end_is_refused_by_the_backstop() {
     let s = plain(ten_calls).await;
-    let until = stamp(Utc::now() + TimeDelta::days(365 * 50));
+    let until = Utc::now() + TimeDelta::days(365 * 50);
 
-    let (status, body) = get(&s.url(&format!("/api/stats?until={until}"))).await;
+    let (status, body) = get(&s.url(&format!("/api/stats?until={}", stamp(until)))).await;
 
     assert_eq!(status, 400, "not a 500: nothing about the engine failed");
     let why = body["error"].as_str().unwrap();
-    assert!(why.contains("18251"), "measured, not counted: {why}");
+    let days = days_spanned(&s, until).await;
+    assert!(
+        (18251..=18252).contains(&days),
+        "fifty years, and one more day only when the rows straddle midnight: {days}"
+    );
+    assert!(
+        why.contains(&format!("is {days} daily buckets wide")),
+        "measured, not counted: {why}"
+    );
+}
+
+/// The same refusal with the rows deliberately on both sides of a UTC midnight, so the case
+/// that was red for nine minutes a day is exercised on every run and not only on the runs
+/// that happen to start just after 00:00. One call a minute before the last midnight, one
+/// now: the axis starts a day earlier than "today" and the number has to say so.
+#[tokio::test]
+async fn the_backstop_measures_from_the_oldest_row_across_a_midnight() {
+    let today = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+    let s = plain(move |db, org| {
+        for (id, at) in [("yesterday", today - TimeDelta::minutes(1)), ("today", Utc::now())] {
+            db.upsert_call(&Call {
+                id: id.into(),
+                org_id: org,
+                created_at: Some(stamp(at)),
+                ..Call::default()
+            })
+            .unwrap();
+        }
+    })
+    .await;
+    let until = today + TimeDelta::days(365 * 50);
+
+    let (status, body) = get(&s.url(&format!("/api/stats?until={}", stamp(until)))).await;
+
+    assert_eq!(status, 400);
+    let why = body["error"].as_str().unwrap();
+    assert_eq!(days_spanned(&s, until).await, 18252, "yesterday is one more day");
+    assert!(why.contains("is 18252 daily buckets wide"), "{why}");
+}
+
+/// How many UTC days lie between the oldest stored call and `until`, both ends included:
+/// what a daily axis over this server's rows has to be, read from the rows themselves
+/// rather than from the clock the test happens to be running under.
+async fn days_spanned(s: &Server, until: DateTime<Utc>) -> i64 {
+    let (_, calls) = get(&s.url("/api/calls")).await;
+    let oldest = calls
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["created_at"].as_str().unwrap())
+        .min()
+        .unwrap()
+        .parse::<DateTime<Utc>>()
+        .unwrap();
+    (until.date_naive() - oldest.date_naive()).num_days() + 1
 }
 
 /// The SQL compares these as text, which is chronological only while both sides are

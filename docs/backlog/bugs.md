@@ -134,4 +134,6 @@ says `18252`. The program is right both times. · Reproduce: run
 `cargo test -q --test server` between 00:00 and 00:09 UTC — seen at 00:05 UTC on
 2026-12-28 while verifying S-102, on a tree whose only server-side change was none. · Not
 fixed. Fix shape: the test should compute the bucket count it expects from the rows it
-wrote, or pin the rows inside one UTC day. Step: S-111.
+wrote, or pin the rows inside one UTC day. Step: S-111. ·
+Fixed by S-111: the expected width is read back from the stored rows, and a second test
+puts rows on both sides of a UTC midnight on every run.

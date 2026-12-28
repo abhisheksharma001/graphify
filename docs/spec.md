@@ -8258,7 +8258,7 @@ they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
   `engine/tests/`. None is in an age comparison today (the suite is green), and none was
   audited one by one. Not done: that audit.
 
-### S-111 — A test that passes at midnight ☐
+### S-111 — A test that passes at midnight ☑
 **PR:** one. **Depends on:** nothing. **Files:** `engine/tests/server.rs`.
 **Today:** `a_range_left_open_at_one_end_is_refused_by_the_backstop` is red for about nine
 minutes after 00:00 UTC (`docs/backlog/bugs.md`, 2026-12-28): it asserts a literal bucket
@@ -8266,6 +8266,47 @@ count over rows stamped "minutes ago". **Change:** expect the count the rows imp
 keep the rows inside one UTC day. **Acceptance:** green with the clock set to 00:05 UTC.
 **Must not:** drop the assertion that the number is measured rather than counted. Also in
 scope: the audit of the 22 other date literals S-100 left.
+
+**Files (as built):** `engine/tests/server.rs` only. No `engine/src` change.
+
+**What changed:** the refusal's width is compared with `days_spanned`, which reads the
+oldest stored `created_at` back through `/api/calls` and counts UTC days to `until` — the
+rows' answer, not the clock's and not the program's own arithmetic — and is itself pinned
+to 18251 or 18252. A second test,
+`the_backstop_measures_from_the_oldest_row_across_a_midnight`, writes one call a minute
+before the last UTC midnight and one now, so the straddle is exercised on every run at any
+hour and must read exactly 18252.
+
+**Break:** `Axis::width` off by one (`+ 2`) → both tests red, nothing else in
+`--test server`; restored with `git checkout --`.
+
+**Verified:** `cargo test -q --test server` 50 passed (49 before); whole suite green.
+
+**The audit (every date literal in `engine/tests/`, 2026-12-28):**
+
+| Where | Literal | Compared with the clock? |
+|---|---|---|
+| `ask.rs:106`, `sync_daily.rs:78`, `jobs.rs:622-624` | `2026-09-0x` on `calls.created_at` | No purge and no window in those paths; ordering only |
+| `jobs.rs:617`, `:815`, `:1405`, `:1442`, `:1519`, `:2359`, `:2472` | `2026-09-0x` on `patterns` / `jobs.created_at` | No: the park and run clocks are `Instant`s, not the stored stamp |
+| `sync_daily.rs:398` `LONG_AGO` | `2026-01-01` | Yes, as the *old* side ("not today"), which a literal may be |
+| `assistants.rs:224-286`, `vapi.rs:23` | provider `createdAt` in a mock | Pagination order only |
+| `extract.rs:301-306`, `import.rs:48-49`, `:194-195` | `startedAt` / `endedAt` | Subtracted from each other, never from now |
+| `db.rs`, `dashboard.rs`, `import.rs`, `source.rs` | `2020-01-01` | The old side of a purge |
+| `server.rs:1251`, `:1310` | `1990` … `2400` | A range around the clock-stamped rows; holds until 2400 |
+
+**Learned:**
+- **"Recent" has two clocks in it, and S-100 fixed one.** A literal date ages over months;
+  a row stamped "nine minutes ago" ages over nine minutes, and crosses a day boundary once
+  a day. Any assertion that counts days, hours or buckets across clock-relative rows has
+  the same bug at a smaller scale. The other bucket-counting tests in `server.rs` count
+  hourly buckets across a window that both starts and ends on the clock (25, always) and
+  are not affected.
+- **A green suite is the audit's strongest evidence for old literals.** Every `2026-09`
+  literal was "today" when written and is 116 days old now, and the suite was green then
+  and is green now; the largest age threshold in `engine/src` is 14 days. A literal can
+  only get older, so none of them has a second flip left in it.
+- **The clock was not set to 00:05.** No `faketime` here and the engine reads `Utc::now()`
+  directly. The straddle test is the same condition built from data instead.
 
 ---
 
