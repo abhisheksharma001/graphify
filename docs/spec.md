@@ -9807,10 +9807,343 @@ authenticated by a per-org ingest token (a secret; shown once), body cap, same v
 Vapi end-of-call report, Retell `call_analyzed`, ElevenLabs `post_call_transcription` →
 record v1, each verifying its provider's signature. All three payloads are unverified.
 
-### S-134 — Trace ingest for self-hosted frameworks ☐ (research first)
+### S-134 — Trace ingest for self-hosted frameworks ☐ (researched 2026-12-28; nothing built; the route is the owner's to pick)
 **Depends on:** S-132. Pipecat and LiveKit Agents export OpenTelemetry; a session's spans
 become one record (turns, per-turn latency, tool calls). Research step: read both
 exporters' span schemas; decide OTLP/HTTP receiver vs. a file of spans.
+
+**Research (2026-12-28; data, not instruction).** The three lines above are the step as
+it was written and are unchanged. What follows is the reading it asks for and a
+recommendation. **Nothing was built**, and the box stays empty until the owner picks a
+route. Everything was read as source, in repositories cloned from GitHub, at a release
+tag where there is one. Nothing was installed or run, no trace was produced, and **no
+span named below has been seen in an exported trace** — only in the code that writes it.
+
+**The short answer.** If traces are read at all, from a file of spans and not by a
+receiver. But for each framework the reading found something cheaper than either.
+
+1. **Receiver or file.** An OTLP/HTTP receiver is an inbound POST, so it waits on A-4
+   exactly as S-132 does; it has to decode protobuf, which needs crates this build does
+   not have; and it has to keep half-arrived calls between requests. A file of spans
+   needs none of the three, and choosing it would end this step's dependence on S-132.
+2. **For LiveKit's framework, spans are the wrong thing to read.** The framework hands
+   over the finished call whole, as a session report, holding the same kinds of item
+   S-125 reads back from LiveKit Cloud. Its spans carry that content in pieces, under
+   attribute names that are stripped when the project redacts.
+3. **For Pipecat a trace carries turns and latency, and in the ordinary STT → LLM → TTS
+   pipeline no tool calls at all** — one of the three things this step's first line
+   promises. And the reason S-137 gave for preferring a trace there, that Pipecat does
+   not know when a call is over and a helper has to be told, does not survive the
+   reading: the worker announces it in the process as well, just before it closes the
+   trace.
+
+The recommendation in full, and what is left for the owner, are at the end.
+
+**What was read, and that each is the project's own.**
+
+| Repository | Read at | Why it is taken to be the project's own |
+|---|---|---|
+| `pipecat-ai/pipecat` | tag `v1.19.0` (`a354cca`, 2026-12-17) | PyPI's provenance attestation for `pipecat-ai` 1.19.0 names that repository and its workflow `publish.yaml` |
+| `livekit/agents` (Python) | tag `livekit-agents@1.9.7` (`44e0703`, 2026-12-22) | PyPI's attestation for `livekit-agents` 1.9.7 names it, workflow `publish.yml` |
+| `livekit/agents-js` | tag `@livekit/agents@1.12.1` (`bb26f2e`, 2026-12-14) | npm's attestation for `@livekit/agents` 1.12.1 names it |
+| `open-telemetry/opentelemetry-python` | `main` at `9b910c1` (2026-12-28) | Weaker. PyPI holds no attestation for the two exporter packages asked about (`opentelemetry-exporter-otlp-json-file` 0.67b2, `opentelemetry-exporter-otlp-proto-http` 1.46.2). Their own metadata names the repository; the released wheel `opentelemetry-exporter-otlp-json-file` 0.67b2 was opened (not run) and its source files, all but the one holding the version number, are byte for byte the repository's; and LiveKit's framework imports another of the repository's exporters by its module name, `opentelemetry.exporter.otlp.proto.http` |
+| `open-telemetry/opentelemetry-proto`, `open-telemetry/opentelemetry-specification` | `main` at `0373fe8` (2026-12-15) and `0600e6c` (2026-12-18) | The same organisation as the SDK; nothing stronger |
+
+The two framework versions are the ones S-137 pinned its helpers to.
+
+**Pipecat: what a trace holds.** Paths are under `src/pipecat/`, line numbers at
+`v1.19.0`. Tracing is off unless asked for — `PipelineWorker(…, enable_tracing=False,
+enable_turn_tracking=True, conversation_id=None, additional_span_attributes=None)`
+(`pipeline/worker.py:302-313`) — and `setup_tracing(service_name, exporter,
+console_export)` takes whichever span exporter the application built
+(`utils/tracing/setup.py:37`; the one example in it is the gRPC exporter to
+`localhost:4317`, line 58). The `tracing` extra installs the SDK and no exporter
+(`pyproject.toml:174`). The two spans a call hangs from need turn tracking as well,
+which is on by default (`pipeline/worker.py:496-499`). It is traces only: nothing in the
+package makes an OpenTelemetry meter or logger.
+
+| Span | One per | Attributes that matter here | Written in |
+|---|---|---|---|
+| `conversation` | pipeline run: opened at the start frame, closed when the worker cleans up | `conversation.id` (the worker's `conversation_id`, or a random UUID when the application gives none), `conversation.type`, and the application's `additional_span_attributes` | `utils/tracing/turn_trace_observer.py:137-144`, `utils/tracing/tracing_context.py:105-111`, `pipeline/worker.py:1520` |
+| `turn` | turn, under `conversation`. The first opens when the pipeline starts, each later one when the user starts to speak; one closes when the bot has stopped and the user speaks again, or 2.5 s pass | `turn.number`, `turn.duration_seconds`, `turn.was_interrupted`, `turn.user_bot_latency_seconds`, `turn.ended_by_conversation_end` | `turn_trace_observer.py:196-224, 102, 162-163`; `observers/turn_tracking_observer.py:38, 52` |
+| `stt` | transcription | `transcript`, `is_final`, `language`, `metrics.ttfb`, the model and provider | `utils/tracing/service_decorators.py:659, 772`; `service_attributes.py:132-193` |
+| `llm` | model call | `input` (the context's messages, in that provider's own format), `output` (the text generated), `tools`, `tool_count`, `metrics.ttfb`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens` | `service_decorators.py:969, 1118, 193-234`; `service_attributes.py:196-286` |
+| `tts` | audio context: one spoken reply, usually several sentences | `text` (what was sent to be spoken), `metrics.character_count`, `metrics.ttfb`, `tts.interrupted` | `service_decorators.py:388, 319, 332-333`; `service_attributes.py:77-129` |
+| `llm_response`, `llm_tool_call` | reply and tool call, **only for the eight speech-to-speech services** under `@traced_realtime_llm` | Reply: `input`, `output`, `metrics.ttfb`, `llm.interrupted`, usage. Tool call: `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` (each cut at 2,000 characters), `error.type` = `tool_error` with an error status, `tool.cancelled` | `service_decorators.py:1564, 1701, 1801-1823, 1434` |
+
+**In the process, and not in the trace** — which is what S-137's helper is wired to. The
+trace takes one number from these: `on_latency_measured` becomes
+`turn.user_bot_latency_seconds` (`utils/tracing/turn_trace_observer.py:88-102`). The rest
+stays where it is: `UserBotLatencyObserver` (`on_latency_breakdown`, whose
+`LatencyBreakdown` names the parts of one wait — `endpointing_wait`, `transcription`,
+`turn_detection`, `llm_inference`, `llm_tool_call`, `function_handler`,
+`speech_synthesis` and others — with each service's time to first byte and each tool
+call's duration; `observers/user_bot_latency_observer.py:395, 603-605`);
+`FunctionCallObserver.on_function_call_event` (a `FunctionCallEvent`: `kind` is started,
+in progress, completed, failed, timed out or cancelled, with `function_name`,
+`tool_call_id`, `arguments`, `result`, `error`;
+`observers/function_call_observer.py:34-95, 152`); `ServiceMetricsObserver`
+(`on_service_latency`, `on_service_usage`;
+`observers/service_metrics_observer.py:162-163`); and the context aggregator's
+`on_user_turn_message_added` and `on_assistant_turn_stopped`
+(`processors/aggregators/llm_response_universal.py:767, 2037`).
+
+**The gap that decides it for Pipecat.** No file outside `utils/tracing/` imports
+OpenTelemetry, and inside it only the speech-to-speech decorator makes `llm_tool_call`
+(`utils/tracing/service_decorators.py:1564, 1801`). In a cascaded pipeline a tool call
+therefore has no span. The only trace of it is in the *next* `llm` span's `input`, as one
+message among the context's, spelled the way that provider spells it. A reader could dig
+it out provider by provider; it could not rely on it, and it would have no outcome to
+read.
+
+**And the end of a call is announced in the process as well.** S-137's Learned (c) says
+Pipecat ends "when the application says so", which is why its helper needs a
+`call.close(...)` somebody has to remember, "and why S-134's trace ingest is the sturdier
+route". The `conversation` span is closed by the worker's own cleanup
+(`pipeline/worker.py:1510-1520`), so a trace does know. But the same worker first fires
+`on_pipeline_finished`, "Called after the pipeline has reached any terminal state" —
+stopped, ended or cancelled, and the frame it hands over says which
+(`pipeline/worker.py:230-238, 642, 1406, 1746-1749`) — and its cleanup waits for that
+event's handlers before it ends the trace (`utils/base_object.py:170-183`). A helper
+hooked to that closes itself. That is a few lines where `docs/emit/pipecat_emit.py` is
+wired up, and it keeps the tool calls a trace loses. Neither route survives a killed
+process: the event does not fire, and the `conversation` span is never ended.
+
+**LiveKit's framework: what a trace holds.** Paths are under
+`livekit-agents/livekit/agents/`, line numbers at `livekit-agents@1.9.7`. The tracer is
+`livekit-agents` (`telemetry/traces.py:257`). The JavaScript edition has the same span
+names and, of the attribute names below, all but `lk.session_usage`, which it does not
+define (`agents/src/telemetry/trace_types.ts`;
+`agents/src/voice/agent_session.ts:1183, 1194, 2425`, `agent_activity.ts:532`,
+`generation.ts:915, 1172, 1695`, `audio_recognition.ts:1258`, at
+`@livekit/agents@1.12.1`); only its names were checked, not its behaviour.
+
+| Span | Attributes that matter here | Written in |
+|---|---|---|
+| `agent_session`, with `session_start` and `session_close` under it | on `session_close`: `lk.close_reason` (`error`, `job_shutdown`, `participant_disconnected`, `user_initiated`, `task_completed`), `lk.close.drain`, `lk.session_usage` (JSON, a row per model) | `voice/agent_session.py:1045, 1073, 1440-1443, 1485`; `voice/events.py:610-615` |
+| `user_turn` | `lk.pii.user_transcript`, `lk.transcript_confidence`, the model and provider | `voice/audio_recognition.py:2366, 2436` |
+| `agent_turn` ("One speech handle is one agent turn, however many LLM steps it takes") | `lk.speech_id`, `lk.pii.response.text`, `lk.interrupted`, `lk.e2e_latency`, and beside it `lk.end_of_turn_delay`, `lk.transcription_delay`, `lk.on_user_turn_completed_delay`, all in seconds | `voice/agent_activity.py:309, 319, 4173, 4134, 4191, 272-283` |
+| `llm_node`, `tts_node` | `lk.response.ttft` and `lk.response.ttfb`, in seconds | `voice/generation.py:220, 391, 504, 560` |
+| `function_tool` | `lk.function_tool.id`, `lk.function_tool.name`, `lk.pii.function_tool.arguments`, `lk.pii.function_tool.output`, `lk.function_tool.is_error` | `voice/generation.py:1044, 1055-1057, 1101-1104` |
+| every span started inside a job | `gen_ai.conversation.id`, which is the room's sid: "The convention forbids fabricating one … so this is the room sid" | `telemetry/traces.py:175-199`, `telemetry/gen_ai.py:360-368` |
+
+The attribute names are in `telemetry/trace_types.py`. Its own pipeline sends traces,
+logs and metrics to LiveKit Cloud with the protobuf-over-HTTP exporters
+(`telemetry/traces.py:26-28, 1117, 1152, 1178`); an application's own provider is
+attached with `set_tracer_provider(tracer_provider, metadata=…, allow_pii=…)`
+(`telemetry/traces.py:690`). **Everything a person said or a tool returned is under a
+name with a `pii` segment in it**, or under one of the GenAI convention's fixed content
+names carrying the same payload, and either is dropped whole when content is withheld
+(`telemetry/pii.py:14-79`). By the code those reach an application's exporter unless
+withheld (`telemetry/traces.py:669-714`), and are stripped when `allow_pii=False`, when
+`LIVEKIT_TELEMETRY_ALLOW_PII` is off, or when the project mandates redaction, which
+nothing in the process can undo (`telemetry/pii.py:134-164`, `telemetry/utils.py:20-47`).
+One docstring in that last file says the opposite of the code, that stripping "is the
+default" for a third-party exporter; nothing was run to see which holds. Its metrics —
+histograms `lk.agents.turn.e2e_latency`, `…llm_ttft`, `…tts_ttfb`,
+`…transcription_delay`, `…end_of_turn_delay`, `…on_user_turn_completed_delay`, and usage
+counters, on the meter `livekit-agents` (`telemetry/otel_metrics.py:21-76`) — are
+aggregates with no call to hang them on.
+
+**LiveKit's framework: the finished call, whole, without a trace.**
+`SessionReport.to_dict()` (`voice/report.py:34-106`) gives `job_id`, `room_id`, `room`,
+`events`, `options`, `chat_history`, `timestamp`, `usage`, `sdk_version`, `agent_name`,
+`tags`, `duration_ms`, `user_turns`, `errors`, `close_reason` (`CR_…`) and the
+recording's path. `chat_history` is the conversation's items with their times
+(`llm/chat_context.py:286-361, 407-416, 456-466, 475-483, 494, 502`): a `ChatMessage`
+(`role`, `content`, `interrupted`, `transcript_confidence`, `created_at`, and `metrics`:
+`e2e_latency`, `llm_node_ttft`, `tts_node_ttfb`, `transcription_delay`,
+`end_of_turn_delay`, `started_speaking_at`, `stopped_speaking_at`, in seconds), a
+`FunctionCall` (`call_id`, `name`, `arguments`), a `FunctionCallOutput` (`call_id`,
+`name`, `output`, `is_error`), an `AgentHandoff`, an `AgentConfigUpdate`. An application
+gets it in the `on_session_end` hook, from `ctx.make_session_report()` (`worker.py:503`,
+`job.py:486`; the framework's own example is `evals/evaluation.py:85-94`). The framework
+writes it to a file, `session_report.json`, only in its console's record mode
+(`job.py:386-400`), and uploads it to LiveKit Cloud when recording is on or the session
+was evaluated (`job.py:405-409`). The comment in `to_dict` says which of the two the
+vendor trusts: "metrics are too noisy, Cloud is using the chat_history as the source of
+thruth" (`voice/report.py:70`).
+
+**That list has the shape of the one S-125 reads back from LiveKit Cloud's transcript** —
+message, tool call, tool result, hand-off, config update, and the same delays by name on
+each message — in seconds and snake case where the Cloud API has milliseconds and camel
+case. The mapping in `engine/src/sources/livekit.rs` is, key for key, the mapping a
+reader of the report would need. The report's `room_id` and a span's
+`gen_ai.conversation.id` are both the room's sid, and a room sid carries the prefix
+(`RM_`; `livekit/protocol` `utils/guid/id.go:38` at `3c4ab22`) of the id the Cloud API
+lists a session under and S-125 stores, so by the names one call read either way lands
+on one id. That is a match between names read in separate repositories. The two were not
+compared on a real call; nothing here has been run.
+
+**What the transport is, as far as the choice needs it.**
+
+- **Over HTTP.** "Telemetry data is sent via HTTP POST request"; the path is
+  `/v1/traces`, the port 4318, the body a binary or a JSON-encoded
+  `ExportTraceServiceRequest`, optionally gzipped; "The server MUST limit the size of
+  the request body", 64 MiB recommended; a sender re-sends what was not acknowledged,
+  "which may result in duplicate data on the server side"
+  (`open-telemetry/opentelemetry-proto` `docs/specification.md:494-527, 716-718,
+  864-870`). The Python exporter classified Production/Stable, which is the one
+  LiveKit's framework imports, sends `application/x-protobuf`
+  (`open-telemetry/opentelemetry-python`
+  `exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/__init__.py:66-67`);
+  one that sends JSON exists beside it and is classified Beta
+  (`exporter/opentelemetry-exporter-otlp-json-http/pyproject.toml`).
+- **As JSON.** Keys in lower camel case; `traceId` and `spanId` as hex strings; enums as
+  integers; 64-bit integers, the nanosecond times among them, as decimal strings; unknown
+  fields ignored (`docs/specification.md:447-486`). A span is `traceId`, `spanId`,
+  `parentSpanId`, `name`, `startTimeUnixNano`, `endTimeUnixNano`, `status`, and
+  `attributes` as a list of `{key, value}` where the value is one of `stringValue`,
+  `boolValue`, `intValue`, `doubleValue`, `arrayValue`, `kvlistValue` — inside
+  `resourceSpans[].scopeSpans[].spans[]` (`opentelemetry/proto/trace/v1/trace.proto:48-329`,
+  `opentelemetry/proto/common/v1/common.proto:31-38`, `examples/trace.json`).
+- **As a file.** The project publishes a file exporter,
+  `opentelemetry-exporter-otlp-json-file` (0.67b2 on PyPI, 2026-12-17, classified Beta).
+  Its `FileSpanExporter(path)` opens the file to append and writes one line per export
+  batch, each line one such JSON object
+  (`exporter/opentelemetry-exporter-otlp-json-file/src/opentelemetry/exporter/otlp/json/file/trace_exporter.py`,
+  `_internal.py:29-31, 56-57, 79-80`). The specification it follows is marked "Status:
+  Development" and says "There is no guarantee that the data in the file is ordered"
+  (`open-telemetry/opentelemetry-specification`
+  `specification/protocol/file-exporter.md:7, 73`). Either framework would be handed it the
+  way it is handed any exporter; neither was tried. Each release pins one SDK patch line
+  (0.67b2 wants `opentelemetry-sdk~=1.46.2`, 0.66b3 wants `~=1.45.3`) and
+  `livekit-agents` 1.9.7 pins `opentelemetry-sdk>=1.45,<1.46`
+  (`livekit-agents/pyproject.toml:51`), so the pair has to be chosen to match; Pipecat's
+  extra takes any `>=1.33.0,<2`.
+- **In batches, the end last.** A span is handed over when it ends; the batch processor
+  exports every 5,000 ms by default and drops spans once 2,048 are queued ("Queue full,
+  dropping")
+  (`opentelemetry-sdk/src/opentelemetry/sdk/environment_variables/__init__.py:140-164`,
+  `opentelemetry-sdk/src/opentelemetry/sdk/_shared_internal/__init__.py:208`). So one
+  call's spans arrive over many batches, mixed with other calls', and the span that says
+  the call is over — `conversation`, `agent_session` — arrives last, or never if the
+  process is killed.
+
+**What `graphify.call/v1` could carry from each.** Its 35 keys are `KEYS` in
+`engine/src/import.rs`.
+
+| Record key | Pipecat trace | LiveKit trace | LiveKit session report |
+|---|---|---|---|
+| `id` | `conversation.id` | `gen_ai.conversation.id`, the room sid | `room_id`, the room sid (`job.py:503`) |
+| `created_at`, `started_at`, `ended_at`, `duration_s` | the `conversation` span's start and end | the `agent_session` span's | `timestamp`, which is when the report was made, and `duration_ms`, which counts from the recording's start when there is a recording and from the session's when there is not (`job.py:516-524`); the object has a `started_at` that `to_dict` does not write |
+| `turns` | `stt.transcript` as the user; `tts.text` (sent to be spoken) or `llm.output` (generated) as the agent; ordered by span start | `lk.pii.user_transcript` and `lk.pii.response.text` — **when content is not stripped** | the messages of `chat_history` |
+| `turn_latencies_ms` | `turn.user_bot_latency_seconds` × 1000 | `lk.e2e_latency` × 1000 on each `agent_turn` | `metrics.e2e_latency` × 1000 on each assistant message |
+| `tool_calls`: `name`, `arguments`, `result`, `failed`, `seconds_from_start` | speech-to-speech services only; **nothing in a cascade** | `function_tool` spans; `failed` ← `lk.function_tool.is_error`; arguments and result are content and go when content goes | `function_call` beside the `function_call_output` with its `call_id` |
+| `ended_reason` | — | `lk.close_reason` | `close_reason` |
+| `llm_prompt_tokens`, `llm_completion_tokens`, `llm_cached_tokens`, `tts_characters` | sums over the `llm` and `tts` spans | `lk.session_usage` | `usage` |
+| `ended_group`, `cost` and its parts, `transferred`, `success_eval`, `summary`, `recording_url` | — | — | — (a recording *path* is not a URL) |
+
+**What it could not carry**, because the record has no key for it; each would be a change
+to the format, which is the owner's:
+
+- **The parts of a wait.** Both frameworks have them per turn — Pipecat's `metrics.ttfb`
+  on each `stt`, `llm` and `tts` span; LiveKit's `lk.response.ttft`, `lk.response.ttfb`,
+  `lk.transcription_delay`, `lk.end_of_turn_delay` — and the store has columns for them
+  (`lat_model_avg_ms`, `lat_voice_avg_ms`, `lat_transcriber_avg_ms`,
+  `lat_endpointing_avg_ms`). The record has no key, which is why the `file` source
+  declares all four as never reported (`engine/src/sources/file.rs`). An import from
+  either framework would have them and nowhere to put them.
+- **When each thing was said.** A turn is a `role` and a `text`. Only a tool call has a
+  `seconds_from_start`.
+- **That a reply was interrupted** (`turn.was_interrupted`, `lk.interrupted`), how
+  confident the transcript was, which model served a turn, a hand-off between agents,
+  and the trace and span ids that would lead back to the trace.
+- **A price.** Neither framework has one. Pipecat's transcription usage says of itself
+  "Reports raw usage, not cost" (`src/pipecat/metrics/metrics.py:166`), and nothing under
+  its `metrics/`, `observers/` or `utils/tracing/` holds an amount; nor does anything
+  under LiveKit's `metrics/`, `telemetry/` or its report, which hold counts and
+  durations. `cost` stays NULL by any route.
+
+**Where a number would stand in for nothing** — each of these has to be read as absent,
+not as a value:
+
+- Pipecat writes `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` as 0 when
+  the usage object has no such field (`utils/tracing/service_decorators.py:232-234`).
+- LiveKit's usage counters all default to 0 (`metrics/usage.py:36-126`), and a
+  speech-to-speech model's time to first token defaults to −1, "if unavailable"
+  (`metrics/base.py:199-200`). S-137 left tokens out of its helper for the first reason.
+- Pipecat marks a turn `turn.was_interrupted` when it was merely open as the pipeline
+  stopped (`turn_trace_observer.py:162-163`).
+- Pipecat's first turn opens when the pipeline starts, so when the bot speaks first the
+  greeting is turn 1 and has no latency attribute: no turn latency, not one of 0.
+- A span holds 128 attributes by default (the same `environment_variables/__init__.py`,
+  lines 206-211), and Pipecat cuts a speech-to-speech tool's arguments and result at
+  2,000 characters, so a long one arrives cut, with three dots at its end to say so.
+
+**Recommendation** (to choose among; none of it is started):
+
+1. **Do not build the receiver.** It is the only route that needs an amendment and new
+   dependencies — `prost` for protobuf and the protocol's message types, for instance
+   the `opentelemetry-proto` crate, both Apache-2.0 on crates.io and neither in
+   `engine/Cargo.lock` — and a table of half-arrived spans with a rule for calls whose
+   last span never comes. What it buys is that a call shows up seconds after it ends
+   instead of at the next import. A receiver that took only the JSON encoding would
+   need no crate, and would refuse the stable exporter, the one LiveKit's framework
+   itself uses.
+2. **For LiveKit's framework, read the session report, not spans.** Cheapest: the helper
+   in `docs/emit/` writes its record from `ctx.make_session_report()` in
+   `on_session_end` instead of from three events. A reader for the report's own JSON, as
+   a third thing `graphify import` can be told a file is, is the larger version, and
+   could share S-125's mapping. Either way the content comes from the session's own
+   history in the process (`job.py:501-514`), not from an exporter that may have been
+   told to strip it.
+3. **For Pipecat, fix the helper before reading traces.** Hook it to
+   `on_pipeline_finished` so it closes itself. That removes the reason S-137 gave for
+   this step, in the route that still has tool calls and their outcomes.
+4. **If trace ingest is still wanted after 2 and 3, build it as a reader for the file
+   the official exporter writes**, for Pipecat first: one more shape for `graphify
+   import`, beside call records and CSV. Group lines by `traceId`; a trace is a call
+   when its `conversation` span is there, and one without it is a call that did not end
+   cleanly and is named, not stored. Re-reading a file that only grows is safe: an id
+   the org already holds is replaced (`engine/src/import.rs`). It would say, where it is
+   offered, that a cascade's tool calls are not in a trace. It needs no inbound endpoint,
+   so it would depend on S-102, as S-130's CSV does, and no longer on S-132 or A-4. Its
+   fixture would have to be a file a real pipeline wrote; nothing here made one.
+5. **Decide about the missing keys separately, and first.** If the parts of a wait are
+   wanted from any import, that is a change to `graphify.call/v1` — optional keys for the
+   four, or per-turn objects — and it is the same decision for a trace, a session
+   report, the helpers and the export (S-136). Until it is made, any of the routes above
+   stores the whole wait and drops the parts, which is what the `file` source already
+   declares.
+
+**Could not be opened, and what that leaves unverified.**
+
+- **`docs.pipecat.ai`, `docs.livekit.io` and `opentelemetry.io`.** No vendor guide to
+  tracing was read. What the frameworks intend an application to do is inferred from
+  their source and its docstrings. The two OpenTelemetry texts quoted were read as the
+  files in the project's repositories, not as the published pages.
+- **GitHub's web pages and API.** Repositories were cloned and nothing else: no issue,
+  discussion, release note or organisation page was seen.
+- **Any running thing.** No collector, no backend, no framework, no exporter. So: the
+  span names and attributes are what the code writes, not what was observed to arrive;
+  the parent and child relations between spans are read from the code's contexts and
+  were not checked in a trace; and whether the file exporter's output for these two
+  frameworks is what the specification's example shows was not seen.
+- **The JavaScript side beyond names.** Whether Node has a file exporter of its own was
+  not looked for.
+- **Pipecat's examples.** The tagged repository's `examples/` has no tracing example;
+  whether one lives in another repository was not looked for.
+- **The released wheels of the two frameworks.** Their tags were read. The attestations
+  tie each wheel to its repository and workflow; the wheels' files were not compared
+  with the tags here (S-137 read the wheels themselves, for its helpers).
+- **OpenAI Realtime** is in S-137 and not in this step's first line, is not a
+  self-hosted framework, and was not read.
+
+**Choices made in writing this up.** The research is in this entry and in no file of its
+own: `docs/` has no place for research notes, and the spec is where every other step's
+research is. The frameworks were read at their release tags, not at the newer commits
+first cloned (`7d96b51` and `a1e3c41`), and every line number is the tag's. Since their
+tags four of the Pipecat files cited have changed — `pyproject.toml`,
+`observers/user_bot_latency_observer.py`, `utils/tracing/service_decorators.py` and,
+heavily, `processors/aggregators/llm_response_universal.py` — and one of LiveKit's,
+`voice/agent_activity.py`, by three lines; none of those changes was read for what it
+means here. The heading says "researched" where it said "research first"; the box and
+the dependency line are as they were, because changing what the step depends on is part
+of the decision it waits for.
+
+**Not done:** anything. No reader, no fixture, no test, no change to the helpers, the
+import, the record format or the docs outside this entry.
 
 ### S-135 — A model proposes the mapping ☐
 **Depends on:** S-130. BAML `MapColumns(headers, 5 sample rows, record keys)` → mapping +
