@@ -30,7 +30,7 @@ pub const DEFAULT_CALL_LIMIT: usize = 200;
 /// is SQLite for "no limit". A count somebody sends has a ceiling; "every call of the
 /// selection" is a different question, asked by leaving `last` out where a reader allows.
 ///
-/// Held twice: the parser refuses a larger one in words, and [`page`] is what a filter
+/// Held twice: the parser refuses a larger one in words, and `page` is what a filter
 /// built in code goes through.
 pub const MAX_LAST: usize = 100_000;
 

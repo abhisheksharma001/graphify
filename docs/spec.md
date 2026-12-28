@@ -11725,7 +11725,7 @@ both debug builds):
 | CSV, 8 MiB of commas | 400 after 3.3 s; **697 MB** resident (from 17); a **50,331,732**-byte answer | 400 in 0.04 s; 42 MB; 78 bytes |
 | CSV, 4,000,000 one-character rows | 400; 666 MB | 400; 44 MB |
 | JSON array of 4,000,000 zeros | 400; 150 MB | 400 `…more than 100000 call records…`; 33 MB |
-| four of those at once | all four read; 547 MB (502 on an earlier run) | one read, three answered 429; 72 MB |
+| four of those at once | all four read at once; 547 MB (502 on an earlier run) | read one at a time, 429 for one that arrives while another is being read: one read and three turned away in one run, three read in turn and one turned away in another; 68–72 MB |
 | `created_at` of 7,000,000 characters | a 7,000,074-byte answer | 178 bytes |
 | a number sent as a 7 MB object | 7,000,070 bytes | 165 bytes |
 | `"dry_run"` sent as a 7 MB string | 422; 7,000,149 bytes | 422; 2,051 bytes |

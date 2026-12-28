@@ -34,7 +34,7 @@ pub const MAX_REGEXES: usize = 50;
 pub const MAX_LISTED: usize = 200;
 
 /// The most text the phrases and the regular expressions of one rule may add up to, in
-/// bytes (S-184). [`REGEX_BYTES`] bounds what one expression compiles to; this bounds how
+/// bytes (S-184). `REGEX_BYTES` bounds what one expression compiles to; this bounds how
 /// much there is to compile and to search for. The other lists hold names and codes that
 /// are compared whole, and are counted and not weighed.
 pub const MAX_PATTERN_BYTES: usize = 16 * 1024;

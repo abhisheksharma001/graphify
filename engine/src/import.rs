@@ -302,12 +302,14 @@ pub fn preview(db: &Db, org: &str, records: &[Record]) -> Result<Preview> {
     })
 }
 
-/// The most call records one import may hold (S-184): a JSON array's elements, a JSON
+/// The most call records one upload may hold (S-184): a JSON array's elements, a JSON
 /// Lines file's lines, a CSV's rows. The same number as the most calls a reader will take
 /// at once (`queries::MAX_LAST`). A file is read into memory record by record and every
 /// record is checked before one is written, so without a limit a few megabytes of the
-/// smallest possible records became hundreds of megabytes of them. A bigger file is
-/// split.
+/// smallest possible records became hundreds of megabytes of them, inside a server.
+///
+/// The upload route's limit and not the command's: `graphify import` reads a file from
+/// the disk of whoever ran it, through [`parse`] and `csv::records`, which count nothing.
 pub const MAX_RECORDS: usize = 100_000;
 
 /// What a file with more than `most` records is told. One sentence for the three shapes
