@@ -72,6 +72,8 @@ const REPORTS: &[Field] = &[
     Field::Transcript,
     Field::RecordingUrl,
     Field::Slim,
+    // Skipping `TurnLatenciesMs` (S-139), which is not this source's to fill.
+    Field::CostCurrency,
 ];
 
 pub struct Vapi {

@@ -164,7 +164,26 @@ pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report
 /// rule about a call dated in the future (S-138) has to be for no source to be able to
 /// step around it. Such a call is not written, nor are its tool rows; how many were left
 /// out is returned, and is the caller's to report.
+///
+/// It is also the one place the unit of a cost is checked (S-144). An amount with no unit,
+/// or with a unit spelled some way of its own, could not be added to anything afterwards;
+/// it is a fault in the source, and it is refused here before any row of the batch is written.
 pub fn store(db: &mut Db, records: Vec<Record>) -> Result<usize> {
+    for Record { call, .. } in &records {
+        match call.cost_currency.as_deref() {
+            Some(unit) if !crate::source::is_unit(unit) => anyhow::bail!(
+                "call {}: cost_currency is {unit:?}; it must be an ISO 4217 code in \
+                 capitals or the word credits",
+                call.id
+            ),
+            None if call.has_cost() => anyhow::bail!(
+                "call {} has a cost and no cost_currency; a source says what unit its \
+                 costs are in",
+                call.id
+            ),
+            _ => {}
+        }
+    }
     let synced_at = now();
     let limit = latest_allowed();
     let mut refused = 0;

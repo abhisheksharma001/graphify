@@ -43,6 +43,9 @@ export function describe(f: Filters, orgs: Org[], assistants: Assistant[]): Pair
   const org = orgs.find((o) => o.id === f.org)
   const rows: Pair[] = [
     ['Org', org?.name ?? DASH],
+    // The org's own source, which is what the calls came from whether or not the bar was
+    // narrowed to it: a report read a week later is about a source either way.
+    ['Source', org?.provider ?? DASH],
     ['Assistants', whose(f, assistants)],
     ['Window', span(f)],
     ['Newest', `${f.last.trim() || DASH} calls`],

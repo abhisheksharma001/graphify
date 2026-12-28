@@ -31,6 +31,20 @@ pub const ENDED_GROUPS: [&str; 11] = [
     "unknown",
 ];
 
+/// The unit of a cost that is in US dollars: what `cost_currency` holds for one.
+pub const USD: &str = "USD";
+
+/// The unit of a cost that is not money at all — a platform's own credits.
+pub const CREDITS: &str = "credits";
+
+/// Whether `unit` is something `cost_currency` may hold (S-144): an ISO 4217 code, which
+/// is three capitals, or [`CREDITS`]. Not a list of currencies — a source bills in what it
+/// bills in — only the shape, so `usd`, `$` and `US dollars` are refused rather than
+/// stored as three more units that never add up with `USD`.
+pub fn is_unit(unit: &str) -> bool {
+    unit == CREDITS || (unit.len() == 3 && unit.bytes().all(|b| b.is_ascii_uppercase()))
+}
+
 /// Declares [`Field`]: one variant per column of `calls` that a source may fill, the
 /// column's name, and how to ask a row whether it has one.
 macro_rules! fields {
@@ -127,6 +141,7 @@ fields! {
     Slim => slim,
     // Last, as the column is: a migration appended it (S-139).
     TurnLatenciesMs => turn_latencies_ms,
+    CostCurrency => cost_currency,
 }
 
 /// Who a line of a transcript belongs to, in the only three words anything past the seam

@@ -10,18 +10,21 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api'
-import { sourceOf, Unauthorized } from './api'
+import { sourceOf as sourceOfOrg, Unauthorized } from './api'
 import type { Assistant, Org, Source } from './api'
 import Ask from './Ask'
 import CallTable from './CallTable'
+import Compare from './Compare'
 import Dashboard from './Dashboard'
 import FilterBar from './FilterBar'
 import Login from './Login'
 import Notices from './Notices'
+import Overview from './Overview'
 import Settings from './Settings'
 import Patterns from './patterns/Patterns'
 import { initial, SETTLE_MS, toParams } from './filters'
 import { describe } from './pdf/selection'
+import { sourceOf } from './reports'
 import type { Filters } from './filters'
 import { load } from './series'
 import type { Chart } from './series'
@@ -30,10 +33,12 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Which of the three screens is showing. Not a route: graphify is one page served from
  * one binary, and a URL to a settings screen is not a thing anyone needs to share. */
-type View = 'dashboard' | 'patterns' | 'ask' | 'settings'
+type View = 'dashboard' | 'overview' | 'compare' | 'patterns' | 'ask' | 'settings'
 
 const TABS: Record<View, string> = {
   dashboard: 'Dashboard',
+  overview: 'All orgs',
+  compare: 'Compare',
   patterns: 'Patterns',
   ask: 'Ask',
   settings: 'Settings',
@@ -44,8 +49,8 @@ export default function App() {
   const [signedOut, setSignedOut] = useState(false)
   const [orgs, setOrgs] = useState<Org[] | null>(null)
   const [assistants, setAssistants] = useState<Assistant[]>([])
-  /** What each kind of source can do, asked once: it is a fact about the build. */
-  const [sources, setSources] = useState<Source[]>([])
+  /** What each source can report. Asked once: it is a fact about the build. */
+  const [sources, setSources] = useState<Source[] | null>(null)
   const [filters, setFilters] = useState<Filters>(initial)
   /** The chart, tagged with the query that produced it. Comparing that tag to the current
    * query is what "stale" means, so there is no loading flag to keep in step with it. */
@@ -71,7 +76,10 @@ export default function App() {
 
   useEffect(loadOrgs, [loadOrgs])
 
+  // Once there are orgs, which is also once the session is known to be good.
+  const known = orgs !== null
   useEffect(() => {
+    if (!known) return
     let live = true
     api
       .sources()
@@ -80,7 +88,7 @@ export default function App() {
     return () => {
       live = false
     }
-  }, [fail])
+  }, [known, fail])
 
   useEffect(() => {
     if (filters.org == null) return
@@ -164,6 +172,22 @@ export default function App() {
           No orgs yet, so there is nothing to chart. Add one on the settings screen: a
           name and its source's key, then sync.
         </p>
+      ) : view === 'overview' ? (
+        <Overview
+          orgs={orgs}
+          sources={sources}
+          onOpen={(org) => {
+            // To that org's dashboard, with nothing left over from another org's: the
+            // source filter goes, because the org named may not be on it.
+            setFilters((f) => ({ ...f, org, provider: null, assistantIds: [] }))
+            setView('dashboard')
+          }}
+          onError={fail}
+        />
+      ) : view === 'compare' ? (
+        /* No filter bar: the bar above the other screens chooses one org, and this
+           screen is about all of them. It has its own two controls. */
+        <Compare orgs={orgs} sources={sources} onError={fail} />
       ) : view === 'ask' ? (
         query == null ? (
           <p className="notice">Loading…</p>
@@ -197,7 +221,7 @@ export default function App() {
             key={filters.org}
             org={filters.org}
             orgs={orgs}
-            source={sourceOf(orgs.find((o) => o.id === filters.org), sources)}
+            source={sourceOfOrg(orgs.find((o) => o.id === filters.org), sources ?? [])}
             assistants={assistants}
             query={query}
             selection={selection}
@@ -230,6 +254,10 @@ export default function App() {
               <Dashboard
                 key={filters.org}
                 org={filters.org}
+                source={sourceOf(
+                  sources,
+                  orgs.find((o) => o.id === filters.org)?.provider ?? null,
+                )}
                 chart={chart.data}
                 selection={selection}
                 stale={stale}

@@ -8178,7 +8178,7 @@ things are *named* that were implicit:
 | `created_at`, `started_at`, `ended_at` | RFC 3339 UTC, millisecond precision, fixed width (string order = time order) | NULL; a source with epoch or RFC 2822 times converts in its own file |
 | `duration_s` | seconds, real | NULL — never 0 for "busy" |
 | `ended_reason` / `ended_group` | the provider's own code, verbatim / one of D-11's eleven groups, mapped in that provider's file | both NULL when the provider gave no code; group `other` when it gave one nobody has mapped |
-| `cost` + breakdown | USD. `cost_vapi` means "the platform's own fee" (renamed `cost_platform` by S-105) | NULL. Credits are **not** dollars: ElevenLabs `cost` (credits) stays out of `cost`; only `cost_fiat` may fill it |
+| `cost` + breakdown | In the unit `cost_currency` names (S-144): an ISO 4217 code or `credits`; USD when a record gives an amount and no unit. `cost_vapi` means "the platform's own fee" (renamed `cost_platform` by S-105) | NULL. Credits are **not** dollars: ElevenLabs `cost` (credits) stays out of `cost`; only `cost_fiat` may fill it |
 | `transferred`, `transfer_destination` | did the agent hand the call to a human/number | NULL when the source cannot tell; `false` only when it positively can |
 | `tool_calls`, `tool_failures`, rows in `tool_calls` | invocations the agent made | NULL (not 0) for a source with no tool data, e.g. Twilio |
 | `turns`, `lat_*` | per-turn latency, ms | NULL per component not reported |
@@ -9694,21 +9694,318 @@ two files identical, the second database holding `5, 960.1, 900.0, 1500.0` and t
 
 ## WS-D — Cross-provider charts (load the `dataviz` skill first)
 
-### S-140 — Provider on every row, and a filter `[Rust]` + UI ☐
+### S-140 — Provider on every row, and a filter `[Rust]` + UI ☑
 **Depends on:** S-103. `provider` on `/api/orgs`, the call table and the filter bar.
-### S-141 — Compare sources ☐
+
+**Files (as built):** `engine/src/queries.rs` (`Filters.provider`, `CallRow.provider`,
+`providers`), `engine/src/sources/mod.rs` (`DEFAULT`), `engine/src/server.rs`
+(`list_orgs`), `engine/tests/across.rs` (new, 4 tests), `ui/src/filters.ts`
+(`provider`, `providersOf`, `withProvider`), `ui/src/FilterBar.tsx` (the Source select),
+`ui/src/CallTable.tsx` + `ui/src/pdf/calls.ts` (the Source column),
+`ui/src/pdf/selection.ts`, `ui/src/api.ts`, `ui/src/FilterBar.test.tsx` (new, 5 tests).
+
+**As built.** A call does not say where it came from; its org does. So `provider` is not
+a column of `calls`: `/api/calls` and `/api/calls/{id}` carry the org's word on each row,
+and `?provider=` is `org_id IN (the orgs on that source)`, on every endpoint that takes
+the filter set. `/api/orgs` now never sends a NULL provider: a row from before the column
+meant anything goes out as what `sources::provider_of` says it means. The filter bar gains
+a Source select built from the orgs' own providers; choosing one narrows the Org select
+and moves to the first org on it if the current one is not.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the filter compares `provider` without the NULL rule | `an_org_with_no_provider_in_its_row_is_on_the_first_source_everywhere`: `left: [] right: ["o-1"]` (and the filter test, which then matched every org) |
+| 2 | rows are not stamped with the org's provider | `every_call_row_says_which_source_its_org_is_on`: `left: Null right: "vapi"` |
+
+**Verified:** `cargo test -q` 577 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 75 passed.
+
+**Learned:**
+- **`provider` was already on `/api/orgs`** (S-103); what was missing was the NULL. The
+  UI's type said `string | null` and every reader would have had to know the default.
+- **An unknown provider is a 400, not an empty list.** `?provider=carrier-pigeon` naming
+  no org would answer "no calls" and be believed; the parser refuses it with the list of
+  sources this build knows, the same words `POST /api/orgs` uses.
+- **The filter and the org are both sent.** The bar never offers an org off the chosen
+  source, but a hand-typed `?org=1&provider=file` is answered with nothing rather than
+  with org 1's calls.
+
+**Not done:**
+- **The Source select filters orgs, not calls, on the one-org screens.** Dashboard,
+  Patterns and Ask are still one org at a time; a selection that spans orgs is S-141 and
+  S-143.
+
+### S-141 — Compare sources ☑
 **Depends on:** S-140. Ended group, turn latency p50/p95, cost per minute and transfer
 rate, side by side per org/provider over one window — normalised columns only.
-### S-142 — "Not reported by this source" ☐
+
+**Files (as built):** `engine/src/compare.rs` (new), `engine/src/server.rs`
+(`GET /api/compare`), `engine/src/queries.rs` (`selection_of`, crate-visible),
+`engine/src/lib.rs`, `engine/tests/across.rs` (+5), `ui/src/Compare.tsx` (new),
+`ui/src/charts/OrgBars.tsx` + `ui/src/charts/OrgEnded.tsx` (new), `ui/src/App.tsx` (the
+Compare tab), `ui/src/api.ts`, `ui/src/format.ts` (`percent`, `perMinute`),
+`ui/src/reports.ts` (`absent(…, 'each')`), `ui/src/index.css`,
+`ui/src/Compare.test.tsx` (new, 5 tests).
+
+**As built.** `GET /api/compare?window=|since=|until=[&provider=]` answers one summary
+per org, each over that org's own calls: calls, `by_ended_group`, turn p50/p95
+(`queries::stats`' own figures), `cost_per_minute` with `priced_calls` and
+`priced_minutes`, and `transfer_rate` with `transfers` and `transfer_known`. Nothing in
+the response is taken across orgs. The Compare tab draws a side-by-side table and four
+charts: ended group as a 100% bar per org in the dashboard's own group colours, p50/p95
+as paired bars, cost per minute and transfer rate as single-hue bars with the value at
+the bar's end. An org is one row; its source is on the row, in the tooltip and in every
+table twin.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the rate sums every cost over every duration | `each_org_is_summarised_over_its_own_calls`: `left: Number(13.0) right: 3.0` (priced minutes took in the unpriced ten-minute call) |
+| 2 | a rate with nothing under it is 0 instead of NULL | `an_org_that_reported_nothing_has_nulls_and_never_zeroes`: `transfer_rate was 0.0 for calls that never said`; `a_cost_over_no_minutes_is_not_a_rate` |
+
+**Verified:** `cargo test -q` 582 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 87 passed over 9 files. Driven in a browser against `graphify demo` plus an
+imported `file` org and an empty org: no console error, no failed request. The p50/p95
+pair passes the dataviz validator in light and dark (worst CVD ΔE 22.7 / 19.5).
+
+**Learned:**
+- **A rate is two sums over the same calls or it is wrong.** Cost per minute is
+  `sum(cost) / sum(minutes)` over the calls that reported *both*: a priced call of
+  unknown length adds money and no minutes, an unpriced one adds minutes and no money.
+  The first draft's fixture has one of each, and break 1 is what they are there for.
+- **Each rate carries its denominator.** "22% transferred" over 27 calls that said and
+  over 36 calls are different claims; `transfer_known` and `priced_calls` are in the
+  response and in the tooltip.
+- **Shares, not counts, for ended group.** Two orgs of 240 and 36 calls on one count axis
+  compare their sizes. Each org's bar is 100% of its own calls; the counts are in the
+  tooltip and the table.
+- **Three states, three spellings.** A number; "—" for a value these calls did not carry;
+  "not reported" for a column the org's source never fills (S-142's `absent`). Under a
+  chart they are two sentences: "No value in this window: …" and "Not in this series: …
+  (`<provider>` does not report …)". Cost per minute needs both of its columns, so a
+  source with minutes and no money is out of it (`absent(…, 'each')`).
+- **Filters that narrow to one org are refused, not ignored.** `?org=`, `assistant_id`,
+  `call_id`, `last`, `pattern`… on `/api/compare` are a 400: an ignored `org=2` would
+  answer with every org under a URL that says one.
+
+**Not done:**
+- **Per org, not per provider.** Rows are orgs, labelled with and filterable by source.
+  A provider-level row would be a figure across orgs, which this step does not take;
+  cost in particular waits on S-144.
+- **No call list and no drill-down** from a bar to the calls behind it.
+- **With today's two sources every compared column is declared by both**, so "Not in
+  this series" is exercised by `ui/src/Compare.test.tsx` over made-up sources and not yet
+  by a real one.
+
+### S-142 — "Not reported by this source" ☑
 **Depends on:** S-108. A chart whose column a source never fills renders the reason
 instead of an empty plot; a mixed selection says which orgs are missing from the series.
 **Must not:** draw a zero for a NULL, or average over orgs that cannot report.
-### S-143 — All orgs at once ☐
+
+**Files (as built):** `ui/src/reports.ts` (new: `gap`, `unreported`, `absent`,
+`absentNote`, `sourceOf`), `ui/src/charts/NotReported.tsx` (new),
+`ui/src/charts/entry.ts` (`reported`), `ui/src/charts/Pack.tsx` and
+`ui/src/charts/Analysis.tsx` (each card names the columns it reads),
+`ui/src/charts/frame.tsx` + `Bucketed.tsx` + `Ranked.tsx` (`note`), `ui/src/Dashboard.tsx`,
+`ui/src/App.tsx` (loads `/api/sources` once), `ui/src/index.css`,
+`ui/src/reports.test.tsx` (new, 7 tests). No engine change: `/api/sources` already says
+it (S-108).
+
+**As built.** Every dashboard card now names the `calls` columns it draws — for the
+bucketed charts, read off the measures the chart was already given, so the chart and its
+reason cannot be about different columns. The org's source's declared `reports` decides
+one of three things. It fills all of them: the chart, unchanged. It fills none: the card
+stays in its place and reads "Not reported by this source. `<provider>` does not report
+…. That is not a zero: there is no number here to draw." It fills some: the chart, with a
+line under the plot naming the series that will never appear — a `file` org's turn-latency
+chart keeps its p50/p95 lines and says the four component latencies are not reported.
+For a selection across orgs, `absent` lists the orgs whose source fills none of a
+series' columns and `absentNote` is the sentence under the chart.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | any missing column counts as the whole chart (`all: missing.length > 0`) | `a source that fills some of them is a note beside a real chart`, `a chart the source half fills keeps its plot and says what is missing from it` |
+
+**Verified:** `pnpm build` clean, `pnpm test` 82 passed over 8 files; engine untouched
+since S-140 (`cargo test -q --test vocabulary` 10 passed — the UI names no provider).
+
+**Learned:**
+- **The declaration decides, and one test holds it to that.** `the same empty numbers
+  read differently on a source that could have sent them` renders the pack twice over
+  identical all-NULL data: on a source that declares no cost columns the card says "not
+  reported"; on one that declares them it says "No cost breakdown was reported for these
+  calls", as it always did. Nothing looks at the values to choose.
+- **An unknown source is not accused.** Before `/api/sources` answers, or for an org on a
+  word it does not list, `gap` is null and the chart is drawn as before. "We have not been
+  told" must not render as "it cannot".
+- **The reason names columns, not charts.** A source that reports `cost` but no breakdown
+  gets "does not report model cost, voice cost, …" on the Cost card, because that card
+  draws the six slices; the total is still in the ended-group chart's tooltip and table.
+
+**Not done:**
+- **Structured-key cards have no "not reported" state.** They exist only when a call
+  carried the key, so a source that does not report `structured` has no card to replace.
+- **`tool_calls` rows are not declared** (S-108's own gap), so "Tool failures by tool"
+  goes by the `tool_failures` column.
+- **The cross-org sentence is built and tested here but first drawn by S-141 and S-143**,
+  the first screens with more than one org on them.
+
+### S-143 — All orgs at once ☑
 **Depends on:** S-140. An overview across orgs (today every view is one org).
-### S-144 — Money that can be compared `[Rust]` ☐
+
+**Files (as built):** `engine/src/compare.rs` (`per_bucket`, `newest_call`,
+`bucket_size`; one `now` for every org), `engine/src/queries.rs` (`stats_at`,
+`selection_of` takes the instant), `engine/tests/across.rs` (+3), `ui/src/Overview.tsx`
+(new), `ui/src/charts/OrgCalls.tsx` (new), `ui/src/App.tsx` (the All orgs tab, and the
+way from a row into that org's dashboard), `ui/src/api.ts`, `ui/src/index.css`,
+`ui/src/Overview.test.tsx` (new, 6 tests).
+
+**As built.** `/api/compare` now also carries, per org, its calls per bucket over the
+window and the instant of its newest stored call, and once for all of them the bucket
+size. The All orgs tab reads it: three tiles (orgs and the sources they are on; calls in
+the window and how many orgs had any; cost), calls over time stacked by org, and a row
+per org — source, calls, share of calls, cost, newest call stored — whose name opens that
+org's dashboard. Counts are added across orgs. Cost is added only over the orgs that
+reported one, and the tile says "over N of M orgs" and names the rest with the reason.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the cost tile sums over no org and shows the empty sum | `a total nobody contributed to is no total, not a total of nothing` |
+| 2 | an org's hue is its place among the orgs on screen | `an org keeps its hue when a filter takes its neighbours away` |
+
+**Verified:** `cargo test -q` 585 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 93 passed over 10 files. Driven in a browser: three orgs on two sources, no
+console error, no failed request.
+
+**Learned:**
+- **One reading of the clock for the whole answer.** Each org is summarised by
+  `queries::stats`, which read `Utc::now()` itself; "the last 7d" asked of two orgs a
+  millisecond apart either side of an hour is two axes, and the stack is laid by bucket
+  stamp. `stats_at(db, f, now)` takes the instant and `compare` reads it once.
+- **A missing bucket is a count of none, and that is the one place a gap may read as
+  nothing.** An org with no dated call in the window has no axis at all; its buckets are
+  absent from the response and the stack has no segment for it. The table twin writes 0
+  there because it is a count — the only kind of number on this screen that may.
+- **Three reasons a cost is not in the total, two of them said.** The org's source never
+  reports cost ("Not in this series: …"); it could and no call in the window was priced
+  ("No priced call in this window: …"); it had no calls, which is not a hole in a total
+  and gets no sentence.
+- **`newest_call` is of everything stored, not of the window.** A window with no calls
+  cannot tell a quiet org from a narrow window; the newest stored call can.
+- **Colour is the org's place in the full org list.** Narrowing to one source keeps the
+  survivors' hues. Past seven, the rest share one grey row named for the orgs in it; an
+  org with no calls in the window is left out of the legend and named under the chart.
+
+**Not done:**
+- **It is a screen of its own, not the dashboard with no org chosen.** The dashboard's
+  layout is saved per org and Patterns and Ask need exactly one; `?org=` stays required
+  there.
+- **No cross-org latency or transfer figure.** Those are per org on Compare; an average
+  across orgs on different sources is the thing S-142 forbids.
+- **The cost total assumes one unit**, as the column did when this was built. S-144 is
+  where an org in another unit leaves the sum.
+
+### S-144 — Money that can be compared `[Rust]` ☑
 **Depends on:** S-141. `cost_currency` beside `cost`; non-USD and credits are shown in
 their own unit and excluded from cross-org sums with a note. **Must not:** convert
 currency (no rate source, no outbound request).
+
+**Files (as built):** `engine/migrations/0007_cost_currency.sql` (new),
+`engine/src/db.rs` (the column, `Call::has_cost`), `engine/src/source.rs`
+(`Field::CostCurrency`, `USD`, `CREDITS`, `is_unit`), `engine/src/sync.rs` (`store`
+refuses a cost with no unit), `engine/src/extract.rs`, `engine/src/import.rs`,
+`engine/src/csv.rs`, `engine/src/export.rs`, `engine/src/sources/file.rs`,
+`engine/src/queries.rs` (dollar sums, `cost_other`, the unit on a row),
+`engine/src/compare.rs` (`cost_other` per org), `engine/tests/money.rs` (new, 11 tests),
+`engine/tests/across.rs`, `engine/tests/server.rs`, `engine/tests/doctor.rs` (fixtures
+that wrote a cost now write its unit),
+`ui/src/money.ts` (new), `ui/src/money.test.ts` (new, 5 tests), `ui/src/Compare.tsx`,
+`ui/src/Overview.tsx`, `ui/src/charts/Pack.tsx`, `ui/src/CallTable.tsx`,
+`ui/src/CallDrawer.tsx`, `ui/src/pdf/calls.ts`, `ui/src/api.ts`, `docs/connectors.md`,
+`docs/templates/connector.rs`, `README.md`.
+
+**As built.** `calls.cost_currency` holds the unit of `cost` and its six parts: an ISO
+4217 code in capitals, or `credits`. The amount is stored as the source charged it.
+Every sum the engine sends — `totals`, each bucket, each assistant's row, an org's
+`cost` and `cost_per_minute` on `/api/compare` — is over the dollar calls only. What the
+selection cost in anything else comes back beside them as `cost_other`, one entry per
+unit, each unit added only to itself; on `/api/compare` each entry has its own rate. A
+call row carries its unit and is shown as given: `$0.42`, `0.42 EUR`, `1,200 credits`.
+The Cost card, the Compare cost chart and the All orgs cost tile are dollar figures that
+say so, and each names under itself what is not in it, in its own unit.
+
+**Where a unit comes from.** The first provider bills in dollars and its call object
+does not say so; its extractor writes `USD` beside any amount. A call record's `cost` is
+dollars unless the record carries `cost_currency`; a CSV map may send a column to it.
+Migration 0007 writes `USD` beside every cost already stored. A call with no cost has no
+unit. `sync::store`, the one way a call reaches the table, refuses a batch holding a
+cost with no unit or a unit that is not the shape above, before it writes any of it.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the bucket sums take every cost, whatever its unit | `a_total_is_in_one_unit_and_the_others_are_listed_beside_it` +2 |
+| 2 | `cost_other` selects with `!=` instead of `IS NOT` | `an_amount_with_no_unit_is_counted_and_never_summed` |
+| 3 | import leaves an amount with no unit as NULL | `a_record_with_a_cost_and_no_unit_is_in_the_formats_own_unit`, `an_export_keeps_the_unit` |
+| 4 | any three characters are a unit | `a_unit_that_is_not_a_code_is_refused_by_name` |
+| 5 | the org's dollar rate is over every priced call | `an_org_in_another_unit_has_no_dollar_figure_to_compare` +1 |
+| 6 | unit-less amounts are summed with each other | `an_amount_with_no_unit_is_counted_and_never_summed` |
+| 7 | the backfill needs a total (`AND` for `OR`) | `a_database_from_before_the_column_has_its_costs_in_dollars` |
+| 8 | the extractor writes `USD` on a call with no cost | `a_pulled_call_with_a_cost_is_in_dollars_and_one_without_has_no_unit` |
+| 9 | UI: an amount with no unit gets a `$` | `an amount with no unit is not given a dollar sign` |
+| 10 | UI: an org charged in euros is listed as unpriced | `an org charged in another unit is not in the dollar total, and is named with its own` |
+| 11 | UI: an org charged only in euros keeps a row on the dollar axis | `an org charged only in another unit has no bar on the dollar axis and is named under it` |
+
+**Verified:** `cargo test -q` 596 passed over 37 suites, clippy clean; `pnpm build`
+clean, `pnpm test` 104 passed over 11 files. Driven in a browser against a database made
+before the column (the migration ran on it: 173 stored costs became `USD`) with a fourth
+org imported in euros and credits: its dashboard, All orgs and Compare, light and dark,
+no console error and no failed request.
+
+**Learned:**
+- **The unit was always there; it was in the column's name for itself.** `cost` meant
+  dollars by contract ("a cost in a unit that is not US dollars does not go in `cost`"),
+  so writing `USD` beside the stored rows is recording the rule they were written under,
+  not guessing about them. The same reading is why a record with an amount and no
+  `cost_currency` is dollars: that is what the key has meant since S-102, and a file
+  written last month must still import as the same rows.
+- **NULL is not dollars, and `!=` thinks it is nothing.** `cost_currency != 'USD'` is
+  NULL for a NULL unit, so such a row would have been left out of the dollar sums and
+  out of the list of everything else — a cost on no chart and in no note. `IS NOT` keeps
+  it in the list, where it is counted and given no sum: two amounts with no stated unit
+  are not known to share one.
+- **Excluded from a sum is not the same as unpriced.** Three screens already had a
+  sentence for "no priced call"; an org charged in euros would have been handed it. It
+  gets its own: what it was charged, in its unit, and that it was neither added nor
+  converted.
+- **A shape, not a list.** `is_unit` takes three capitals or `credits`. A list of
+  currencies would be wrong the day a source bills in one that is not on it; no check at
+  all stores `usd`, `$` and `US dollars` as three units that never meet `USD`.
+- **The door found a caller on its first day.** `tests/doctor.rs` stored a cost with no
+  unit through `sync::store` and was refused by name. Fixtures that go around the door,
+  straight to `upsert_call`, still can: those rows are the unit-less ones the API counts
+  and does not sum.
+- **Credits per minute is a real figure and a strange one.** It is shown, because it is
+  the org's own rate in its own unit. It is on no axis, because the axis is dollars.
+
+**Not done:**
+- **No conversion, and no setting for a rate.** A typed-in rate is still an assumed one.
+- **No chart in another unit.** An org billed wholly in euros has an empty Cost chart
+  and a sentence saying what it cost. A chart per unit is a step of its own.
+- **The cost in the Calls-by-ended-group tooltip is dollars only and has no note of its
+  own.** The Cost card on the same screen carries it.
+- **Rules and the brain do not read cost**, so neither was touched.
+- **The table in "The normalised call record" still says `cost` is USD only.** It is
+  outside this step's entry; `docs/connectors.md` and the connector template carry the
+  new rule.
 
 ---
 

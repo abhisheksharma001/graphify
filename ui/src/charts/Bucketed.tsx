@@ -88,6 +88,7 @@ function Tip({ active, payload, measures, format }: TipProps) {
 export default function Bucketed({
   title,
   sub,
+  note,
   buckets,
   bucketSize,
   stale,
@@ -98,6 +99,8 @@ export default function Bucketed({
 }: {
   title: string
   sub?: string
+  /** Passed to the panel: what this chart cannot show, and why. */
+  note?: string
   buckets: Series[]
   bucketSize: string
   stale: boolean
@@ -125,6 +128,7 @@ export default function Bucketed({
     <Panel
       title={title}
       sub={sub}
+      note={note}
       stale={stale}
       table={<Table rows={rows} measures={measures} format={format} />}
     >

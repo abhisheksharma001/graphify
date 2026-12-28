@@ -92,6 +92,10 @@ more than five minutes in the future is refused, and the file with it: retention
 could never reach it. The full key
 list is in `docs/spec.md` under S-102.
 
+`cost` is in US dollars unless the record says otherwise with `cost_currency` — an
+ISO 4217 code in capitals (`"EUR"`) or `"credits"`. An amount is shown in the unit
+it came in and is never converted; costs in different units are never added together.
+
 A spreadsheet export works too, once you have said which column is which:
 
     graphify import --org my-agent --create --csv calls.csv --map map.json

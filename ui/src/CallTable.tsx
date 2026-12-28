@@ -10,7 +10,8 @@
 import { useState } from 'react'
 import type { Call } from './api'
 import CallDrawer from './CallDrawer'
-import { DASH, full, money, seconds, tools, yesNo } from './format'
+import { DASH, full, seconds, tools, yesNo } from './format'
+import { amount } from './money'
 import { colour, display } from './groups'
 import { callsPdf } from './pdf'
 import type { Pair } from './pdf'
@@ -51,6 +52,7 @@ export default function CallTable({
             <thead>
               <tr>
                 <th>Started</th>
+                <th className="name">Source</th>
                 <th className="name">Assistant</th>
                 <th>Duration</th>
                 <th className="ended">Ended</th>
@@ -69,6 +71,7 @@ export default function CallTable({
                       {row.created_at ? full.format(new Date(row.created_at)) : DASH}
                     </button>
                   </td>
+                  <td className="name">{row.provider ?? DASH}</td>
                   <td className="name">{row.assistant_name ?? row.assistant_id ?? DASH}</td>
                   <td>{seconds(row.duration_s)}</td>
                   {/* The swatch carries the group; the words carry the reason. Text never
@@ -90,7 +93,7 @@ export default function CallTable({
                   </td>
                   <td>{tools(row.tool_calls, row.tool_failures)}</td>
                   <td>{yesNo(row.transferred)}</td>
-                  <td>{money(row.cost)}</td>
+                  <td>{amount(row.cost, row.cost_currency)}</td>
                 </tr>
               ))}
             </tbody>

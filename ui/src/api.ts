@@ -15,6 +15,8 @@ import type { TimelineEvent } from './timeline'
  *
  * `dropped` is how many the engine could not keep. It is on the screen for the same reason
  * it is in the response: a bound that loses things quietly is the bug, not the fix. */
+import type { OtherCost } from './money'
+
 export type Notice = { at: string; text: string }
 export type Notices = { notices: Notice[]; dropped: number }
 
@@ -129,6 +131,10 @@ export type Stats = {
   success_eval_counts: Record<string, number>
   structured_fields: StructuredField[]
   totals: Totals
+  /** What the selection cost in anything but US dollars, one entry per unit. None of it
+   * is in `totals`, a bucket or an assistant's row: those are sums, and a sum has one
+   * unit. Empty when every priced call was in dollars. */
+  cost_other: OtherCost[]
 }
 
 /** One bucket of a numeric structured key, on the same axis as `per_bucket`. */
@@ -256,6 +262,9 @@ export type Call = {
   /** Whose call it is. An id names a call only inside an org: two orgs may hold the same
    * one, so the pair is what a row is keyed by and what the drawer asks for. */
   org_id: number | null
+  /** Which source the call's org is on. The org's fact, on the row so a list across orgs
+   * can say where each call came from. */
+  provider: string | null
   created_at: string | null
   assistant_id: string | null
   assistant_name: string | null
@@ -263,6 +272,8 @@ export type Call = {
   ended_reason: string | null
   ended_group: string | null
   cost: number | null
+  /** The unit `cost` is in: `USD`, another ISO 4217 code, or `credits`. Null with no cost. */
+  cost_currency: string | null
   transferred: boolean | null
   tool_calls: number | null
   tool_failures: number | null
@@ -306,6 +317,51 @@ export type CallDetail = Call & {
    * one. */
   timeline: TimelineEvent[]
 }
+
+/** One org's cost in one unit that is not US dollars, with its own rate (S-144). */
+export type UnitCost = OtherCost & {
+  cost_per_minute: number | null
+  priced_calls: number
+  priced_minutes: number | null
+}
+
+/** One org's calls over the compared window, summarised (S-141). Counts are counts;
+ * everything measured is null until a call contributed to it, and each rate carries the
+ * number of calls it was taken over. Nothing here is a figure across orgs. */
+export type OrgSummary = {
+  org_id: number
+  name: string
+  provider: string
+  calls: number
+  by_ended_group: Record<string, number>
+  latency_p50: number | null
+  latency_p95: number | null
+  cost: number | null
+  /** Over the calls that reported both a cost and a duration, and no others. */
+  cost_per_minute: number | null
+  priced_calls: number
+  priced_minutes: number | null
+  /** The org's costs in each unit that is not US dollars, each in its own unit. `cost`
+   * and `cost_per_minute` above are dollars only and never include these. */
+  cost_other: UnitCost[]
+  transfers: number | null
+  /** Calls that said either way. The rate's denominator. */
+  transfer_known: number
+  transfer_rate: number | null
+  /** The newest call stored for the org, in or out of the window. Null when it has none. */
+  newest_call: string | null
+  /** Calls per bucket over the window. Every org's buckets are the same size and start
+   * on the same instants; an org with no bucket for an instant had no calls in it. */
+  per_bucket: { bucket: string; calls: number }[]
+}
+
+export type Comparison = {
+  /** `1h` or `1d`, for every org. */
+  bucket_size: string
+  orgs: OrgSummary[]
+}
+
+export const compare = (params: URLSearchParams) => get<Comparison>('/api/compare', params)
 
 export const stats = (params: URLSearchParams) => get<Stats>('/api/stats', params)
 

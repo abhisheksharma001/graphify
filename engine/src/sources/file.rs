@@ -64,6 +64,7 @@ const REPORTS: &[Field] = &[
     Field::RecordingUrl,
     Field::Slim,
     Field::TurnLatenciesMs,
+    Field::CostCurrency,
 ];
 
 pub struct File;

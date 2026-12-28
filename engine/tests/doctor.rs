@@ -98,6 +98,7 @@ fn it_reports_each_org_as_stored() {
         vec![graphify::source::Record {
             call: Call {
                 cost: Some(0.5),
+                cost_currency: Some("USD".into()),
                 duration_s: Some(0.0),
                 ..call("c1", acme)
             },

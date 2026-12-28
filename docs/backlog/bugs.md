@@ -152,3 +152,9 @@ much clock skew to allow), which is not a CSV's to decide. No step yet. ·
 Fixed by S-138: refused, not clamped, for every source, in `sync::store` — a pull reports
 how many it did not store and an import refuses the whole file — with a stated allowance
 of five minutes (`sync::MAX_CLOCK_SKEW_S`). Rows stored before the fix are not swept.
+
+2026-12-28 · `engine/tests/export.rs::an_export_imports_back_as_the_same_rows` is
+suspected flaky · Seen failing 2 of 200 isolated runs while S-144 was built, on the
+comparison of `tool_calls` in rowid order; 6 further isolated runs on the merged tree and
+every full-suite run since were green. · Not reproduced on the base branch, so whether the
+test or the export's ordering is at fault is not known. · Not fixed. No step yet.
