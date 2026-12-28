@@ -8822,9 +8822,81 @@ suite** (`#[path]` from `engine/tests/conformance.rs`), so it cannot rot.
   that exist; the first real third one will find what it left out.
 ### S-162 — Releases ☐
 Tagged builds: binaries per platform and a container image, from CI.
-### S-163 — `graphify demo` `[Rust]` ☐
+### S-163 — `graphify demo` `[Rust]` ☑
 **Depends on:** S-102. A synthetic, clearly labelled dataset imported into a `demo` org,
 so the dashboard can be seen with no key.
+
+**Files (as built):** `engine/src/demo.rs` (new), `engine/src/lib.rs` (one line),
+`engine/src/cli.rs` (the `Demo` variant and a four-line arm), `engine/tests/demo.rs` (new,
+12 tests), `README.md` ("See it with no key"). No dependency, no migration, no UI change.
+
+**What it does.** `graphify demo` builds 240 call records v1 in memory and hands them to
+`import::run` — the same door a real file uses — into a `file` org called `demo`, created
+if absent. It owns no way of writing a row, so it inherits the import's refusals: no
+request, no key, no model, all-or-nothing, the same retention, rules re-run for free.
+- **Labelled four ways**, because any one can be the only thing on screen: ids
+  `synthetic-0001…`, assistants `synthetic-front-desk` / `synthetic-after-hours`, every
+  summary opening "Synthetic call (graphify demo):", and `structured.synthetic = true`.
+  The command's own output says "synthetic … about no real call and no real person".
+- **Deliberately incomplete.** About a third of the calls belong to an assistant that
+  reports when a call was, how it ended and what was said, and nothing else; one full call
+  in eight has no cost; a few have no ended reason. Each of those is a key left out of the
+  record — never a 0, a `null` or an empty string. The one zero is an empty `tool_calls`
+  list, which is a statement.
+- **No recording URL at all.** A made-up link is a link to something.
+- **Dated back from the clock** over 12 days, newest 30 minutes ago, so the import that
+  writes it purges none of it. It then ages out like anything else; re-running replaces
+  all 240 (same ids) with calls dated from now.
+- **Deterministic**: a fixed sequence, no randomness. Same clock, same calls.
+- **Never among real calls.** An existing `demo` org holding any call whose id does not
+  start `synthetic-` is refused, with nothing written. The ended reasons are this file's
+  own words (`caller_hung_up`, `transfer_failed` …), not any platform's.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the thin assistant writes `"cost": 0.0` | `no_number_in_the_demo_is_a_zero_standing_in_for_nothing`, `the_stored_demo_has_nulls_where_nothing_was_reported_and_no_zeros` |
+| 2 | a missing value written as `null` instead of left out | `no_number_in_the_demo_is_a_zero_standing_in_for_nothing` |
+| 3 | the foreign-calls refusal removed | `an_org_called_demo_that_holds_other_calls_is_left_alone` |
+| 4 | the span set to 20 days | `the_demo_lands_in_a_file_org_of_its_own_and_survives_retention` (+3) |
+| 5 | the summary not labelled | `every_call_says_it_is_synthetic` |
+| 6 | the ids not labelled | `every_call_says_it_is_synthetic` (+3) |
+| 7 | the command's output does not say synthetic | `the_command_says_so_too` |
+| 8 | a recording URL invented | `every_call_says_it_is_synthetic`, `the_stored_demo_has_nulls…` |
+| 9 | `demo.rs` names an HTTP client | `only_a_named_connector_reaches_out` (the existing guard, unedited) |
+
+**Verified:** `cargo test -q` 475 passed over 27 suites; `cargo clippy --all-targets --
+-D warnings` clean. By hand: `graphify demo` into an empty database, then `graphify serve
+--no-open` — `GET /api/orgs` lists `demo` as a `file` org and `GET /api/stats?org=1`
+returns its calls in seven ended groups and twelve daily buckets, with `cost_analysis`,
+`cached_tokens` and the four component latencies `null`, not 0. Brain and UI untouched.
+
+**Learned:**
+- **(a) A demo is the place a zero is most tempting**, because a chart with a hole in it
+  looks broken and a demo wants to look finished. The dataset is built the other way
+  round: the hole is the thing being demonstrated, and two tests — one over the records,
+  one over the stored rows — would go red on the first `0.0` put there to tidy it up.
+- **(b) Going through the import was worth more than the lines it saved.** Every refusal
+  the import has is one this step did not have to write or test again, and
+  `every_demo_record_is_a_valid_call_record` means the demo doubles as 240 examples of
+  the format that cannot fall out of date with it.
+- **(c) "Clearly labelled" has to survive being looked at one field at a time.** The call
+  table shows an id, a chart shows an assistant, the drawer shows a summary. A label in
+  one of them is a label most views do not show.
+- **(d) The first draft's days were flat** — nineteen to twenty-three calls a day, a line
+  chart of nothing. Gaps now come in busy and quiet stretches (13 to 28 a day).
+
+**Not done:**
+- **The UI does not know the org is synthetic.** There is no banner; the label is in the
+  data and in the org's name. A banner needs the API to say so, which is a column on
+  `orgs` — WS-A's table.
+- **No assistants or tools rows** are written for the demo org (the import writes
+  none), so charts keyed on assistant show the `synthetic-…` ids rather than names.
+- **No demo patterns.** The transcripts are written so a rule over "speak to a person" or
+  a failed `bookAppointment` would match, but no pattern is created: that takes the brain.
+- **`--org`, `--calls`, a seed**: none. One org, one size, one dataset.
+- The dashboard was not opened in a browser for this step; the API was read with curl.
 ### S-164 — `graphify doctor` `[Rust]` ☐
 Per org: provider, key present, last sync, rows, what the source cannot report.
 

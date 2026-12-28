@@ -51,6 +51,19 @@ Creating a pattern from plain English also needs the Python brain
 `PATH` or named by `GRAPHIFY_BRAIN`) and a model key, and always shows a cost and
 waits for a go before it calls a model.
 
+## See it with no key
+
+    graphify demo
+    graphify serve
+
+`graphify demo` fills an org called `demo` with 240 **synthetic** calls: made up by
+graphify, about no real call and no real person, every id starting `synthetic-`.
+It makes no network request and calls no model. Some values are left out on
+purpose — one of the two made-up assistants reports no cost, latency or tool
+calls — so you can see how a value nobody reported reads: "—", never 0. The calls
+age out under the same 14-day retention as real ones; run it again to refresh
+them. It refuses to write into a `demo` org that holds calls it did not make.
+
 ## Import a file of calls
 
 No Vapi key, or calls from somewhere else? Any calls will do. Write one JSON object per call — a JSON array or
