@@ -12,6 +12,7 @@ const INIT: &str = include_str!("../migrations/0001_init.sql");
 const GLOBAL_SECRETS: &str = include_str!("../migrations/0002_global_secrets.sql");
 const JOBS_ORG: &str = include_str!("../migrations/0003_jobs_org.sql");
 const JOBS_NOTE: &str = include_str!("../migrations/0004_jobs_note.sql");
+const CALL_ORG_KEY: &str = include_str!("../migrations/0005_call_org_key.sql");
 
 /// How long an open connection waits for another one to let go before giving up. Long
 /// enough to cover any statement this file runs; short enough that a genuinely stuck
@@ -280,6 +281,7 @@ impl Db {
             M::up(GLOBAL_SECRETS),
             M::up(JOBS_ORG),
             M::up(JOBS_NOTE),
+            M::up(CALL_ORG_KEY),
         ])
             .to_latest(&mut conn)
             .context("running migrations")?;
@@ -317,15 +319,6 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Which org holds the call with this id, if any does. `calls.id` is a key on its own
-    /// (until S-104), so a write under an id another org holds would move that org's row.
-    pub fn call_org(&self, id: &str) -> Result<Option<i64>> {
-        Ok(self
-            .conn
-            .query_row("SELECT org_id FROM calls WHERE id = ?1", params![id], |r| r.get(0))
-            .optional()?)
-    }
-
     pub fn list_orgs(&self) -> Result<Vec<Org>> {
         let mut stmt = self
             .conn
@@ -334,8 +327,10 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Insert the call, or overwrite it wholesale if the id is already stored.
-    /// `INSERT OR REPLACE` is safe here because nothing references `calls` by foreign key.
+    /// Insert the call, or overwrite it wholesale if this org already stores the id.
+    /// `INSERT OR REPLACE` is safe here because nothing references `calls` by foreign key,
+    /// and since S-104 the key it replaces on is `(org_id, id)`: another org's call with the
+    /// same id is another row and is left exactly as it was.
     pub fn upsert_call(&self, c: &Call) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO calls (
@@ -408,17 +403,27 @@ impl Db {
     }
 
     /// Swap a call's tool rows for `rows`, atomically. A re-sync must not double them up.
-    pub fn replace_tool_calls(&mut self, call_id: &str, rows: &[ToolCall]) -> Result<()> {
+    /// The call is named by its org and its id, which is what it takes to name one (S-104).
+    pub fn replace_tool_calls(
+        &mut self,
+        org_id: i64,
+        call_id: &str,
+        rows: &[ToolCall],
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM tool_calls WHERE call_id = ?1", params![call_id])?;
+        tx.execute(
+            "DELETE FROM tool_calls WHERE org_id = ?1 AND call_id = ?2",
+            params![org_id, call_id],
+        )?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO tool_calls
-                    (call_id, name, seconds_from_start, failed, arguments, result_excerpt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    (org_id, call_id, name, seconds_from_start, failed, arguments, result_excerpt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for t in rows {
                 stmt.execute(params![
+                    org_id,
                     call_id,
                     t.name,
                     t.seconds_from_start,
@@ -678,9 +683,18 @@ impl Db {
                 params![org_id, max],
             )?;
         }
+        // An orphan is a row whose own org no longer holds its call (S-104). Matching on
+        // the id alone would let another org's call with the same id keep this one's words
+        // alive. `NOT EXISTS`, so a row with no org at all — one that predates the column
+        // and had no call to take an org from — matches nothing and goes too.
         for table in CALL_CHILDREN {
             tx.execute(
-                &format!("DELETE FROM {table} WHERE call_id NOT IN (SELECT id FROM calls)"),
+                &format!(
+                    "DELETE FROM {table}
+                      WHERE NOT EXISTS (SELECT 1 FROM calls c
+                                         WHERE c.org_id = {table}.org_id
+                                           AND c.id = {table}.call_id)"
+                ),
                 [],
             )?;
         }
@@ -987,9 +1001,10 @@ impl Db {
             params![pattern_id],
         )?;
         {
+            // The org is the pattern's own: a pattern only ever matches its org's calls.
             let mut stmt = tx.prepare(
-                "INSERT INTO pattern_matches (pattern_id, call_id, source)
-                 VALUES (?1, ?2, 'rule')",
+                "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source)
+                 VALUES (?1, (SELECT org_id FROM patterns WHERE id = ?1), ?2, 'rule')",
             )?;
             for id in call_ids {
                 stmt.execute(params![pattern_id, id])?;

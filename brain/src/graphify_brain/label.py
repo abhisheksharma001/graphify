@@ -115,6 +115,10 @@ class Job:
     pattern_id: int | None
     calls: list[Call]
     no_transcript: list[str]
+    org_id: int | None = None
+    """Whose calls these are. An id names a call only inside an org (`engine/migrations/
+    0005_call_org_key.sql`), so the engine always says; `None` is a caller that predates
+    that and is answered only while every id it names belongs to one org."""
 
 
 def client() -> Any:
@@ -172,7 +176,7 @@ def prepare(payload: Any, conn: Any) -> Job:
         payload,
         "label",
         required={"criterion", "plan", "call_ids", "model", "max_usd"},
-        optional={"batch_size", "pattern_id"},
+        optional={"batch_size", "pattern_id", "org_id"},
     )
     # `baml_client` is generated, so it is imported inside the function for the reason
     # given in `plan.client`.
@@ -184,9 +188,14 @@ def prepare(payload: Any, conn: Any) -> Job:
     batch_size = _batch_size(payload.get("batch_size", DEFAULT_BATCH))
     max_usd = _max_usd(payload["max_usd"])
     pattern_id = _pattern_id(payload.get("pattern_id"))
+    org_id = _org_id(payload.get("org_id"), "label")
+    if pattern_id is not None and org_id is None:
+        # A label is stored against its org as well as its pattern, and a row that did
+        # not say whose call it was about would be swept as an orphan by the next purge.
+        raise ValueError("label: a pattern_id needs an org_id, so the labels it stores say whose calls they are")
     ids = _call_ids(payload["call_ids"])
 
-    rows = _read_calls(conn, ids)
+    rows = _read_calls(conn, ids, org_id)
     if missing := [i for i in ids if i not in rows]:
         # Refused, not skipped. S-24 divides by the number of labels to get an agreement
         # figure; labelling forty-four of the forty-five calls somebody asked about would
@@ -196,7 +205,7 @@ def prepare(payload: Any, conn: Any) -> Job:
             f"the first is {missing[0]}"
         )
 
-    called, failed = _read_tools(conn, ids)
+    called, failed = _read_tools(conn, ids, org_id)
     calls, no_transcript = [], []
     for i in ids:
         row = rows[i]
@@ -212,7 +221,7 @@ def prepare(payload: Any, conn: Any) -> Job:
     if not calls:
         raise ValueError("label: none of these calls has a transcript, so there is nothing to read")
 
-    return Job(criterion, plan, plan.model_dump_json(), model, batch_size, max_usd, pattern_id, calls, no_transcript)
+    return Job(criterion, plan, plan.model_dump_json(), model, batch_size, max_usd, pattern_id, calls, no_transcript, org_id)
 
 
 def batches(job: Job) -> list[list[Call]]:
@@ -312,7 +321,7 @@ def _label(job: Job, conn: Any, stderr: TextIO) -> dict[str, Any]:
             # Written before the next wave is sent, and written even when this one failed.
             # A provider that falls over on the seventh batch must not throw away the six
             # that were already paid for.
-            _write(conn, job.pattern_id, fresh)
+            _write(conn, job.pattern_id, job.org_id, fresh)
             labels.extend(fresh)
             done += len(fits)
             print(f"PROGRESS {done}/{len(sending)}", file=stderr, flush=True)
@@ -414,7 +423,7 @@ def _attach(batch: Sequence[Call], got: Sequence[Any]) -> tuple[list[dict[str, A
     return labelled, [c.id for c in by_n.values()]
 
 
-def _write(conn: Any, pattern_id: int | None, labels: Sequence[dict[str, Any]]) -> None:
+def _write(conn: Any, pattern_id: int | None, org_id: int | None, labels: Sequence[dict[str, Any]]) -> None:
     """Store this wave's labels, when there is a pattern to store them against.
 
     `pattern_id` is optional because in the wizard there is not one yet: S-24 writes the
@@ -426,9 +435,9 @@ def _write(conn: Any, pattern_id: int | None, labels: Sequence[dict[str, Any]]) 
     if pattern_id is None or not labels:
         return
     conn.executemany(
-        "INSERT INTO pattern_labels (pattern_id, call_id, llm_match, rule_match, evidence) "
-        "VALUES (?, ?, ?, NULL, ?)",
-        [(pattern_id, x["call_id"], int(x["match"]), x["evidence"]) for x in labels],
+        "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, rule_match, evidence) "
+        "VALUES (?, ?, ?, ?, NULL, ?)",
+        [(pattern_id, org_id, x["call_id"], int(x["match"]), x["evidence"]) for x in labels],
     )
     conn.commit()
 
@@ -460,28 +469,54 @@ def _result(
 # --- reading the calls ----------------------------------------------------------------
 
 
-def _read_calls(conn: Any, ids: Sequence[str]) -> dict[str, Any]:
-    """The columns a labeller needs: what was said, and what the system recorded."""
-    rows = {}
+def in_org(org_id: int | None, column: str = "org_id") -> tuple[str, list[Any]]:
+    """The clause that keeps a read by call id inside one org, and its argument.
+
+    Public because `ask` and `synthesize` read calls by id too and owe the same clause.
+    Nothing when the caller named no org: `_read_calls` is what makes that safe, by
+    refusing an id that more than one org holds.
+    """
+    return ("", []) if org_id is None else (f" AND {column} = ?", [org_id])
+
+
+def _read_calls(conn: Any, ids: Sequence[str], org_id: int | None = None) -> dict[str, Any]:
+    """The columns a labeller needs: what was said, and what the system recorded.
+
+    One org's calls. An id is a call only inside an org, so two orgs may hold the same
+    one, and reading by id alone would hand a model one client's transcript under another
+    client's question. With an org the read is that org's; without one it is refused the
+    moment an id turns out to have two holders, rather than answered with whichever row
+    came back last.
+    """
+    scope, scoped = in_org(org_id)
+    rows: dict[str, Any] = {}
     for chunk in _chunks(ids, SQL_VARS):
         found = conn.execute(
             "SELECT id, transcript, duration_s, ended_reason, ended_group, transferred, "
-            f"tool_calls, tool_failures FROM calls WHERE id IN ({_marks(chunk)})",
-            list(chunk),
+            f"tool_calls, tool_failures FROM calls WHERE id IN ({_marks(chunk)}){scope}",
+            [*chunk, *scoped],
         )
         for row in found:
+            if row["id"] in rows:
+                raise ValueError(
+                    f"call id {row['id']} is held by more than one org; "
+                    "the request must say which with org_id"
+                )
             rows[row["id"]] = row
     return rows
 
 
-def _read_tools(conn: Any, ids: Sequence[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+def _read_tools(
+    conn: Any, ids: Sequence[str], org_id: int | None = None
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """Which tools ran on each call, and which of them failed, by name."""
+    scope, scoped = in_org(org_id)
     called: dict[str, list[str]] = defaultdict(list)
     failed: dict[str, list[str]] = defaultdict(list)
     for chunk in _chunks(ids, SQL_VARS):
         found = conn.execute(
-            f"SELECT call_id, name, failed FROM tool_calls WHERE call_id IN ({_marks(chunk)})",
-            list(chunk),
+            f"SELECT call_id, name, failed FROM tool_calls WHERE call_id IN ({_marks(chunk)}){scope}",
+            [*chunk, *scoped],
         )
         for row in found:
             called[row["call_id"]].append(row["name"])
@@ -543,6 +578,14 @@ def _max_usd(value: Any, name: str = "label") -> float:
         # "must not exceed max_usd" means nothing when there is no max_usd.
         raise ValueError(f"{name}: max_usd must be a positive number, not {value!r}")
     return float(value)
+
+
+def _org_id(value: Any, name: str) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{name}: org_id must be a whole number, not {value!r}")
+    return value
 
 
 def _pattern_id(value: Any) -> int | None:

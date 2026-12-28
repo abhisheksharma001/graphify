@@ -49,10 +49,13 @@ function turns(transcript: string): Turn[] {
 const at = (v: number | null) => (v === null ? DASH : `t+${v.toFixed(1)}s`)
 
 export default function CallDrawer({
+  org,
   id,
   onClose,
   onError,
 }: {
+  /** Whose call. The engine refuses to guess between two orgs that hold the same id. */
+  org: number | null
   id: string
   onClose: () => void
   onError: (e: unknown) => void
@@ -76,7 +79,7 @@ export default function CallDrawer({
   useEffect(() => {
     let live = true
     api
-      .call(id)
+      .call(org, id)
       .then((c) => live && setCall(c))
       .catch((e: unknown) => {
         if (!live) return
@@ -86,7 +89,7 @@ export default function CallDrawer({
     return () => {
       live = false
     }
-  }, [id, onError])
+  }, [org, id, onError])
 
   return (
     <dialog

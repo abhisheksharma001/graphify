@@ -514,7 +514,7 @@ fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
     // otherwise a thousand round trips to answer a question about a handful of them.
     let mut stmt = conn.prepare(
         "SELECT t.call_id, t.name, t.failed
-           FROM tool_calls t JOIN calls c ON c.id = t.call_id
+           FROM tool_calls t JOIN calls c ON c.org_id = t.org_id AND c.id = t.call_id
           WHERE c.org_id = ?1",
     )?;
     let rows = stmt.query_map([org_id], |r| {

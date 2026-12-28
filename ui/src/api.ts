@@ -221,6 +221,9 @@ export const assistants = (org: number | null) =>
  * priced has no cost — not a cost of zero — and the table has to be able to say so. */
 export type Call = {
   id: string
+  /** Whose call it is. An id names a call only inside an org: two orgs may hold the same
+   * one, so the pair is what a row is keyed by and what the drawer asks for. */
+  org_id: number | null
   created_at: string | null
   assistant_id: string | null
   assistant_name: string | null
@@ -272,7 +275,11 @@ export const stats = (params: URLSearchParams) => get<Stats>('/api/stats', param
 
 export const calls = (params: URLSearchParams) => get<Call[]>('/api/calls', params)
 
-export const call = (id: string) => get<CallDetail>(`/api/calls/${encodeURIComponent(id)}`)
+export const call = (org: number | null, id: string) =>
+  get<CallDetail>(
+    `/api/calls/${encodeURIComponent(id)}`,
+    new URLSearchParams(org == null ? {} : { org: String(org) }),
+  )
 
 const forOrg = (org: number) => new URLSearchParams({ org: String(org) })
 

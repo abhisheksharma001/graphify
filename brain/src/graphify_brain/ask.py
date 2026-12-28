@@ -42,6 +42,7 @@ from graphify_brain.label import (
     Call,
     _facts,
     _max_usd,
+    _org_id,
     _read_calls,
     _read_tools,
 )
@@ -119,15 +120,17 @@ def prepare(payload: Any, conn: Any) -> Job:
         payload,
         "ask",
         required={"question", "stats", "model", "call_ids", "max_usd"},
-        optional=set(),
+        # Whose calls the ids are. The engine always says; see `label._read_calls`.
+        optional={"org_id"},
     )
     question = required_text(payload, "question")
     stats = _stats(payload["stats"])
     model = cost.model_name(payload["model"], "ask")
     max_usd = _max_usd(payload["max_usd"], "ask")
     ids = _call_ids(payload["call_ids"])
+    org_id = _org_id(payload.get("org_id"), "ask")
 
-    rows = _read_calls(conn, ids)
+    rows = _read_calls(conn, ids, org_id)
     if missing := [i for i in ids if i not in rows]:
         # Refused rather than skipped, as in `label`: the engine priced this question
         # against a named set of calls, and answering it over a smaller one would be an
@@ -137,7 +140,7 @@ def prepare(payload: Any, conn: Any) -> Job:
             f"the first is {missing[0]}"
         )
 
-    called, failed = _read_tools(conn, ids)
+    called, failed = _read_tools(conn, ids, org_id)
     calls, no_transcript = [], []
     for i in ids:
         row = rows[i]

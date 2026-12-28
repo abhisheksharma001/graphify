@@ -130,7 +130,7 @@ def prepare(payload: Any, conn: Any) -> Job:
     labels = _labels(payload["labels"])
 
     ids = [x["call_id"] for x in labels]
-    subjects = _subjects(conn, ids)
+    subjects = _subjects(conn, ids, org_id)
     if missing := [i for i in ids if i not in subjects]:
         raise ValueError(
             f"synthesize: {len(missing)} of these labelled calls are not in the database, "
@@ -379,10 +379,17 @@ def _store(conn: Any, job: Job, rule: Any, chart: Any, scored: Scored) -> int:
     )
     pattern_id = cursor.lastrowid
     conn.executemany(
-        "INSERT INTO pattern_labels (pattern_id, call_id, llm_match, rule_match, evidence) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, rule_match, evidence) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
         [
-            (pattern_id, x["call_id"], int(x["match"]), int(x["call_id"] in scored.matched), x["evidence"])
+            (
+                pattern_id,
+                job.org_id,
+                x["call_id"],
+                int(x["match"]),
+                int(x["call_id"] in scored.matched),
+                x["evidence"],
+            )
             for x in job.labels
         ],
     )
@@ -398,20 +405,23 @@ def _now() -> str:
 # --- reading the calls ------------------------------------------------------------------
 
 
-def _subjects(conn: Any, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+def _subjects(conn: Any, ids: Sequence[str], org_id: int) -> dict[str, dict[str, Any]]:
     """The labelled calls in the shape `rule-check --calls` reads.
 
     Its own query rather than `label`'s, because it is its own projection: the labeller
     needed a sentence a model could read and this needs the fields a rule can ask about,
     with `tool_calls` as the pairs `engine/src/rules.rs` expects rather than two lists.
     """
-    from graphify_brain.label import SQL_VARS, _chunks, _marks
+    from graphify_brain.label import SQL_VARS, _chunks, _marks, in_org
 
+    # The pattern is being made for one org, and these are that org's calls: an id names
+    # a call only inside an org, and another org's call under the same id is not a subject.
+    scope, scoped = in_org(org_id)
     tools: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for chunk in _chunks(ids, SQL_VARS):
         for row in conn.execute(
-            f"SELECT call_id, name, failed FROM tool_calls WHERE call_id IN ({_marks(chunk)})",
-            list(chunk),
+            f"SELECT call_id, name, failed FROM tool_calls WHERE call_id IN ({_marks(chunk)}){scope}",
+            [*chunk, *scoped],
         ):
             tools[row["call_id"]].append(
                 {"name": row["name"], "failed": None if row["failed"] is None else bool(row["failed"])}
@@ -421,8 +431,8 @@ def _subjects(conn: Any, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
     for chunk in _chunks(ids, SQL_VARS):
         for row in conn.execute(
             "SELECT id, transcript, ended_reason, ended_group, transferred, duration_s "
-            f"FROM calls WHERE id IN ({_marks(chunk)})",
-            list(chunk),
+            f"FROM calls WHERE id IN ({_marks(chunk)}){scope}",
+            [*chunk, *scoped],
         ):
             subjects[row["id"]] = {
                 "id": row["id"],

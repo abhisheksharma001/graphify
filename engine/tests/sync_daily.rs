@@ -99,8 +99,8 @@ impl Fixture {
         self.db()
             .conn()
             .execute(
-                "INSERT INTO pattern_labels (pattern_id, call_id, llm_match, rule_match, evidence)
-                 VALUES (?1, ?2, ?3, NULL, 'read')",
+                "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
+                 VALUES (?1, 1, ?2, ?3, NULL, 'read')",
                 rusqlite::params![pattern, call, i64::from(matched)],
             )
             .unwrap();
@@ -379,7 +379,7 @@ fn a_rule_re_run_leaves_the_models_own_matches_alone() {
     f.db()
         .conn()
         .execute(
-            "INSERT INTO pattern_matches (pattern_id, call_id, source) VALUES (?1, 'c1', 'llm')",
+            "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source) VALUES (?1, 1, 'c1', 'llm')",
             rusqlite::params![p],
         )
         .unwrap();

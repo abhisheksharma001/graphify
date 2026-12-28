@@ -125,13 +125,6 @@ pub fn run(db: &mut Db, org: &str, text: &str, create: bool) -> Result<Report> {
         if !seen.insert(rec.call.id.clone()) {
             bail!("record {n}: id {:?} appears twice in this file", rec.call.id);
         }
-        let holder = db.call_org(&rec.call.id)?;
-        if holder.is_some() && holder != existing.as_ref().map(|o| o.id) {
-            bail!(
-                "record {n}: a call with id {:?} already belongs to another org",
-                rec.call.id
-            );
-        }
         records.push(rec);
     }
 

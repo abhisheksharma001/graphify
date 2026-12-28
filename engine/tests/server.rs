@@ -471,6 +471,123 @@ async fn testing_an_org_with_no_key_says_so() {
     assert!(body["error"].as_str().unwrap().contains("no Vapi key"));
 }
 
+// --- a call id belongs to its org (S-104) ----------------------------------------------
+
+/// Two orgs, each holding a call with the id `shared`, each with its own tool failure, its
+/// own match under its own pattern and its own quoted evidence. Org 1 is `acme`, the one
+/// every server here starts with; org 2 is `globex`.
+fn the_same_id_in_two_orgs(db: &mut Db, acme: i64) {
+    let globex = db.create_org("globex").unwrap();
+    for (org, summary, tool) in [(acme, "acme's call", "book"), (globex, "globex's call", "refund")] {
+        db.upsert_call(&Call {
+            id: "shared".into(),
+            org_id: org,
+            created_at: Some(minutes_ago(1)),
+            summary: Some(summary.into()),
+            tool_failures: Some(1),
+            ..Call::default()
+        })
+        .unwrap();
+        db.replace_tool_calls(
+            org,
+            "shared",
+            &[ToolCall { name: Some(tool.into()), failed: Some(true), ..ToolCall::default() }],
+        )
+        .unwrap();
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO patterns (id, org_id, name) VALUES ({org}, {org}, 'p{org}');
+                 INSERT INTO pattern_matches (pattern_id, org_id, call_id, source)
+                   VALUES ({org}, {org}, 'shared', 'llm');
+                 INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, evidence)
+                   VALUES ({org}, {org}, 'shared', 1, 'said in org {org}');"
+            ))
+            .unwrap();
+    }
+}
+
+/// The acceptance sentence, at the API: neither org's query sees the other's call.
+#[tokio::test]
+async fn neither_org_sees_the_others_call_of_the_same_id() {
+    let s = plain(the_same_id_in_two_orgs).await;
+
+    for (org, summary, tool, other_tool) in
+        [(1, "acme's call", "book", "refund"), (2, "globex's call", "refund", "book")]
+    {
+        let (_, list) = get(&s.url(&format!("/api/calls?org={org}"))).await;
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 1, "org {org} lists one call");
+        assert_eq!(list[0]["summary"], summary);
+
+        let (status, one) = get(&s.url(&format!("/api/calls/shared?org={org}"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(one["summary"], summary);
+        let tools: Vec<&str> = one["tool_call_rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(tools, vec![tool], "org {org}'s drawer shows org {org}'s tool calls");
+
+        let (_, stats) = get(&s.url(&format!("/api/stats?org={org}"))).await;
+        assert_eq!(stats["totals"]["calls"], 1);
+        assert_eq!(stats["tool_failures_by_name"][tool], 1);
+        assert_eq!(stats["tool_failures_by_name"][other_tool], Value::Null);
+
+        // The other org's pattern matched a call with this id. It did not match this call.
+        let other = 3 - org;
+        let (_, matched) = get(&s.url(&format!("/api/calls?org={org}&pattern={other}"))).await;
+        assert_eq!(matched.as_array().unwrap().len(), 0, "org {org} under pattern {other}");
+        let (_, own) = get(&s.url(&format!("/api/calls?org={org}&pattern={org}"))).await;
+        assert_eq!(own[0]["evidence"], format!("said in org {org}"));
+    }
+}
+
+/// With no org named, the selection spans both — and a pattern still matches only the call
+/// it matched, not every call that happens to share the id.
+#[tokio::test]
+async fn a_pattern_matches_its_own_orgs_call_even_when_the_selection_spans_orgs() {
+    let s = plain(the_same_id_in_two_orgs).await;
+
+    let (_, all) = get(&s.url("/api/calls")).await;
+    let (_, matched) = get(&s.url("/api/calls?pattern=1")).await;
+
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let matched = matched.as_array().unwrap();
+    assert_eq!(matched.len(), 1, "pattern 1 matched one call, in org 1");
+    assert_eq!(matched[0]["summary"], "acme's call");
+    assert_eq!(matched[0]["evidence"], "said in org 1");
+}
+
+/// An id alone names a call only while one org holds it. When two do, the drawer's route
+/// asks which rather than picking one: the wrong pick is another client's transcript.
+#[tokio::test]
+async fn one_call_by_id_alone_is_answered_only_when_one_org_holds_it() {
+    let s = plain(|db, org| {
+        the_same_id_in_two_orgs(db, org);
+        db.upsert_call(&Call {
+            id: "only-acme".into(),
+            org_id: org,
+            summary: Some("unambiguous".into()),
+            ..Call::default()
+        })
+        .unwrap();
+    })
+    .await;
+
+    let (status, body) = get(&s.url("/api/calls/shared")).await;
+    assert_eq!(status, 400);
+    let why = body["error"].as_str().unwrap();
+    assert!(why.contains("2 orgs") && why.contains("?org="), "{why}");
+
+    let (status, body) = get(&s.url("/api/calls/only-acme")).await;
+    assert_eq!((status, &body["summary"]), (200, &json!("unambiguous")));
+
+    let (status, _) = get(&s.url("/api/calls/only-acme?org=2")).await;
+    assert_eq!(status, 404, "the id exists, and not in the org that was asked about");
+}
+
 // --- an org says which provider it is (S-103) -----------------------------------------
 
 async fn send_json(http: &reqwest::Client, verb: Method, url: &str, body: Value) -> (u16, Value) {
@@ -706,6 +823,7 @@ async fn tool_failures_are_counted_by_name_and_only_when_they_failed() {
         })
         .unwrap();
         db.replace_tool_calls(
+            org,
             "c-1",
             &[
                 ToolCall {
@@ -992,6 +1110,7 @@ async fn a_call_carries_its_tool_rows_and_the_recording_url_but_no_audio() {
         })
         .unwrap();
         db.replace_tool_calls(
+            org,
             "c-1",
             &[ToolCall {
                 name: Some("lookup".into()),

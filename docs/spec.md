@@ -8476,7 +8476,7 @@ the refusal on `PUT /api/orgs/{id}`, the guard on "test connection"),
 - **No way to delete an org**, so a mis-created one stays. Not in any step.
 - **`secrets::env_var` still spells `"vapi" => "VAPI_API_KEY"`** (S-106).
 
-### S-104 — A call id belongs to its org `[Rust]` ☐
+### S-104 — A call id belongs to its org `[Rust]` ☑
 **PR:** one. **Depends on:** S-101. **Files:** `engine/migrations/0005_*.sql`,
 `engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`. **Today:** `calls.id`
 is the primary key alone and every child table keys on `call_id`. **Change:** primary key
@@ -8484,6 +8484,82 @@ is the primary key alone and every child table keys on `call_id`. **Change:** pr
 copies rows, verified by row counts before and after. **Acceptance:** WHEN two orgs hold a
 call with the same id THEN both rows exist and neither org's query sees the other's.
 **Must not:** lose a row in migration; widen a query across orgs.
+
+**Files (as built):** `engine/migrations/0005_call_org_key.sql` (new),
+`engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`, `engine/src/sync.rs`
+(one call site) — and four the register did not list, because the key reaches further than
+the engine: `engine/src/server.rs` and `engine/src/jobs.rs` (`/api/calls/{id}` takes
+`?org=`; label and synthesize requests are stamped with the request's org; ask carries
+it), `engine/src/import.rs` (S-102's refusal removed), the brain
+(`label.py`, `ask.py`, `synth.py`, `daily.py`), and the UI (`api.ts`, `CallTable.tsx`,
+`CallDrawer.tsx`). Tests: `engine/tests/db.rs` (+4), `server.rs` (+3), `rules.rs` (+1),
+`jobs.rs` (+1), `import.rs` (one rewritten), `brain/tests/test_schema.py` (new, 3),
+`test_label.py` (+5), `test_synth.py` (+1), `test_ask.py` (+1).
+
+**The migration.** `calls` is rebuilt with `PRIMARY KEY (org_id, id)`: same columns, same
+order, no column gains a NOT NULL, so the copy cannot refuse a row. The row count is taken
+before and compared after through a temp table with a `CHECK`; a mismatch fails the
+migration and rolls the file back to the schema it had. `tool_calls`, `pattern_labels`
+and `pattern_matches` gain `org_id` in place (`ADD COLUMN`, nothing copied): a tool call
+takes its call's org, a label or match takes its pattern's and falls back to its call's.
+A child whose call was already gone keeps a NULL org and is taken by the next purge, as it
+always would have been. Three `BEFORE INSERT` triggers refuse a child row with no org.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the tool-failure join in `queries.rs` on the id alone | `neither_org_sees_the_others_call_of_the_same_id` |
+| 2 | the purge's orphan sweep on the id alone | `a_purge_in_one_org_neither_takes_nor_is_stopped_by_anothers_call_of_the_same_id` |
+| 3 | the migration's copy drops one row | `a_database_from_before_the_key_changed_keeps_every_row` (`CHECK constraint failed: same = 1`, and the database does not open) |
+| 4 | the tool join in `rules.rs` on the id alone | `a_rule_reads_the_tool_calls_of_its_own_orgs_call_and_no_one_elses` |
+
+**Verified:** `cargo test -q` 452 passed over 24 suites, clippy clean; `uv run pytest -q`
+288 passed (278 before); `pnpm build` clean, `pnpm test` 61 passed.
+
+**Learned:**
+
+**(a) The key's biggest reader was not in the file list.** The brain reads calls by bare
+id in three commands (`label`, `ask`, `synthesize`), over a connection of its own. With
+the engine's half done and nothing else, two orgs holding one id meant a model was handed
+whichever org's transcript SQLite returned last — the Must-not ("widen a query across
+orgs") broken by the step that states it. The brain now reads `WHERE id IN (…) AND
+org_id = ?`, the engine always says which org, and a request that names none is answered
+only while every id in it has one holder; an id with two is refused in `prepare`, before
+a price is printed.
+
+**(b) The org a brain job reads is the URL's, not the body's.** `POST
+/api/patterns/label?org=1` with `"org_id": 99` in the body is stamped 1. Synthesize
+always carried `org_id` in its body and nothing compared it with the `?org=` the job was
+billed to; it is overwritten the same way now.
+
+**(c) `/api/calls/{id}` could not stay a one-argument question.** It takes `?org=`. Without
+it the id is looked up, and answered when exactly one org holds it — every existing
+caller, and every id a UUID-issuing provider hands out. When two do it is a 400 naming
+the fix, because the only other answers are "the first one" and "the last one" and each
+is another client's transcript half the time. The UI sends the row's org.
+
+**(d) NULL on a child means orphan, so a forgotten org had to be loud.** The purge deletes
+a child row whose own org no longer holds its call; `NOT EXISTS` makes a NULL org match
+nothing and go, which is right for the rows the migration could not place and would be
+silent data loss for a writer that forgot the column — a label that was paid for, deleted
+at the next sync. `ADD COLUMN` cannot be `NOT NULL` without a default, and a default org is
+the bug, so the refusal is a trigger. `brain/tests/test_schema.py` applies the engine's
+real migrations and writes through the brain's authorised connection, because every other
+brain test builds its tables by hand and would never have met one.
+
+**(e) S-102's refusal is gone, as S-102 said it would be.** An import whose id another org
+holds now lands beside it. `Db::call_org` had no other caller and was removed.
+
+**Not done:**
+- **`assistants.id` and `tools.id` are still keys on their own**, with the same
+  `INSERT OR REPLACE`. Two orgs with one assistant id move the row exactly as calls did.
+  The step names calls; this needs its own.
+- **The "Data model" block at the top of this file still shows the old key.** It is outside
+  this step's entry and was left for whoever owns that section.
+- **No real-brain run.** The engine↔brain contract change (`org_id` on label and ask) is
+  covered on each side by its own suite and by `test_schema.py`, not by a job that spawns
+  the real brain: that needs a model key.
 
 ### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☐
 **PR:** one. **Depends on:** S-101. **Files:** migration, `db.rs`, `queries.rs`,

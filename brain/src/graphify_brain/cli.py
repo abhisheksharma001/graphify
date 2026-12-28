@@ -126,7 +126,7 @@ def label(
     """Read calls and label them against a plan. Costs money; prints the price first.
 
     Input, on one line of stdin: `{criterion, plan, call_ids, model, max_usd,
-    batch_size?, pattern_id?}`. Then `ESTIMATE {usd}` on stdout, and — unless `--yes` —
+    batch_size?, pattern_id?, org_id?}`. Then `ESTIMATE {usd}` on stdout, and — unless `--yes` —
     `GO` on stdin before a single call is read. Output: the labels, what was not labelled
     and why, and what it actually cost.
     """
@@ -185,7 +185,7 @@ def daily(db: Path = LABEL_DB) -> None:
 def ask(db: Path = LABEL_DB) -> None:
     """Answer one question about a selection of calls. Costs money; prints the price first.
 
-    Input on stdin: `{question, stats, model, call_ids, max_usd}`. The engine builds the
+    Input on stdin: `{question, stats, model, call_ids, max_usd, org_id?}`. The engine builds the
     statistics and picks the calls — this reads their transcripts back and prices what it
     holds. Output: the answer as Markdown, what it cost, and which calls it read.
 

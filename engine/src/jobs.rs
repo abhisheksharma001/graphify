@@ -147,6 +147,12 @@ impl Kind {
     fn waits_for_go(self) -> bool {
         self == Kind::Label
     }
+
+    /// The kinds whose request names calls by id and comes from the browser. An id is a
+    /// call only inside an org (S-104), so the server stamps the request's org on these.
+    pub fn reads_calls_by_id(self) -> bool {
+        matches!(self, Kind::Label | Kind::Synthesize)
+    }
 }
 
 /// What a parked job was told. There are two ways for a person to answer a price, and

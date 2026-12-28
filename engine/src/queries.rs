@@ -301,7 +301,10 @@ fn selection(f: &Filters, floor: Option<&str>, limit: i64) -> (String, Vec<Sql>)
     let matched = match f.pattern {
         Some(id) => {
             params.push(Sql::Integer(id));
-            " WHERE id IN (SELECT call_id FROM pattern_matches WHERE pattern_id = ?)"
+            // The pair, not the id: a selection with no org filter spans orgs, and another
+            // org's call with a matched call's id is not a match (S-104).
+            " WHERE (org_id, id) IN
+                    (SELECT org_id, call_id FROM pattern_matches WHERE pattern_id = ?)"
         }
         None => "",
     };
@@ -383,7 +386,8 @@ pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let evidence = match f.pattern {
         Some(id) => {
             params.push(Sql::Integer(id));
-            "LEFT JOIN pattern_labels l ON l.call_id = sel.id AND l.pattern_id = ?"
+            "LEFT JOIN pattern_labels l
+                    ON l.org_id = sel.org_id AND l.call_id = sel.id AND l.pattern_id = ?"
         }
         None => "",
     };
@@ -417,7 +421,7 @@ pub fn pattern_counts(db: &Db, f: &Filters) -> Result<BTreeMap<i64, i64>> {
     let (cte, params) = selection(f, floor.as_deref(), limit);
     let sql = format!(
         "{cte} SELECT m.pattern_id, count(DISTINCT m.call_id)
-           FROM pattern_matches m JOIN sel ON sel.id = m.call_id
+           FROM pattern_matches m JOIN sel ON sel.org_id = m.org_id AND sel.id = m.call_id
           GROUP BY m.pattern_id"
     );
     let conn = db.conn();
@@ -503,7 +507,19 @@ pub struct CallDetail {
     pub tool_call_rows: Vec<ToolCallRow>,
 }
 
-pub fn call(db: &Db, id: &str) -> Result<Option<CallDetail>> {
+/// How many orgs hold a call with this id. More than one is possible since S-104, and is
+/// why one call is named by its org as well.
+pub fn orgs_holding(db: &Db, id: &str) -> Result<Vec<i64>> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT org_id FROM calls WHERE id = ?1 ORDER BY org_id")?;
+    let rows = stmt.query_map([id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// One org's call. The id alone does not name a call (S-104): two orgs may hold the same
+/// one, and the answer to "call X" must never be the other org's.
+pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
     let conn = db.conn();
     let found = conn
         .query_row(
@@ -515,9 +531,9 @@ pub fn call(db: &Db, id: &str) -> Result<Option<CallDetail>> {
                         sel.structured, sel.slim
                    FROM calls sel
                    LEFT JOIN assistants a ON a.id = sel.assistant_id
-                  WHERE sel.id = ?1"
+                  WHERE sel.org_id = ?1 AND sel.id = ?2"
             ),
-            [id],
+            rusqlite::params![org_id, id],
             |r| {
                 Ok(CallDetail {
                     row: call_row(r)?,
@@ -548,9 +564,9 @@ pub fn call(db: &Db, id: &str) -> Result<Option<CallDetail>> {
     };
     let mut stmt = conn.prepare(
         "SELECT name, seconds_from_start, failed, arguments, result_excerpt
-           FROM tool_calls WHERE call_id = ?1 ORDER BY seconds_from_start",
+           FROM tool_calls WHERE org_id = ?1 AND call_id = ?2 ORDER BY seconds_from_start",
     )?;
-    let rows = stmt.query_map([id], |r| {
+    let rows = stmt.query_map(rusqlite::params![org_id, id], |r| {
         Ok(ToolCallRow {
             name: r.get(0)?,
             seconds_from_start: r.get(1)?,
@@ -895,7 +911,8 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
 
     let tool_failures_by_name = {
         let sql = format!(
-            "{cte} SELECT t.name, count(*) FROM tool_calls t JOIN sel ON t.call_id = sel.id
+            "{cte} SELECT t.name, count(*)
+               FROM tool_calls t JOIN sel ON t.org_id = sel.org_id AND t.call_id = sel.id
               WHERE t.failed = 1 AND t.name IS NOT NULL GROUP BY 1"
         );
         let mut stmt = conn.prepare(&sql)?;

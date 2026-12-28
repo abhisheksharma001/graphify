@@ -556,8 +556,36 @@ async fn list_calls(
     Ok(Json(queries::calls(&app.db(), &filters)?).into_response())
 }
 
-async fn get_call(State(app): State<App>, Path(id): Path<String>) -> Result<Response, ApiError> {
-    match queries::call(&app.db(), &id)? {
+/// One call, by org and id. `?org=` says which org; without it the id has to belong to
+/// exactly one, because since S-104 an id alone does not name a call, and guessing between
+/// two orgs' calls would be showing one client another's transcript.
+async fn get_call(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let db = app.db();
+    let org = match filters(query.as_deref())?.org {
+        Some(org) => Some(org),
+        None => match queries::orgs_holding(&db, &id)?.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            several => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "{} orgs hold a call with id {id}; say which with ?org=",
+                        several.len()
+                    ),
+                ))
+            }
+        },
+    };
+    let found = match org {
+        Some(org) => queries::call(&db, org, &id)?,
+        None => None,
+    };
+    match found {
         Some(call) => Ok(Json(call).into_response()),
         None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -791,13 +819,19 @@ fn start(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let org = org_param(query.as_deref())?;
-    if !body.is_object() {
+    let Value::Object(mut body) = body else {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "a brain request is a JSON object",
         ));
+    };
+    // The two kinds that read calls by id are told whose calls they are (S-104): an id is
+    // only a call inside an org. It is the org of the request and not a field the browser
+    // chose, so a body cannot ask for one org's calls under another org's URL.
+    if kind.reads_calls_by_id() {
+        body.insert("org_id".into(), json!(org));
     }
-    spawn(&app, kind, org, &body)
+    spawn(&app, kind, org, &Value::Object(body))
 }
 
 /// Check there is room for another child, then start one. Split out of `start` because the
@@ -935,6 +969,8 @@ async fn start_ask(
         "model": quote.model,
         "call_ids": quote.call_ids,
         "max_usd": body.max_usd,
+        // Whose calls those ids are (S-104).
+        "org_id": org,
     });
     spawn(&app, Kind::Ask, org, &request)
 }

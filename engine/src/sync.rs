@@ -121,7 +121,7 @@ pub fn store(db: &mut Db, records: Vec<Record>) -> Result<()> {
     for Record { mut call, tools } in records {
         call.synced_at = Some(synced_at.clone());
         db.upsert_call(&call)?;
-        db.replace_tool_calls(&call.id, &tools)?;
+        db.replace_tool_calls(call.org_id, &call.id, &tools)?;
     }
     Ok(())
 }

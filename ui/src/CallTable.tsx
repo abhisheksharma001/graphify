@@ -30,8 +30,10 @@ export default function CallTable({
   stale: boolean
   onError: (e: unknown) => void
 }) {
-  /** The call the drawer is showing, by id. Null is closed. */
-  const [open, setOpen] = useState<string | null>(null)
+  /** The call the drawer is showing, by org and id — the id alone does not name one.
+   * Null is closed. */
+  const [open, setOpen] = useState<{ org: number | null; id: string } | null>(null)
+  const pick = (row: Call) => setOpen({ org: row.org_id, id: row.id })
 
   return (
     <section className="card calls">
@@ -59,11 +61,11 @@ export default function CallTable({
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.id} onClick={() => setOpen(row.id)}>
+                <tr key={`${row.org_id}:${row.id}`} onClick={() => pick(row)}>
                   {/* The button, not the row, is what a keyboard reaches: a pointer can
                       hit anywhere along the row, and the two open the same drawer. */}
                   <td>
-                    <button className="row-open" onClick={() => setOpen(row.id)}>
+                    <button className="row-open" onClick={() => pick(row)}>
                       {row.created_at ? full.format(new Date(row.created_at)) : DASH}
                     </button>
                   </td>
@@ -100,7 +102,13 @@ export default function CallTable({
         /* Keyed: opening a second call is a second drawer, not the first one with its
            contents swapped, so nothing of the previous call can still be on screen while
            this one is loading. */
-        <CallDrawer key={open} id={open} onClose={() => setOpen(null)} onError={onError} />
+        <CallDrawer
+          key={`${open.org}:${open.id}`}
+          org={open.org}
+          id={open.id}
+          onClose={() => setOpen(null)}
+          onError={onError}
+        />
       )}
     </section>
   )

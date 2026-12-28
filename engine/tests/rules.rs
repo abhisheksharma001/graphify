@@ -354,7 +354,7 @@ fn apply_replaces_its_own_rows_and_leaves_a_models_alone() {
     pattern(&db, 1, "free", r#"{"any_phrases": ["real human"]}"#);
     db.conn()
         .execute(
-            "INSERT INTO pattern_matches (pattern_id, call_id, source) VALUES (1, 'c9', 'llm')",
+            "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source) VALUES (1, 1, 'c9', 'llm')",
             [],
         )
         .unwrap();
@@ -532,4 +532,35 @@ fn the_stored_tool_call_row_and_the_rule_view_agree_on_the_two_fields() {
             ..Subject::default()
         }
     ));
+}
+
+/// A rule reads its own org's calls and their tool rows (S-104). Another org's call with
+/// the same id ran a different tool; the rule must not see it, and the match it writes
+/// carries the org of the pattern that made it.
+#[test]
+fn a_rule_reads_the_tool_calls_of_its_own_orgs_call_and_no_one_elses() {
+    let (dir, mut db) = store();
+    let other = db.create_org("globex").unwrap();
+    for (org, tool) in [(1, "book"), (other, "refund")] {
+        db.upsert_call(&Call { id: "shared".into(), org_id: org, ..Call::default() }).unwrap();
+        db.replace_tool_calls(
+            org,
+            "shared",
+            &[graphify::db::ToolCall { name: Some(tool.into()), ..Default::default() }],
+        )
+        .unwrap();
+    }
+    pattern(&db, 1, "free", r#"{"tool_called": ["refund"]}"#);
+    pattern(&db, 2, "free", r#"{"tool_called": ["book"]}"#);
+
+    apply(&mut db).unwrap();
+
+    let path = dir.path().join("graphify.db");
+    assert_eq!(matched(&path, 1), Vec::<String>::new(), "org 1's call never ran `refund`");
+    assert_eq!(matched(&path, 2), vec!["shared"]);
+    let org: i64 = Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT org_id FROM pattern_matches WHERE pattern_id = 2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(org, 1, "a match belongs to its pattern's org");
 }

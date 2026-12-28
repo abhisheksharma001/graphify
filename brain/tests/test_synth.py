@@ -160,10 +160,10 @@ def store(tmp_path):
     conn.executescript(
         """
         CREATE TABLE calls (
-          id TEXT PRIMARY KEY, transcript TEXT, ended_reason TEXT, ended_group TEXT,
-          transferred INTEGER, duration_s REAL
+          id TEXT, org_id INTEGER DEFAULT 1, transcript TEXT, ended_reason TEXT,
+          ended_group TEXT, transferred INTEGER, duration_s REAL, PRIMARY KEY (org_id, id)
         );
-        CREATE TABLE tool_calls (call_id TEXT, name TEXT, failed INTEGER);
+        CREATE TABLE tool_calls (call_id TEXT, org_id INTEGER DEFAULT 1, name TEXT, failed INTEGER);
         CREATE TABLE patterns (
           id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, criterion TEXT,
           assistant_ids JSON, plan JSON, rule JSON, chart JSON, model TEXT,
@@ -171,7 +171,8 @@ def store(tmp_path):
           agreement REAL, created_at TEXT
         );
         CREATE TABLE pattern_labels (
-          pattern_id INTEGER, call_id TEXT, llm_match INTEGER, rule_match INTEGER, evidence TEXT
+          pattern_id INTEGER, org_id INTEGER, call_id TEXT, llm_match INTEGER,
+          rule_match INTEGER, evidence TEXT
         );
         """
     )
@@ -764,3 +765,28 @@ def test_every_stage_says_what_the_run_has_spent_so_far(store, engine, model):
 
     said = [x for x in result.stderr.splitlines() if x.startswith("SPENT ")]
     assert len(said) == 3, result.stderr
+
+
+# --- a call id belongs to its org (S-104) -----------------------------------------------
+
+
+def test_the_subjects_are_the_patterns_own_orgs_calls(store):
+    """`rule-check` is handed the calls the labels were about. With two orgs holding the
+    same id, those are the calls of the org the pattern is being made for — the other
+    org's transcript and tools never reach the rule that is measured against them."""
+    conn = sqlite3.connect(store)
+    conn.executemany(
+        "INSERT INTO calls (id, org_id, transcript) VALUES ('shared', ?, ?)",
+        [(1, "user: ours"), (2, "user: theirs")],
+    )
+    conn.executemany(
+        "INSERT INTO tool_calls (call_id, org_id, name, failed) VALUES ('shared', ?, ?, 0)",
+        [(1, "book"), (2, "refund")],
+    )
+    conn.commit()
+    conn.row_factory = sqlite3.Row
+
+    subjects = synthesis._subjects(conn, ["shared"], 2)
+
+    assert subjects["shared"]["transcript"] == "user: theirs"
+    assert [t["name"] for t in subjects["shared"]["tool_calls"]] == ["refund"]
