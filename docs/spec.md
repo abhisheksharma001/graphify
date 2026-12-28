@@ -8618,11 +8618,132 @@ shapes; loosening this is not.
 - **The whole file is read into memory.** Fine for the sizes retention allows; not
   measured beyond the tests.
 
-### S-130 — CSV, with a mapping `[Rust]` ☐
+### S-130 — CSV, with a mapping `[Rust]` ☑
 **Depends on:** S-102. **Change:** `graphify import --csv PATH --map map.json` where the
 map is `{column → record key}` plus per-column transforms from a closed list (`epoch_s`,
 `epoch_ms`, `rfc2822`, `cents`, `bool`). Unmapped columns are reported, not stored.
 **Must not:** guess a mapping (that is S-135, with a cost shown).
+
+**Files (as built):** `engine/src/csv.rs` (new), `engine/tests/csv.rs` (new, 16 tests),
+`engine/src/import.rs` (`KEYS` is `pub`; `run` is now `parse` then `run_values`, which is
+where a CSV joins), `engine/src/cli.rs` (`--csv`, `--map`; `--file` is one of two ways
+in), `engine/src/lib.rs`, `README.md`. No new dependency — the CSV reader is ~60 lines in
+`csv.rs` — no migration, `engine/tests/outbound.rs` unedited and green.
+
+**The map, as built.** One JSON object. Each entry is a column header and either a record
+key, or `{"key": …, "transform": …}`:
+
+```json
+{"Call ID": "id",
+ "Started":    {"key": "created_at",  "transform": "epoch_ms"},
+ "Price":      {"key": "cost",        "transform": "cents"},
+ "Handed off": {"key": "transferred", "transform": "bool"}}
+```
+
+A row becomes a record v1 and goes into `import::run_values`, so everything S-102 says
+about a record is true of a row without being written again: strict, all or nothing, ids,
+retention, the rules re-run, no request, no model.
+
+**How a cell is read** is decided by the key it is mapped to, never by what the cell looks
+like (`csv::kind`):
+
+| Key holds | With no transform | With a transform |
+|---|---|---|
+| text | the cell as written | — |
+| an instant | RFC 3339, or refused (by `import`) | `epoch_s`, `epoch_ms`, `rfc2822` → UTC, ms |
+| a number | a decimal; `$0.42`, `1,500`, `inf`, `NaN` refused | `cents` on a `cost*` key: ÷ 100 |
+| a whole number | digits; `1.5` refused | — |
+| `transferred` | `true` or `false`, exactly | `bool`: true/false, yes/no, y/n, t/f, 1/0, either case; anything else refused |
+| `success_eval` | text, as the column has always held | `bool`, as above |
+| `structured`, `turns`, `turn_latencies_ms`, `tool_calls` | that key's JSON, written in the cell | — |
+
+**Choices the step left open, each made the strict way:**
+- **An empty cell is NULL** for every key, including a quoted `""` and a cell of spaces.
+  A CSV has no other way to say "not reported", and 0 is never it.
+- **A header is matched byte for byte.** No trimming, no case folding: `call id` is not
+  `Call ID`, and the error lists the headers the file has.
+- **A header spelled exactly like a record key is still unmapped** unless the map names
+  it. `--csv` without `--map` is refused even for a file whose headers are all record
+  keys; "the obvious mapping" is a guess with a good success rate.
+- **The map must name `id` and `created_at`**, said once about the map and not once per
+  row. Two columns to one key, a transform over a key it cannot fill (`cents` on
+  `duration_s`), an unknown transform, an unknown part of an entry (`"default": 0`), a
+  mapped column the file lacks, and a mapped header the file has twice are all errors
+  before a row is read.
+- **A unit stated wrongly is refused, not stored.** `epoch_s` takes 0 ≤ n < 10¹¹ and
+  `epoch_ms` takes 10¹¹ ≤ n < 10¹⁴. Milliseconds read as seconds is a date tens of
+  thousands of years from now — and see (b).
+- **RFC 4180, strictly.** Comma only; a field is quoted whole or not at all; a row with
+  the wrong number of fields, a quote in an unquoted field, a closing quote followed by
+  more, and a quoted field that never closes are errors. A UTF-8 byte order mark and
+  empty lines are skipped. No TSV, no `;`, no sniffing.
+- **The report leads with what was left out:** `not in the map, not stored: "Agent
+  email", "cost"`, then the import's own lines.
+
+**Breaks:** twenty-three, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an empty cell reads as 0 | `an_empty_cell_is_null_and_never_zero` (+2) |
+| 2 | a header spelled like a record key is mapped unasked | `a_column_the_map_does_not_name_is_reported_and_never_guessed` |
+| 3 | headers matched without regard to case | `a_header_is_matched_exactly` |
+| 4 | an unknown transform is ignored | `a_bad_map_is_refused_and_nothing_is_written` |
+| 5 | a transform over a key it cannot fill is let through | same |
+| 6 | two columns may go to one key | same |
+| 7 | the map need not name `id` and `created_at` | same |
+| 8 | an unknown part of a map entry is ignored | same |
+| 9, 10 | the `epoch_s` / `epoch_ms` unit bounds removed | `seconds_read_as_milliseconds_and_the_reverse_are_refused` |
+| 11 | `inf` and `NaN` are numbers | `a_csv_with_one_bad_row_changes_nothing` |
+| 12 | a short or long row is not counted | same |
+| 13 | an unclosed quote ends the file quietly | same |
+| 14 | a stray quote is a character | same |
+| 15 | `bool` reads anything else as false | same, `bool_reads_a_closed_list_…` |
+| 16 | a flag with no transform reads the wide list too | `bool_reads_a_closed_list_…` |
+| 17 | cents not divided | `cents_are_dollars_and_only_when_the_map_says_so` (+1) |
+| 18 | the unmapped columns are not reported | `a_csv_with_a_map_lands_as_rows`, `the_command_imports_a_csv` |
+| 19 | the byte order mark is left on the first header | `quotes_commas_line_breaks_crlf_…` |
+| 20 | a cell that is not JSON is kept as text under a JSON key | `a_cell_under_a_json_key_holds_that_keys_json` |
+| 21 | a record key `csv::kind` does not know | `every_record_key_has_a_way_to_be_read_from_a_cell` |
+| 22 | `--file` accepted beside `--csv` (clap attribute *and* the dispatch) | `the_command_imports_a_csv` |
+| 23 | `--csv` with no `--map` maps headers that are record keys | `the_command_imports_a_csv` |
+
+**Verified:** `cargo test -q` 454 passed over 25 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched and not re-run.
+
+**Learned:**
+
+**(a) Two guards on one flag hide each other.** The first run of breaks 22 and 23 went
+green: clap's `conflicts_with` / `requires` and the dispatch each refused the bad
+combination alone, so removing either proved nothing. Worse, the test's bad case could not
+have gone red at all — the `--file` it passed beside `--csv` was the CSV, which fails as
+JSON whatever the flags do. The case now passes a *valid* JSONL beside a valid CSV, the
+dispatch is one `match` that names the two legal shapes, and the breaks remove both layers.
+A refusal test has to offer the refused thing something that would have worked.
+
+**(b) Retention only looks backwards, and S-102 already let a file step around it.** A
+`created_at` in the future is accepted by `import::record` and is never older than the
+cutoff, so it is never purged. S-102 made the date required so a file could not opt out of
+D-5 by leaving it off; a file can still opt out by writing 2999. The epoch bounds here
+stop the *accidental* version (the wrong unit) and nothing stops the deliberate one.
+Logged in `docs/backlog/bugs.md`; not fixed here, because what to do with a call dated
+tomorrow — refuse, or clamp, and by how much clock skew — is a rule for every source, not
+for a CSV.
+
+**(c) The table of what each key holds is now written twice** — `import::record` reads by
+type and `csv::kind` names the type. They cannot be one table without rewriting S-102's
+reader, so a test walks `import::KEYS` and fails on a key `kind` does not know. A key
+whose *type* changes in one and not the other is not caught by anything.
+
+**Not done:**
+- **No way to say "this column is the tool name"** or to build `turns` from two columns.
+  A JSON-holding key takes JSON in one cell or nothing. One row is one call; a CSV with one
+  row per turn or per tool call is not importable, and the step did not ask for it.
+- **No delimiter but a comma, no encoding but UTF-8.** A Latin-1 export fails at
+  `read_to_string` with the path named, before any of this runs.
+- **`cents` is the only unit transform.** A `duration_ms` column has no way in but a
+  spreadsheet formula; the list is closed by the step and adding to it is a decision.
+- **No dry run** (S-131 has one for the browser), **no model-proposed map** (S-135).
+- **The whole file is read into memory**, twice over (text, then rows), as S-102's is.
 
 ### S-131 — Import in the browser `[Rust]` + UI ☐
 **Depends on:** S-102, S-103. **Change:** `POST /api/orgs/{id}/import` (our own server

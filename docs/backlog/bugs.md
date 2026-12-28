@@ -135,3 +135,15 @@ says `18252`. The program is right both times. · Reproduce: run
 2026-12-28 while verifying S-102, on a tree whose only server-side change was none. · Not
 fixed. Fix shape: the test should compute the bucket count it expects from the rows it
 wrote, or pin the rows inside one UTC day. Step: S-111.
+
+2026-12-28 · `engine/src/import.rs` (`record`, `created_at`) · An import accepts a
+`created_at` in the future, and retention never reaches it: `purge_calls` removes rows
+older than the cutoff and a call dated 2999 never is. S-102 made `created_at` required
+precisely so that a file could not opt out of D-5 by leaving the date off; writing a
+future date opts out just the same, and such a row also sorts first in every "newest"
+query. · Reproduce: `graphify import --org o --create --file f.jsonl` with
+`{"id":"x","created_at":"2999-01-01T00:00:00Z"}`; it is stored, and no later sync or
+import purges it. · Found while building S-130, where a millisecond epoch read as seconds
+would have produced exactly such dates by accident; S-130 refuses the wrong unit and does
+not touch this. · Not fixed. It needs a rule for every source (refuse, or clamp, and how
+much clock skew to allow), which is not a CSV's to decide. No step yet.

@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, db, import, jobs, rules, schedule, secrets, server, sources, sync};
+use graphify::{assistants, auth, csv, db, import, jobs, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -42,8 +42,17 @@ pub enum Command {
         #[arg(long)]
         org: String,
         /// The file to read. See `docs/spec.md`, S-102, for the record format.
-        #[arg(long)]
-        file: PathBuf,
+        #[arg(long, required_unless_present = "csv", conflicts_with = "csv")]
+        file: Option<PathBuf>,
+        /// A CSV file to read instead, one call per row under a header row. Needs `--map`.
+        #[arg(long, requires = "map")]
+        csv: Option<PathBuf>,
+        /// The mapping for `--csv`: a JSON object of `{column: record key}`, or
+        /// `{column: {"key": …, "transform": …}}` with a transform from `epoch_s`,
+        /// `epoch_ms`, `rfc2822`, `cents`, `bool`. A column it does not name is reported
+        /// and not stored; nothing is guessed. See `docs/spec.md`, S-130.
+        #[arg(long, requires = "csv")]
+        map: Option<PathBuf>,
         /// Make the org, as a `file` org, if it does not exist yet.
         #[arg(long)]
         create: bool,
@@ -155,12 +164,23 @@ impl Cli {
                 println!("{report}");
                 Ok(())
             }
-            Command::Import { org, file, create } => {
-                let text = read(&file)?;
+            Command::Import { org, file, csv: table, map, create } => {
                 let mut db = db::Db::open(db::default_path())?;
-                let report = import::run(&mut db, &org, &text, create)
-                    .with_context(|| format!("importing {}", file.display()))?;
-                println!("{report}");
+                // clap refuses the other combinations with a usage message; this is what
+                // holds if its attributes are ever edited.
+                match (file, table, map) {
+                    (Some(file), None, None) => {
+                        let report = import::run(&mut db, &org, &read(&file)?, create)
+                            .with_context(|| format!("importing {}", file.display()))?;
+                        println!("{report}");
+                    }
+                    (None, Some(table), Some(map)) => {
+                        let report = csv::run(&mut db, &org, &read(&table)?, &read(&map)?, create)
+                            .with_context(|| format!("importing {}", table.display()))?;
+                        println!("{report}");
+                    }
+                    _ => bail!("import takes --file, or --csv together with --map"),
+                }
                 Ok(())
             }
             Command::Apply => {

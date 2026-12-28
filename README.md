@@ -32,6 +32,23 @@ calls no model, re-runs your rules for free, and applies the same 14-day
 retention a sync does — it tells you how many calls that removed. The full key
 list is in `docs/spec.md` under S-102.
 
+A spreadsheet export works too, once you have said which column is which:
+
+    graphify import --org my-agent --create --csv calls.csv --map map.json
+
+```json
+{"Call ID": "id",
+ "Started": {"key": "created_at", "transform": "epoch_ms"},
+ "Price":   {"key": "cost", "transform": "cents"},
+ "Handed off": {"key": "transferred", "transform": "bool"}}
+```
+
+The map sends a column to a record key, with an optional transform from a fixed
+list: `epoch_s`, `epoch_ms`, `rfc2822`, `cents`, `bool`. graphify does not guess:
+a column the map does not name is listed and not stored, an empty cell is "—",
+and a cell that does not read as what its key holds stops the import with the
+record and the column named. Details in `docs/spec.md` under S-130.
+
 ## Every morning
 
 One command prints the two ways a machine can run the daily sync — a crontab

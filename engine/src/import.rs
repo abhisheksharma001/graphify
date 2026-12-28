@@ -28,7 +28,7 @@ use std::fmt;
 const RESULT_EXCERPT: usize = 500;
 
 /// Every key a record may carry. Anything else is refused by name.
-const KEYS: [&str; 34] = [
+pub const KEYS: [&str; 34] = [
     "id",
     "created_at",
     "started_at",
@@ -98,10 +98,16 @@ impl fmt::Display for Report {
 /// Import `text` into the org called `org`. With `create`, an org that does not exist yet
 /// is made as a `file` org; without it, a missing org is an error.
 pub fn run(db: &mut Db, org: &str, text: &str, create: bool) -> Result<Report> {
+    run_values(db, org, &parse(text)?, create)
+}
+
+/// Import records that are already JSON values: what [`run`] does once the file is read,
+/// and where a file in another shape (S-130's CSV) joins the same path — the same checks,
+/// the same all-or-nothing, the same retention — rather than growing one of its own.
+pub fn run_values(db: &mut Db, org: &str, values: &[Value], create: bool) -> Result<Report> {
     // Everything that can be wrong with the file is found before the database is written
     // to — and that includes the org `--create` would make, which is the last thing done
     // before the rows and not the first.
-    let values = parse(text)?;
     let existing = db.org_by_name(org)?;
     if let Some(row) = &existing {
         let provider = sources::provider_of(row);
