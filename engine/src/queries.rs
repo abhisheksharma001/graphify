@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 /// How many calls `/api/calls` returns when the caller names no `last`. A page, not the
 /// whole retention window: the list is something a person scrolls.
-const DEFAULT_CALL_LIMIT: usize = 200;
+pub const DEFAULT_CALL_LIMIT: usize = 200;
 
 /// Longest span that still gets hourly buckets. Above it the chart would be unreadable
 /// and the query pointlessly wide.

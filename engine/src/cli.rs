@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use graphify::{assistants, auth, csv, db, demo, doctor, export, import, jobs, rules, schedule, secrets, server, sources, sync};
+use graphify::{assistants, auth, csv, db, demo, doctor, export, import, jobs, mcp, rules, schedule, secrets, server, sources, sync};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +73,10 @@ pub enum Command {
     /// Say what is stored, org by org: provider, whether a key is present, calls, last
     /// sync, and what no stored call reports. Reads only: no request, no write, no key shown.
     Doctor,
+    /// Answer an MCP client on standard input and output with read-only tools over the
+    /// stored calls: orgs, calls, statistics, pattern counts. No request, no write, no
+    /// model call, no key shown.
+    Mcp,
     /// Refresh the org's tools and assistants. `sync` does this first on its own.
     Assistants {
         /// Org to refresh, by name.
@@ -224,6 +228,11 @@ impl Cli {
                 println!("{}", doctor::run(&db::default_path())?);
                 Ok(())
             }
+            Command::Mcp => mcp::serve(
+                &db::default_path(),
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            ),
             Command::Apply => {
                 let mut db = db::Db::open(db::default_path())?;
                 let report = rules::apply(&mut db)?;

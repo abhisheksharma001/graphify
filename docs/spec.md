@@ -10691,9 +10691,131 @@ the sections went stale.
 
 ## WS-G — What the research justifies
 
-### S-170 — A read-only MCP server `[Rust]` ☐
+### S-170 — A read-only MCP server `[Rust]` ☑
 **Depends on:** S-104. Tools over the normalised store: list calls, stats, pattern counts.
 No tool writes, none returns a key, none calls a model.
+
+**Files (as built):** `engine/src/mcp.rs` (new), `engine/tests/mcp.rs` (new, 16),
+`engine/src/db.rs` (`Db::open_read_only`; the migration list became one function so the
+two opens cannot disagree about what is latest), `engine/src/queries.rs` (one constant
+made public), `engine/src/cli.rs`, `engine/src/lib.rs`, `README.md`. **No dependency**:
+the server is written against `serde_json`, which was already here. **No migration.**
+
+**What it is:** `graphify mcp` answers an MCP client on standard input and output, one
+JSON-RPC 2.0 message per line. Methods: `initialize`, `ping`, `tools/list`, `tools/call`;
+it declares the `tools` capability and nothing else. Four tools, each a reader that
+already existed:
+
+| Tool | Reads through | Says |
+|---|---|---|
+| `list_orgs` | `Db::list_orgs`, `count_calls`, `newest_call_created_at` | id, name, provider, calls stored, newest call, retention |
+| `list_calls` | `queries::calls` | the API's call rows (no transcript); newest 200 unless `last` |
+| `stats` | `queries::stats` | the API's statistics object, unchanged |
+| `pattern_counts` | `queries::pattern_counts`, `Db::list_patterns` | an org's patterns and how many calls of the selection each matched |
+
+`list_orgs` is not in the Change line; it is there because every other tool takes an org
+id and nothing else would say what the ids are. Arguments are the HTTP API's filter keys
+and are read by `Filters::from_query` itself, so a filter means one thing in a chart and
+in a tool call and a bad one is refused in the same words. A refusal is a tool result
+with `isError`, where the model that asked can read it; only a tool that does not exist
+is a protocol error.
+
+**The revision, and how it was checked.** It implements **2025-11-25** and answers a
+client that asks for **2025-06-18** in that revision; any other request is answered with
+2025-11-25, which is the protocol's negotiation rule. The specification's own site could
+**not** be opened from the build machine (its host is refused by the egress proxy, and
+the specification's repository is not one this session can read). What was read instead
+is the official TypeScript SDK as published on the npm registry,
+`@modelcontextprotocol/sdk` 1.32.3 (modified 2026-12-17): its `types.js` names
+`LATEST_PROTOCOL_VERSION = '2025-11-25'` and the older revisions it still accepts; its
+`spec.types.d.ts` is generated from the specification's `schema.ts` and gave the shapes
+of `InitializeResult`, `Tool`, `ToolAnnotations` and `CallToolResult`, the rule that a
+tool's own failure is `isError` and not a protocol error, and the five JSON-RPC codes;
+its `shared/stdio.js` gave the framing (one message per line, split on `\n`). So: checked
+against the reference implementation's copy of the schema, not against the prose of the
+specification. Two things taken from memory of that prose and not re-read: that a server
+writes nothing but messages to standard output, and that batches left the protocol in
+2025-06-18 (an array is refused with `-32600`).
+
+**Must not, and what holds each:**
+- **Write.** Every tool call opens the file with `Db::open_read_only`:
+  `SQLITE_OPEN_READ_ONLY`, no file created, no migration run. SQLite refuses the write,
+  not a convention — `the_handle_a_tool_is_given_cannot_write` tries five. Beside it a
+  text guard in the style of `the_doctor_never_has_a_key_in_its_hands`
+  (`no_tool_handler_can_reach_a_key_a_request_or_a_write`): `mcp.rs` may open the
+  database only that way, may call only five named readers on it, may use only
+  `db::Db`, `queries` and `sources::provider_of` of the engine, and names no key store,
+  no source, no client, no runtime, no process. And a byte comparison of the database's
+  directory across a whole session with the real binary.
+- **Return a key.** A key in the store *and* in the environment, a session over every
+  tool, and no four-character window of it in either stream.
+- **Call a model or a provider.** Nothing in the file could: no source is opened and
+  the brain is never started. A session with every proxy variable pointed at a mock
+  that accepts everything receives no request. No tool costs anything, so none shows a
+  cost — the rule about a shown cost is kept by having nothing to show one for.
+- **NULL as 0; units added.** The results are the structs the API serialises, so both
+  rules arrive already kept; `a_missing_value_is_null_and_never_zero` and
+  `amounts_in_different_units_are_never_added` hold them on this surface (dollars in
+  `totals`, every other unit in `cost_other`, and no figure that is two of them summed).
+- **The password.** Not asked for, because nothing listens: standard input and output
+  are the only transport, and whoever can start the process can read the file, exactly
+  as with `graphify export`. An HTTP transport would have to sit behind `auth::Auth`
+  like every `/api` route; none is built.
+
+**Breaks:** each on the working tree, restored from a copy, `cargo test --test mcp`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | tools open with `Db::open` | the text guard, `it_does_not_create_a_database_to_read`, `it_does_not_migrate` |
+| 2 | a handler calls `db.create_org` (read-only open kept) | the text guard only — the write itself was refused by SQLite, which is the point |
+| 3 | 1 and 2 together | those three and `a_session_changes_no_file` |
+| 4 | `open_read_only` opens read-write | `the_handle_a_tool_is_given_cannot_write` |
+| 5 | `open_read_only` skips the schema check | `it_does_not_migrate` |
+| 6 | `list_orgs` returns the stored key's last four | `no_part_of_a_key_is_in_any_answer`, the text guard |
+| 7 | `pattern_counts` keeps the reader's default page | `pattern_counts_count_every_call_of_the_selection` |
+| 8 | an unknown org is not refused | `a_bad_argument_is_refused_by_name`, `a_session_changes_no_file` |
+| 9 | an unknown argument is skipped | `a_bad_argument_is_refused_by_name` |
+| 10 | a notification is answered | four, `a_notification_is_never_answered…` among them |
+| 11 | an unknown revision is echoed back | `it_answers_initialize_with_a_revision_it_speaks` |
+| 12 | a log line on standard output | `standard_output_is_one_message_per_line_and_nothing_else` and two more |
+
+**Verified:** `cargo test -q` 665 passed over 43 suites; clippy clean. By hand: a
+scratch database filled by `graphify demo`, then `initialize`, `tools/list` and every
+tool driven over a pipe by a script, the answers read. And one real client: `claude`
+2.1.358 with a scratch config directory, `claude mcp add graphify -- …/graphify mcp`,
+`claude mcp list` → `Connected` (the scratch folder had to be marked trusted in that
+scratch config before it would check).
+
+**Learned:**
+- **(a) Read-only is a property of the connection, not of the code.** The first draft of
+  the guard was a list of words `mcp.rs` may not say. Break 2 is why that is the second
+  guard and not the first: a handler that writes is refused by the file it was handed.
+- **(b) A read-only open cannot migrate, so it has to say so.** `queries.rs` names
+  today's columns; a file one migration behind would fail somewhere inside a query, as
+  "no such column". `open_read_only` asks `pending_migrations` first and refuses in
+  words, in both directions. `doctor` avoids the question by not using `queries`.
+- **(c) `pattern_counts` pages before it counts.** `queries::pattern_counts` applies
+  the list's default of 200 calls, because the dashboard's count sits beside a page. A
+  tool has no page, so with no `last` it counts the whole selection and says which it
+  did (`counted_over`). The reader is unchanged.
+- **(d) The database is opened per call, not per session.** A client starts the server
+  when it starts, which may be before `graphify demo` has made a file, and keeps it for
+  days, across a migration. A tool on a missing file says so and creates nothing.
+- **(e) An org that does not exist is refused.** `list_calls {org: 404}` otherwise
+  answers an empty list, which a model reads as "no calls".
+
+**Not done:**
+- **Any transport but stdio**, and so any use of the password. Recorded above.
+- **A call's transcript, timeline or recording URL** (`queries::call`), the comparison
+  across orgs (`compare`), assistants, notices: the Change names three things.
+- **Resources, prompts, `outputSchema`, pagination, progress, cancellation, logging.**
+  `tools/list` is one page of four; a `stats` answer over a wide window is large (one
+  bucket per hour or day) and is sent whole.
+- **Revisions before 2025-06-18.** A client asking for one is offered 2025-11-25.
+- **`doctor`-style key presence.** Whether a key is present is not a tool: this file
+  stays out of the key store altogether.
+- **A check against the specification's prose**, as above, and against any client but
+  the one named.
 ### S-171 — Monitors ☐ (blocked on A-5)
 A threshold on a chart or a pattern count, evaluated at sync; notification per A-5.
 ### S-172 — Matched calls as a regression set `[Rust]` ☐
