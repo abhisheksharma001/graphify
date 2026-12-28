@@ -39,6 +39,7 @@ pub const KIND: super::Kind = super::Kind {
     reports: REPORTS,
     // A carrier account has calls and no agents: nothing to list, no prompt to read.
     catalog: false,
+    proven: false,
     per_turn: None,
     env: &[(ACCOUNT, "TWILIO_ACCOUNT_SID"), (NAME, "TWILIO_AUTH_TOKEN")],
 };

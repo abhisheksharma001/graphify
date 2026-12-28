@@ -113,7 +113,7 @@ fn reader(_: &str) -> Option<Vec<Turn>> {
 }
 
 fn made_up(reports: &'static [Field]) -> Kind {
-    Kind { provider: "made-up", secrets: &[], reports, catalog: false, per_turn: Some(reader), env: &[] }
+    Kind { provider: "made-up", secrets: &[], reports, catalog: false, proven: false, per_turn: Some(reader), env: &[] }
 }
 
 /// The declaration decides (S-108). A component whose column the source does not declare

@@ -28,7 +28,9 @@ const MAX_KEEP_DAYS = 14
 const LABELS: Record<string, string> = {
   vapi: 'Vapi',
   bland: 'Bland',
+  elevenlabs: 'ElevenLabs Agents',
   file: 'File import',
+  livekit: 'LiveKit Cloud',
   twilio: 'Twilio Voice',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
@@ -42,7 +44,13 @@ export const label = (name: string) => LABELS[name] ?? name
 const KEY_LABELS: Record<string, string> = {
   twilio_account_sid: 'Twilio account SID',
   twilio: 'Twilio auth token',
+  livekit: 'LiveKit session token',
+  livekit_project: 'LiveKit project ID',
 }
+
+/** Said wherever a source nobody has read a real account with is offered or in use. */
+const UNPROVEN =
+  'Unproven: this connector has never been run against the live service. Check what it shows against the provider’s own dashboard before relying on it.'
 
 export const keyLabel = (name: string) => KEY_LABELS[name] ?? `${label(name)} key`
 
@@ -456,6 +464,7 @@ function OrgCard({
     <section className="card org">
       <h3>{org.name}</h3>
       <p className="sub">Source: {label(provider)}</p>
+      {source?.proven === false && <p className="hint">{UNPROVEN}</p>}
       {keys === null ? (
         <p className="notice">Loading…</p>
       ) : keys.length === 0 ? (
@@ -606,6 +615,7 @@ function AddOrg({
         id="new-provider"
         value={chosen?.provider ?? ''}
         onChange={(e) => setProvider(e.target.value)}
+        aria-describedby={chosen?.proven === false ? 'new-provider-unproven' : undefined}
       >
         {sources.map((s) => (
           <option key={s.provider} value={s.provider}>
@@ -613,6 +623,11 @@ function AddOrg({
           </option>
         ))}
       </select>
+      {chosen?.proven === false && (
+        <p className="hint span" role="status" id="new-provider-unproven">
+          {UNPROVEN}
+        </p>
+      )}
       {chosen?.secrets.map((secret) => (
         <Fragment key={`${chosen.provider}-${secret}`}>
           <label htmlFor={`new-key-${secret}`}>{keyLabel(secret)}</label>

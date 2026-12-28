@@ -19,6 +19,7 @@ pub const KIND: super::Kind = super::Kind {
     reports: REPORTS,
     // A file is calls and nothing else: no agent to list, no prompt to read.
     catalog: false,
+    proven: true,
     // Its per-turn latency is the normalised list, which needs no reader of its own.
     per_turn: None,
     env: &[],

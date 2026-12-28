@@ -28,7 +28,7 @@ Nobody has read a real account with it. It was written from the types in the ven
 SDK and is tested against a hand-written, synthetic fixture, so the first sync of a real
 account is also its first real test — check what it shows against ElevenLabs' own
 dashboard before relying on it. To try it, add an org on the Settings page with the
-source `elevenlabs` (it is listed by that id) and its key, then `graphify sync --org NAME`.
+source ElevenLabs Agents and its key, then `graphify sync --org NAME`.
 A cost is stored in dollars when ElevenLabs reports a fiat amount and in ElevenLabs
 credits otherwise, never converted; no recording is fetched or linked; latency, the parts
 of a cost and token counts are not reported. What it stores, what it leaves out and why
@@ -39,8 +39,8 @@ Nobody has read a real project with it. It was written from the source of LiveKi
 published command-line client and is tested against hand-written, synthetic responses,
 so the first sync of a real project is also its first real test, and it may fail — check
 what it shows against LiveKit's own dashboard before relying on it. To try it, add an org
-on the Settings page with the source `livekit` (it is listed by that id) and fill its two
-fields: `livekit key` takes a session token and `livekit_project key` the project's id.
+on the Settings page with the source LiveKit Cloud and fill its two
+fields: the session token and the project ID.
 The token is the `session_token` LiveKit's CLI stores after `lk cloud auth`. LiveKit
 says such a sign-in lasts 30 days, graphify cannot renew it, and reading transcripts
 needs a project admin. A first sync reads the last 24 hours, which is what LiveKit lists

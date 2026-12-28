@@ -13079,6 +13079,19 @@ Screenshots were taken before and after, and looked at.
 
 ## WS-G — What the research justifies
 
+### S-169 — Settings says which sources are unproven ☑
+**Depends on:** S-120, S-121, S-123, S-125, whose authors each left this open. **Change:**
+one flag on `Kind`, `proven`, sent by `GET /api/sources`; the Settings page says "Unproven:
+this connector has never been run against the live service" when such a source is picked,
+before a key is typed, and on the card of every org already on one. ElevenLabs Agents and
+LiveKit Cloud get display labels, and LiveKit's two fields names. **Must not:** stop
+anybody using one; change what is read or stored.
+
+**Verified:** `an_unproven_connector_is_one_this_build_has` in
+`engine/tests/positioning.rs` now holds the flag to the `UNPROVEN` list both ways, so the
+prose and the screen cannot disagree; two tests in `ui/src/Settings.test.tsx`.
+**Not done:** the CLI does not say it on `sync`; the Dashboard does not say it.
+
 ### S-170 — A read-only MCP server `[Rust]` ☑
 **Depends on:** S-104. Tools over the normalised store: list calls, stats, pattern counts.
 No tool writes, none returns a key, none calls a model.

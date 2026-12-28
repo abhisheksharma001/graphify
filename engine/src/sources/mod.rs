@@ -36,6 +36,12 @@ pub struct Kind {
     /// calls arrive with nothing behind them — a file — and a screen that offers to read
     /// the agent's prompt has to know that before it offers, not after it finds nothing.
     pub catalog: bool,
+    /// Whether a real account has ever been read with this source (S-169). `false` is a
+    /// connector written from what a vendor publishes that has only answered a mock, and
+    /// a screen that offers one has to say so before a key is typed into it. It turns
+    /// true when a recorded read of a real account is its fixture (the probe in
+    /// `docs/connectors.md`), and not before.
+    pub proven: bool,
     /// The reader for this provider's own per-turn latency objects, as its calls store
     /// them in `turn_latencies` (S-173). `None` for a provider that stores none there.
     /// The function lives in the provider's own file; `latency.rs` calls it and never

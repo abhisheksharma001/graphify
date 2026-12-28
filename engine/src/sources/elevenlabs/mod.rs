@@ -35,6 +35,7 @@ pub const KIND: super::Kind = super::Kind {
     // The platform has agents, with prompts and tools. Reading them is not part of this
     // step, so nothing is listed and nothing here offers to.
     catalog: false,
+    proven: false,
     // Its per-turn metrics are a map whose keys the SDK does not name; none is stored.
     per_turn: None,
     // The variable the vendor's own SDK reads (`base_client.py`).

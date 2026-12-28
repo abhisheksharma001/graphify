@@ -47,6 +47,7 @@ pub const KIND: super::Kind = super::Kind {
     reports: REPORTS,
     // The list of sessions names no agent, so there is none to list or read a prompt of.
     catalog: false,
+    proven: false,
     per_turn: Some(per_turn),
     env: &[
         (NAME, "LIVEKIT_SESSION_TOKEN"),

@@ -18,8 +18,8 @@ import type { Org } from './api'
 type Sent = { method: string; url: string; body: Record<string, unknown> | null }
 
 const SOURCES = [
-  { provider: 'vapi', secrets: ['vapi'], reports: ['cost', 'transcript'] },
-  { provider: 'file', secrets: [], reports: ['cost', 'transcript'] },
+  { provider: 'vapi', secrets: ['vapi'], reports: ['cost', 'transcript'], proven: true },
+  { provider: 'file', secrets: [], reports: ['cost', 'transcript'], proven: true },
 ]
 
 /** A carrier account (S-121): two secrets, calls, and no agents — as the engine lists it. */
@@ -28,6 +28,7 @@ const CARRIER = {
   secrets: ['twilio_account_sid', 'twilio'],
   reports: ['duration_s', 'cost', 'cost_transport', 'cost_currency'],
   catalog: false,
+  proven: false,
 }
 
 const org = (id: number, name: string, provider: string): Org => ({
@@ -486,4 +487,31 @@ test('what a connection test found is said, in words, whichever way it went', as
   verdict = { ok: true, assistants: 3 }
   await user.click(screen.getByRole('button', { name: 'Test connection' }))
   await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Works Vapi returned 3 assistants.'))
+})
+
+/** S-169: the docs said it and the screen a key is typed into did not. */
+test('a source nobody has read a real account with says so, before a key is typed', async () => {
+  const user = userEvent.setup()
+  listed = [...SOURCES, CARRIER]
+  show([])
+
+  await user.click(screen.getByRole('button', { name: '+ Add an org' }))
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+  const picker = screen.getByLabelText('Source')
+  expect(screen.queryByText(/^Unproven/)).toBeNull()
+
+  await user.selectOptions(picker, 'twilio')
+  const said = screen.getByText(/never been run against the live service/)
+  expect(picker.getAttribute('aria-describedby')).toBe(said.id)
+
+  await user.selectOptions(picker, 'vapi')
+  expect(screen.queryByText(/^Unproven/)).toBeNull()
+})
+
+test('an org already on such a source says so on its card, and one on a proven source does not', async () => {
+  listed = [...SOURCES, CARRIER]
+  show([org(1, 'acme', 'vapi'), org(5, 'carrier', 'twilio')])
+
+  await waitFor(() => expect(screen.getAllByText(/^Unproven/)).toHaveLength(1))
+  expect(screen.getByText(/^Unproven/).closest('section')?.textContent).toContain('carrier')
 })

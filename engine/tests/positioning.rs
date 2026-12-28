@@ -10,7 +10,7 @@
 //! only reached through a search engine are not named at all.
 
 use assert_cmd::Command;
-use graphify::sources::PROVIDERS;
+use graphify::sources::{KINDS, PROVIDERS};
 use std::path::Path;
 
 /// Platforms the spec plans a connector for and has read from the vendor's own published
@@ -250,6 +250,16 @@ fn an_unproven_connector_is_one_this_build_has() {
     for name in UNPROVEN {
         assert!(PROVIDERS.contains(&name), "{name} is called unproven and is not a provider");
         assert!(!PLANNED.contains(&name), "{name} is on both the planned and the unproven list");
+    }
+    // What the prose says and what the screens say come from one fact: the flag the
+    // Settings page reads (S-169) is off for exactly the names on this list.
+    for kind in KINDS {
+        assert_eq!(
+            !kind.proven,
+            UNPROVEN.contains(&kind.provider),
+            "{}: `proven` in its KIND and the unproven list here disagree",
+            kind.provider
+        );
     }
     for name in PLANNED {
         assert!(!PROVIDERS.contains(&name), "{name} is built and is still called planned");

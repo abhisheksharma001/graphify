@@ -346,6 +346,26 @@ const EXCEPTIONS: &[Exception] = &[
     },
     Exception {
         file: "ui/src/Settings.tsx",
+        fragment: "elevenlabs: 'ElevenLabs Agents',",
+        reason: "the connector's display label, keyed by the provider id the engine sent (S-169)",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "livekit: 'LiveKit Cloud',",
+        reason: "the connector's display label, keyed by the provider id the engine sent (S-169)",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "livekit: 'LiveKit session token',",
+        reason: "what the first half of this provider's pair is called beside its field (S-169)",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
+        fragment: "livekit_project: 'LiveKit project ID',",
+        reason: "what the second half of this provider's pair is called beside its field (S-169)",
+    },
+    Exception {
+        file: "ui/src/Settings.tsx",
         fragment: "twilio: 'Twilio Voice',",
         reason: "the connector's display label: the one place a person is shown a \
                  provider's name, keyed by the provider id the engine sent",

@@ -39,6 +39,7 @@ pub const KIND: super::Kind = super::Kind {
     // A call names the pathway it ran on and nothing is listed behind that name here: no
     // prompt, no tools.
     catalog: false,
+    proven: false,
     per_turn: None,
     env: &[(NAME, "BLAND_API_KEY")],
 };

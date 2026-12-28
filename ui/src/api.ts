@@ -46,6 +46,10 @@ export type Source = {
   /** Whether an org on this source has agents the engine can list — their names, their
    * prompts, their tools. A file of calls has none, and nothing may offer to read one. */
   catalog: boolean
+  /** Whether a real account has ever been read with this source. False is a connector
+   * written from what the vendor publishes, which has only ever answered a mock. Absent
+   * is an engine from before it was said. */
+  proven?: boolean
 }
 
 /** The source an org is on, or null when the engine has not said (the list has not
