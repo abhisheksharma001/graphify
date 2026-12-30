@@ -893,8 +893,8 @@ async fn a_matched_call_carries_the_reason_it_was_labelled_only_under_its_own_pa
         .db()
         .conn()
         .execute(
-            "INSERT INTO pattern_labels (pattern_id, call_id, llm_match, rule_match, evidence)
-             VALUES (1, 'c1', 1, 1, 'the caller says \"get me a human\" at 0:14')",
+            "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
+             VALUES (1, 1, 'c1', 1, 1, 'the caller says \"get me a human\" at 0:14')",
             [],
         )
         .unwrap();
@@ -2596,4 +2596,28 @@ fn the_sentence_and_the_cost_are_written_together() {
     assert_eq!(row.cost_usd, 0.213);
     assert_eq!(ledger_of(&db), 0.213);
     assert!(row.note.is_some(), "the cost landed and the sentence explaining it did not");
+}
+
+// --- a call id belongs to its org (S-104) ----------------------------------------------
+
+/// A labelling request names calls by id, and an id is a call only inside an org. The
+/// brain is told which org — and it is the org of the request, never a field the browser
+/// chose: a body that says another org's number is overruled by the URL it was sent to.
+#[tokio::test]
+async fn the_brain_is_told_whose_calls_a_request_names_and_the_url_decides() {
+    let server = served(LABELS).await;
+
+    let (status, body) = post(
+        &server.url("/api/patterns/label?org=1"),
+        json!({"criterion": "asked for a human", "call_ids": ["c1"], "model": "sonnet",
+               "max_usd": 1.0, "org_id": 99}),
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    let id = body["id"].as_i64().unwrap();
+
+    let job = server.db().job(id).unwrap().unwrap();
+    let input: Value = serde_json::from_str(job.input.as_deref().unwrap()).unwrap();
+    assert_eq!(input["org"], 1);
+    assert_eq!(input["body"]["org_id"], 1, "the brain was handed the browser's org: {input}");
 }

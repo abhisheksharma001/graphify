@@ -16,6 +16,19 @@ export const full = new Intl.DateTimeFormat(undefined, {
 
 export const DASH = '—'
 
+/** A stored instant as a date and time — or the dash, for one that is missing or that
+ * cannot be read as a date.
+ *
+ * `full.format` throws on an invalid date, and a throw while a table is being drawn takes
+ * the whole screen with it. So nothing the engine sent is handed to it directly: one call
+ * stored with a date nobody can read (a leap second is the one that was seen, S-180) must
+ * cost that one cell its date and nothing else. */
+export function when(at: string | null | undefined): string {
+  if (!at) return DASH
+  const t = new Date(at)
+  return Number.isNaN(t.getTime()) ? DASH : full.format(t)
+}
+
 export function money(v: number | null): string {
   return v === null ? DASH : `$${v.toFixed(2)}`
 }
@@ -65,3 +78,15 @@ export function tools(calls: number | null, failures: number | null): string {
  * the engine calls it in every message about it. Written once, so the list, the heading and
  * the chart title can never come to disagree about which pattern is which. */
 export const named = (id: number, name: string | null) => name?.trim() || `#${id}`
+
+/** A share, 0 to 1, as a percentage. One decimal: a rate over a few dozen calls moves in
+ * whole points and a rate over thousands is worth the tenth. */
+export function percent(v: number | null): string {
+  return v === null ? DASH : `${(v * 100).toFixed(1)}%`
+}
+
+/** Money per minute of call. Three decimals, because the figure is cents and fractions of
+ * a cent, and two would round a third of the range away. */
+export function perMinute(v: number | null): string {
+  return v === null ? DASH : `$${v.toFixed(3)}/min`
+}

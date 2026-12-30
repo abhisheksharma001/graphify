@@ -3,7 +3,7 @@
 //! This is the only file in the tree that knows this vendor exists. The base URL, the
 //! pinned model, the price, the wire shapes and the word `noul` all stop here; everything
 //! upstream speaks `decide.rs`'s vocabulary and would not change if the provider did
-//! (D-13, the same rule that keeps Vapi's JSON inside `vapi.rs`).
+//! (D-13, the same rule that keeps a data provider's JSON inside its own files).
 //!
 //! It is also the one file in the tree allowed to send something that is not a GET, and it
 //! sends exactly one thing: a POST to `/v1/systemone`. `engine/tests/outbound.rs` names it

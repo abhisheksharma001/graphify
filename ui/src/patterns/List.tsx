@@ -7,6 +7,7 @@
 // The count is a fact about the filter bar above, not about the pattern: the same rule
 // reads 4 over an hour and 260 over a week. So the heading says which.
 
+import type { Ref } from 'react'
 import type { Pattern } from '../api'
 import { count, named } from '../format'
 
@@ -16,18 +17,23 @@ export default function List({
   stale,
   onSelect,
   onNew,
+  newRef,
 }: {
   patterns: Pattern[]
   selected: number | null
   stale: boolean
   onSelect: (id: number) => void
   onNew: () => void
+  /** The "New pattern" button, for the screen that has to put focus back on it. */
+  newRef?: Ref<HTMLButtonElement>
 }) {
   return (
-    <nav className="pattern-list card">
+    // Named: the header's tabs are a `nav` too, and two of them with no name are two
+    // things a reader hears as "navigation".
+    <nav className="pattern-list card" aria-label="Patterns">
       <h2>Patterns</h2>
       <p className="sub">Matched calls in this selection.</p>
-      <button type="button" className="new-pattern" onClick={onNew}>
+      <button type="button" className="new-pattern" ref={newRef} onClick={onNew}>
         New pattern
       </button>
       {patterns.length === 0 ? (

@@ -33,13 +33,22 @@ export default function Login({ onDone }: { onDone: () => void }) {
         id="password"
         type="password"
         autoFocus
+        // Says what the field is for, so a password manager can fill it and a reader's own
+        // tools can label it.
+        autoComplete="current-password"
         value={password}
         onChange={(e) => setPassword(e.target.value)}
+        aria-invalid={error !== null}
+        aria-describedby={error !== null ? 'login-error' : undefined}
       />
       <button type="submit" disabled={busy}>
         {busy ? 'Signing in…' : 'Sign in'}
       </button>
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert" id="login-error">
+          {error}
+        </p>
+      )}
     </form>
   )
 }

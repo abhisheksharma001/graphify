@@ -26,9 +26,10 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from '../api'
 import { MODELS, Unauthorized } from '../api'
-import type { Assistant, Job, JobStatus, Labelled, Plan, Synthesized } from '../api'
+import type { Assistant, Job, JobStatus, Labelled, Plan, Source, Synthesized } from '../api'
 import { DASH } from '../format'
 import { Cancelled, JobFailed, settle } from '../jobs'
+import { label } from '../Settings'
 import PlanTable from './PlanTable'
 
 /** The gate. Under this the wizard reads nothing, whatever is clicked. A plan the model is
@@ -84,10 +85,17 @@ type Run = {
 
 export default function Wizard({
   org,
+  source: kind = null,
   assistants,
   onError,
 }: {
   org: number
+  /** What this org's calls come from (S-150). The first step asks it what there is to
+   * read rather than assuming an account with agents in it: a source with a catalog can
+   * be asked for an agent's prompt, and one without — a file of calls, or a source the
+   * engine has not described — gets a box to paste one into. Null is treated as "no
+   * catalog", because a paste box always works and an offer to read might not. */
+  source?: Source | null
   assistants: Assistant[]
   onError: (e: unknown) => void
 }) {
@@ -98,6 +106,9 @@ export default function Wizard({
   const [sample, setSample] = useState(DEFAULT_SAMPLE)
   const [pasted, setPasted] = useState('')
   const [readPrompt, setReadPrompt] = useState(false)
+  /** The agent's prompt as pasted, for a source with nothing to read one from. */
+  const [pastedPrompt, setPastedPrompt] = useState('')
+  const hasCatalog = kind?.catalog === true
   const [model, setModel] = useState<string>(MODELS[0])
   const [cap, setCap] = useState(DEFAULT_CAP)
 
@@ -136,6 +147,16 @@ export default function Wizard({
       open.current = false
     }
   }, [])
+
+  // The step's own heading takes focus when the step arrives: on opening the wizard, and on
+  // Next, Back and "Start another". Each of those buttons is gone the moment it is pressed
+  // — it belonged to the screen or the step before — and focus left on nothing starts
+  // again from the top of the page. The heading is where the new step begins, and it says
+  // which step this is to a reader who cannot see that the card changed.
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    heading.current?.focus()
+  }, [step])
 
   /** The go, once. A ref and not a piece of state: it has to be true for the very next
    * event, and a re-render is too late for the second click of a double-click. */
@@ -224,6 +245,9 @@ export default function Wizard({
    * prompts, each labelled, because the model is being asked what these agents were told
    * to do and one of them is not an answer for the others. */
   async function systemPrompt(): Promise<string | undefined> {
+    // No catalog: what was pasted, or nothing. Never a request for an agent this source
+    // cannot have — and a ticked box left over from somewhere else is not consulted.
+    if (!hasCatalog) return pastedPrompt.trim() || undefined
     if (!readPrompt || assistantIds.length === 0) return undefined
     const parts: string[] = []
     for (const id of assistantIds) {
@@ -397,39 +421,69 @@ export default function Wizard({
       <div className="wizard-left">
         {step === 1 ? (
           <div className="card">
-            <h3>1 &middot; Which calls</h3>
+            <h3 ref={heading} tabIndex={-1}>
+              1 &middot; Which calls
+            </h3>
 
-            <div className="field">
-              <label htmlFor="w-assistants">Assistants</label>
-              <select
-                id="w-assistants"
-                multiple
-                value={assistantIds}
-                onChange={(e) =>
-                  setAssistantIds([...e.target.selectedOptions].map((o) => o.value))
-                }
-              >
-                {assistants.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name ?? a.id}
-                  </option>
-                ))}
-              </select>
-              <span className="hint">
-                {assistantIds.length === 0
-                  ? 'all assistants in this org'
-                  : `${assistantIds.length} selected`}
-              </span>
-            </div>
+            {/* Where the calls come from, said before anything is chosen: everything
+                below is offered or not because of it. */}
+            <p className="hint">
+              {kind === null
+                ? 'Calls in this org.'
+                : `Calls in this org come from: ${label(kind.provider)}.`}
+            </p>
+
+            {/* A picker with nothing in it is a control that cannot be used. A source that
+                lists no agents gets the sentence instead; one that does but has none yet
+                keeps the picker, empty, because that is something a sync will fill. */}
+            {hasCatalog || assistants.length > 0 ? (
+              <div className="field">
+                <label htmlFor="w-assistants">Assistants</label>
+                <select
+                  id="w-assistants"
+                  multiple
+                  value={assistantIds}
+                  onChange={(e) =>
+                    setAssistantIds([...e.target.selectedOptions].map((o) => o.value))
+                  }
+                >
+                  {assistants.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name ?? a.id}
+                    </option>
+                  ))}
+                </select>
+                <span className="hint">
+                  {assistantIds.length === 0
+                    ? 'all assistants in this org'
+                    : `${assistantIds.length} selected`}
+                </span>
+              </div>
+            ) : (
+              <p className="hint">
+                This source lists no agents, so there is none to pick: the plan is drawn
+                for every call in this org.
+              </p>
+            )}
 
             <fieldset className="field">
               <legend className="label">Calls to read</legend>
               {/* Two answers to one question, so picking either clears the other. Typing in
-                  a box picks it: reaching for the number and then wondering why the paste
-                  box won is the kind of thing nobody reports and everybody hits. */}
+                  a box picks it, and so does clicking into it: reaching for the number and
+                  then wondering why the paste box won is the kind of thing nobody reports
+                  and everybody hits.
+
+                  Typing and clicking, not focus. Tab passes through both boxes on its way
+                  down the form, and a box that chose itself on focus left a keyboard
+                  reader on "these call ids" having chosen nothing — and, since which of
+                  the two is chosen is part of what a quote is for, threw away a priced run
+                  they tabbed past. Each radio is labelled by its own words, and each box
+                  says what it holds: a label that pointed at the box left the radio with
+                  no name at all. */}
               <div className="row">
-                <label htmlFor="w-last">
+                <label htmlFor="w-source-last">
                   <input
+                    id="w-source-last"
                     type="radio"
                     name="w-source"
                     checked={source === 'last'}
@@ -442,13 +496,18 @@ export default function Wizard({
                   type="number"
                   min="1"
                   className="last-custom"
+                  aria-label="How many of the newest calls"
                   value={sample}
-                  onChange={(e) => setSample(e.target.value)}
-                  onFocus={() => setSource('last')}
+                  onChange={(e) => {
+                    setSample(e.target.value)
+                    setSource('last')
+                  }}
+                  onClick={() => setSource('last')}
                 />
               </div>
-              <label htmlFor="w-ids">
+              <label htmlFor="w-source-ids">
                 <input
+                  id="w-source-ids"
                   type="radio"
                   name="w-source"
                   checked={source === 'ids'}
@@ -459,31 +518,53 @@ export default function Wizard({
               <textarea
                 id="w-ids"
                 rows={3}
+                aria-label="The call ids to read"
                 value={pasted}
-                onChange={(e) => setPasted(e.target.value)}
-                onFocus={() => setSource('ids')}
+                onChange={(e) => {
+                  setPasted(e.target.value)
+                  setSource('ids')
+                }}
+                onClick={() => setSource('ids')}
                 placeholder="One per line, or separated by commas"
               />
             </fieldset>
 
-            <div className="field">
-              <span className="label">The agent&rsquo;s prompt</span>
-              <label htmlFor="w-prompt">
-                <input
-                  id="w-prompt"
-                  type="checkbox"
-                  checked={readPrompt}
-                  onChange={(e) => setReadPrompt(e.target.checked)}
-                  disabled={assistantIds.length === 0}
-                />{' '}
-                read it, so the plan knows what the agent was told to do
-              </label>
-              <span className="hint">
-                {assistantIds.length === 0
-                  ? 'Select an assistant above and this can be read.'
-                  : 'Sent with the criterion. Read once, here, and never carried by the picker.'}
-              </span>
-            </div>
+            {hasCatalog ? (
+              <div className="field">
+                <span className="label">The agent&rsquo;s prompt</span>
+                <label htmlFor="w-prompt">
+                  <input
+                    id="w-prompt"
+                    type="checkbox"
+                    checked={readPrompt}
+                    onChange={(e) => setReadPrompt(e.target.checked)}
+                    disabled={assistantIds.length === 0}
+                  />{' '}
+                  read it, so the plan knows what the agent was told to do
+                </label>
+                <span className="hint">
+                  {assistantIds.length === 0
+                    ? 'Select an assistant above and this can be read.'
+                    : 'Sent with the criterion. Read once, here, and never carried by the picker.'}
+                </span>
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="w-prompt-paste">The agent&rsquo;s prompt</label>
+                <textarea
+                  id="w-prompt-paste"
+                  rows={4}
+                  value={pastedPrompt}
+                  onChange={(e) => setPastedPrompt(e.target.value)}
+                  placeholder="Paste what the agent was told to do. Optional."
+                />
+                <span className="hint">
+                  This source has no agent to read a prompt from, so paste one if you have
+                  it. It is sent with the criterion when the plan is drafted, to the model
+                  you pick below, and is not stored. Leave it empty to plan without it.
+                </span>
+              </div>
+            )}
 
             <div className="field">
               <label htmlFor="w-model">Model</label>
@@ -518,7 +599,9 @@ export default function Wizard({
           </div>
         ) : (
           <div className="card">
-            <h3>2 &middot; What to count</h3>
+            <h3 ref={heading} tabIndex={-1}>
+              2 &middot; What to count
+            </h3>
 
             <div className="field">
               <label htmlFor="w-criterion">In a line</label>
@@ -721,10 +804,16 @@ export default function Wizard({
               </div>
             )}
 
-            {busy !== null && <p className="hint">{busy}</p>}
+            {busy !== null && (
+              <p className="hint" role="status">
+                {busy}
+              </p>
+            )}
             {failed !== null && (
               <div className="failed">
-                <p className="error">{failed.message}</p>
+                <p className="error" role="alert">
+                  {failed.message}
+                </p>
                 {failed.log !== '' && (
                   <details>
                     <summary>Everything the brain wrote</summary>

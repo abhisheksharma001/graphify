@@ -20,13 +20,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
-import type { ChartPref } from './api'
+import type { ChartPref, Source } from './api'
 import analysisEntries, { STRUCTURED } from './charts/Analysis'
 import EndedGroups from './charts/EndedGroups'
 import packEntries from './charts/Pack'
 import { dashboardPdf } from './pdf'
 import type { Card, Pair } from './pdf'
 import PdfButton from './pdf/Button'
+import { reported } from './charts/entry'
 import type { Entry } from './charts/entry'
 import type { Chart } from './series'
 
@@ -43,16 +44,16 @@ type Row = ChartPref & {
 const label = (id: string) => (id.startsWith(STRUCTURED) ? id.slice(STRUCTURED.length) : id)
 
 /** Every chart this page could draw, in the order it ships in. */
-function build(chart: Chart, stale: boolean): Entry[] {
+function build(chart: Chart, stale: boolean, source: Source | null): Entry[] {
   return [
     {
-      id: 'ended_groups',
-      title: 'Calls by ended group',
+      ...reported('ended_groups', 'Calls by ended group', ['ended_group'], source, stale, () => (
+        <EndedGroups chart={chart} stale={stale} />
+      )),
       wide: true,
-      node: <EndedGroups chart={chart} stale={stale} />,
     },
-    ...packEntries(chart.stats, stale),
-    ...analysisEntries(chart.stats, stale),
+    ...packEntries(chart.stats, stale, source),
+    ...analysisEntries(chart.stats, stale, source),
   ]
 }
 
@@ -84,12 +85,16 @@ function drawn(entries: Entry[], list: Row[]): Entry[] {
 
 export default function Dashboard({
   org,
+  source,
   chart,
   selection,
   stale,
   onError,
 }: {
   org: number
+  /** What the org's source can report, as the engine declared it. A chart over a column
+   * it never fills shows that instead of an empty plot (S-142). Null until known. */
+  source: Source | null
   chart: Chart
   /** Which calls these charts are about, for the header of the downloaded copy. */
   selection: Pair[]
@@ -117,7 +122,7 @@ export default function Dashboard({
     }
   }, [org, onError])
 
-  const entries = build(chart, stale)
+  const entries = build(chart, stale, source)
   const list = rows(entries, layout)
 
   /** The page reorders now and the write follows. A layout is a preference, so waiting on
@@ -185,7 +190,8 @@ export default function Dashboard({
   )
 }
 
-function Menu({
+/** Which charts are drawn and in what order. Exported for its test and for nothing else. */
+export function Menu({
   list,
   onToggle,
   onMove,
@@ -215,20 +221,28 @@ function Menu({
           </label>
           {!row.present && <span className="hint">not in this range</span>}
           {/* Dragging is for a pointer and nothing else, so the order is reachable by a
-              pair of real buttons too. */}
+              pair of real buttons too.
+
+              `aria-disabled` at the two ends, not `disabled`: the arrow that takes a row
+              to the top switches itself off under the finger that pressed it, and a
+              disabled button cannot keep the focus — it fell to the page, with the row
+              the reader was moving left behind (S-168). Said as unavailable, still
+              where the reader is, and pressing it moves nothing. */}
           <button
+            type="button"
             className="nudge"
-            disabled={i === 0}
+            aria-disabled={i === 0}
             aria-label={`Move ${row.title} up`}
-            onClick={() => onMove(i, i - 1)}
+            onClick={() => i > 0 && onMove(i, i - 1)}
           >
             ↑
           </button>
           <button
+            type="button"
             className="nudge"
-            disabled={i === list.length - 1}
+            aria-disabled={i === list.length - 1}
             aria-label={`Move ${row.title} down`}
-            onClick={() => onMove(i, i + 1)}
+            onClick={() => i < list.length - 1 && onMove(i, i + 1)}
           >
             ↓
           </button>

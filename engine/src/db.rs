@@ -1,8 +1,8 @@
 //! SQLite storage. Opens the file, runs migrations, and writes the two row
 //! shapes the sync path produces. No ORM: plain SQL, one statement per helper.
 
-use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use rusqlite_migration::{Migrations, M};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,10 @@ const INIT: &str = include_str!("../migrations/0001_init.sql");
 const GLOBAL_SECRETS: &str = include_str!("../migrations/0002_global_secrets.sql");
 const JOBS_ORG: &str = include_str!("../migrations/0003_jobs_org.sql");
 const JOBS_NOTE: &str = include_str!("../migrations/0004_jobs_note.sql");
+const CALL_ORG_KEY: &str = include_str!("../migrations/0005_call_org_key.sql");
+const COST_PLATFORM: &str = include_str!("../migrations/0006_cost_platform.sql");
+const TURN_LATENCIES_MS: &str = include_str!("../migrations/0007_turn_latencies_ms.sql");
+const COST_CURRENCY: &str = include_str!("../migrations/0008_cost_currency.sql");
 
 /// How long an open connection waits for another one to let go before giving up. Long
 /// enough to cover any statement this file runs; short enough that a genuinely stuck
@@ -114,6 +118,51 @@ pub struct Pattern {
     pub created_at: Option<String>,
 }
 
+/// One labelled call as a check measured it: what the model said, what the rule said.
+#[derive(Debug)]
+pub struct CheckedLabel<'a> {
+    pub call_id: &'a str,
+    pub llm_match: bool,
+    pub rule_match: bool,
+    pub evidence: Option<&'a str>,
+}
+
+/// What a check measured, whole: the label rows, and the figure they add up to. One value
+/// because the two are written together or not at all — on their own by
+/// `record_agreement`, and by `finish_check` in the transaction that closes the job which
+/// bought them (S-155).
+#[derive(Debug)]
+pub struct Agreement<'a> {
+    pub pattern_id: i64,
+    /// The pattern's own org, which is whose calls these are.
+    pub org_id: i64,
+    pub labels: Vec<CheckedLabel<'a>>,
+    /// The fraction of `labels` the rule and the model agree about.
+    pub agreement: f64,
+}
+
+/// What one purge removed (`purge_calls`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Purged {
+    /// Every `calls` row that went, whatever the reason.
+    pub calls: usize,
+    /// How many of them went because their `created_at` is not a date SQLite can read
+    /// (S-180), rather than because of how old or how many they were.
+    pub unreadable: usize,
+}
+
+/// As a report line says it: the count, and — only when there were any — how many of
+/// them were the kind nothing else explains. A purge that found none reads as it always did.
+impl std::fmt::Display for Purged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.calls)?;
+        if self.unreadable > 0 {
+            write!(f, " ({} of them had a date the database cannot read)", self.unreadable)?;
+        }
+        Ok(())
+    }
+}
+
 /// The tables keyed to a call, which a purge takes with it. Named here rather than written
 /// into one statement so there is a list to check: `engine/tests/db.rs` reads every
 /// `call_id` column out of the schema and fails, naming the table, if one is missing from
@@ -142,7 +191,7 @@ fn pattern_row(r: &Row) -> rusqlite::Result<Pattern> {
     })
 }
 
-/// A `calls` row. Every field Vapi may omit is an `Option`: missing stays NULL, never 0.
+/// A `calls` row. Every field a source may omit is an `Option`: missing stays NULL, never 0.
 #[derive(Debug, Default)]
 pub struct Call {
     pub id: String,
@@ -162,7 +211,7 @@ pub struct Call {
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub llm_prompt_tokens: Option<i64>,
@@ -189,6 +238,33 @@ pub struct Call {
     pub recording_url: Option<String>,
     pub slim: Option<String>,
     pub synced_at: Option<String>,
+    /// The per-turn latencies as the source sent them: a JSON array of milliseconds, in
+    /// the order received (S-139). `None` when no such list arrived — never one made from
+    /// the summary columns. Last, because the column was added last.
+    pub turn_latencies_ms: Option<String>,
+    /// The unit `cost` and its parts are in (S-144): an ISO 4217 code in capitals, or
+    /// `credits`. `None` on a call with no cost; never `None` beside one. Last, because
+    /// the column was added last and `source::Field` follows the table's order.
+    pub cost_currency: Option<String>,
+}
+
+impl Call {
+    /// Whether the row carries a cost of any kind — the total or any of its parts. What
+    /// decides whether it needs a unit: an amount with no unit cannot be added to
+    /// anything, and a unit with no amount is the unit of nothing.
+    pub fn has_cost(&self) -> bool {
+        [
+            self.cost,
+            self.cost_stt,
+            self.cost_llm,
+            self.cost_tts,
+            self.cost_platform,
+            self.cost_transport,
+            self.cost_analysis,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
 }
 
 /// One `tool_calls` row. The owning call id is passed separately to `replace_tool_calls`.
@@ -201,7 +277,7 @@ pub struct ToolCall {
     pub result_excerpt: Option<String>,
 }
 
-/// One `tools` row. `kind` is Vapi's top-level `type`, which is a Rust keyword.
+/// One `tools` row. `kind` is the column `type`, which is a Rust keyword.
 #[derive(Debug, Default)]
 pub struct Tool {
     pub id: String,
@@ -247,6 +323,87 @@ fn org_row(r: &Row) -> rusqlite::Result<Org> {
     })
 }
 
+/// Every migration, in order. One list, so the connection that migrates and the one that
+/// only checks it is not behind (`open_read_only`) cannot disagree about what is latest.
+fn migrations() -> Migrations<'static> {
+    Migrations::new(vec![
+        M::up(INIT),
+        M::up(GLOBAL_SECRETS),
+        M::up(JOBS_ORG),
+        M::up(JOBS_NOTE),
+        M::up(CALL_ORG_KEY),
+        M::up(COST_PLATFORM),
+        M::up(TURN_LATENCIES_MS),
+        M::up(COST_CURRENCY),
+    ])
+}
+
+/// How many links a database path may lead through before it reaches a file. The
+/// operating system gives up at forty; nobody's `data/graphify.db` is behind more than
+/// one or two, and a path that is still a link after this many is going round in a circle.
+const MAX_LINKS: usize = 16;
+
+/// Make the database file, if there is none, readable and writable by its owner and by
+/// nobody else (S-186), before SQLite opens it. SQLite would make it 0644 less the umask
+/// — readable by every account on an ordinary machine — and it holds every transcript of
+/// every org. The journal SQLite keeps beside it takes the database's mode, so this is
+/// the one place the mode of either is decided.
+///
+/// At creation and not by `chmod` afterwards, for the reason `.secret` is: whoever opens
+/// a file in the instant it is readable keeps what they opened.
+///
+/// And only ever by *creating*. `create_new` makes a file that was not there or touches
+/// nothing; it never opens one that is. That matters more than it looks: closing any
+/// descriptor on a file gives up every lock this process holds on that file, SQLite's
+/// included, so opening a live database "just to look" and letting the handle go is how
+/// a database is corrupted. A file that is already there is left exactly as it is — its
+/// mode too, which was somebody's choice or an earlier graphify's, and is not this
+/// function's to change in passing.
+fn create_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    // Two names SQLite does not take for a file at that path — a database in memory and
+    // a temporary one. Nothing to make, and making one would leave a file called
+    // `:memory:` behind. (The third such name, an address, never gets here: `Db::open`.)
+    let name = path.as_os_str().to_string_lossy();
+    if name.is_empty() || name == ":memory:" {
+        return Ok(());
+    }
+
+    let mut at = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&at) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("creating {}", at.display())),
+        }
+        // Something has this name already. A file, or a link that reaches one: nothing
+        // to make.
+        if at.exists() {
+            return Ok(());
+        }
+        // A link that reaches nothing yet. SQLite follows it and makes the file at the
+        // far end, so that is the file to make first: one step along, and round again.
+        let next = std::fs::read_link(&at)
+            .with_context(|| format!("reading where {} leads", at.display()))?;
+        at = match at.parent() {
+            Some(dir) => dir.join(next),
+            None => next,
+        };
+    }
+    bail!(
+        "{} leads through more than {MAX_LINKS} links without reaching a file",
+        path.display()
+    )
+}
+
+/// Whether a database is named by an address (`file:…`) and not by a path. SQLite reads
+/// an address for itself — which file, and with what parameters — so the file behind one
+/// is not a file `create_private` can find and make first.
+fn is_address(path: &Path) -> bool {
+    path.as_os_str().to_string_lossy().starts_with("file:")
+}
+
 pub struct Db {
     conn: Connection,
     /// The file this connection was opened on. Kept because the engine spawns the brain
@@ -257,17 +414,37 @@ pub struct Db {
 
 impl Db {
     /// Open (creating parent dirs and the file if needed) and migrate to the latest schema.
-    /// Safe to call on an existing file: migrations are tracked in `user_version`.
+    /// Safe to call on an existing file: migrations are tracked in `user_version`. A file
+    /// made here is mode 0600 (S-186); one that is already there keeps its mode; and a
+    /// database named by a `file:` address is opened and never made.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir)
-                    .with_context(|| format!("creating {}", dir.display()))?;
+        let mut conn = if is_address(path) {
+            // An address is opened if its database is there, and never made (S-186): what
+            // SQLite makes it makes 0644, and this cannot make the file first because
+            // only SQLite knows which file it is. So no CREATE flag — which a `mode=rwc`
+            // in the address cannot add back — and no folder made from the address's text.
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI;
+            Connection::open_with_flags(path, flags).with_context(|| {
+                format!(
+                    "opening {}: a database named by a `file:` address is opened if it is \
+                     there and never made, because it could not be made private; name a \
+                     new database by its path",
+                    path.display()
+                )
+            })?
+        } else {
+            if let Some(dir) = path.parent() {
+                if !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir)
+                        .with_context(|| format!("creating {}", dir.display()))?;
+                }
             }
-        }
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+            create_private(path)?;
+            Connection::open(path).with_context(|| format!("opening {}", path.display()))?
+        };
         // Two processes share this file the moment anything schedules a sync: the server
         // holds it open all day, and at six the sync opens it again. SQLite's default for
         // a caller that finds the file locked is to fail it immediately with "database is
@@ -275,14 +452,49 @@ impl Db {
         // short transaction — so waiting is the whole fix.
         conn.busy_timeout(BUSY_TIMEOUT)
             .context("setting the busy timeout")?;
-        Migrations::new(vec![
-            M::up(INIT),
-            M::up(GLOBAL_SECRETS),
-            M::up(JOBS_ORG),
-            M::up(JOBS_NOTE),
-        ])
+        migrations()
             .to_latest(&mut conn)
             .context("running migrations")?;
+        Ok(Self {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Open a database that is already there, for reading only (S-170). Nothing is
+    /// created and nothing is migrated, and SQLite itself refuses every statement that
+    /// would change a row — so a caller holding this cannot write, whichever helper below
+    /// it reaches for. The price is that the file has to be at this build's schema
+    /// already: the readers in `queries` name today's columns, and bringing an older file
+    /// up to date is a write.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            bail!(
+                "there is no database at {} yet; `graphify demo`, `sync` or `import` makes one",
+                path.display()
+            );
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("opening {} read-only", path.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .context("setting the busy timeout")?;
+        let pending = migrations()
+            .pending_migrations(&conn)
+            .with_context(|| format!("reading the schema version of {}", path.display()))?;
+        if pending > 0 {
+            bail!(
+                "{} is {pending} migration(s) behind this build, and a read-only open does \
+                 not bring it up to date; run `graphify serve` once, which does",
+                path.display()
+            );
+        }
+        if pending < 0 {
+            bail!(
+                "{} was written by a newer graphify than this one",
+                path.display()
+            );
+        }
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -308,6 +520,15 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// An org on a named provider. `create_org` leaves the column to its default.
+    pub fn create_org_as(&self, name: &str, provider: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO orgs (name, provider, created_at) VALUES (?1, ?2, datetime('now'))",
+            params![name, provider],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     pub fn list_orgs(&self) -> Result<Vec<Org>> {
         let mut stmt = self
             .conn
@@ -316,19 +537,22 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Insert the call, or overwrite it wholesale if the id is already stored.
-    /// `INSERT OR REPLACE` is safe here because nothing references `calls` by foreign key.
+    /// Insert the call, or overwrite it wholesale if this org already stores the id.
+    /// `INSERT OR REPLACE` is safe here because nothing references `calls` by foreign key,
+    /// and since S-104 the key it replaces on is `(org_id, id)`: another org's call with the
+    /// same id is another row and is left exactly as it was.
     pub fn upsert_call(&self, c: &Call) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO calls (
                 id, org_id, assistant_id, assistant_version, phone_number_id, call_type, status,
                 created_at, started_at, ended_at, duration_s, ended_reason, ended_group,
-                cost, cost_stt, cost_llm, cost_tts, cost_vapi, cost_transport, cost_analysis,
+                cost, cost_stt, cost_llm, cost_tts, cost_platform, cost_transport, cost_analysis,
                 llm_prompt_tokens, llm_completion_tokens, llm_cached_tokens, tts_characters,
                 transferred, transfer_destination, tool_calls, tool_failures, turns,
                 lat_turn_avg_ms, lat_turn_p50_ms, lat_turn_p95_ms, lat_model_avg_ms,
                 lat_voice_avg_ms, lat_transcriber_avg_ms, lat_endpointing_avg_ms, turn_latencies,
-                success_eval, summary, structured, transcript, recording_url, slim, synced_at
+                success_eval, summary, structured, transcript, recording_url, slim, synced_at,
+                turn_latencies_ms, cost_currency
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
@@ -337,7 +561,8 @@ impl Db {
                 ?25, ?26, ?27, ?28, ?29,
                 ?30, ?31, ?32, ?33,
                 ?34, ?35, ?36, ?37,
-                ?38, ?39, ?40, ?41, ?42, ?43, ?44
+                ?38, ?39, ?40, ?41, ?42, ?43, ?44,
+                ?45, ?46
             )",
             params![
                 c.id,
@@ -357,7 +582,7 @@ impl Db {
                 c.cost_stt,
                 c.cost_llm,
                 c.cost_tts,
-                c.cost_vapi,
+                c.cost_platform,
                 c.cost_transport,
                 c.cost_analysis,
                 c.llm_prompt_tokens,
@@ -384,23 +609,35 @@ impl Db {
                 c.recording_url,
                 c.slim,
                 c.synced_at,
+                c.turn_latencies_ms,
+                c.cost_currency,
             ],
         )?;
         Ok(())
     }
 
     /// Swap a call's tool rows for `rows`, atomically. A re-sync must not double them up.
-    pub fn replace_tool_calls(&mut self, call_id: &str, rows: &[ToolCall]) -> Result<()> {
+    /// The call is named by its org and its id, which is what it takes to name one (S-104).
+    pub fn replace_tool_calls(
+        &mut self,
+        org_id: i64,
+        call_id: &str,
+        rows: &[ToolCall],
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM tool_calls WHERE call_id = ?1", params![call_id])?;
+        tx.execute(
+            "DELETE FROM tool_calls WHERE org_id = ?1 AND call_id = ?2",
+            params![org_id, call_id],
+        )?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO tool_calls
-                    (call_id, name, seconds_from_start, failed, arguments, result_excerpt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    (org_id, call_id, name, seconds_from_start, failed, arguments, result_excerpt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for t in rows {
                 stmt.execute(params![
+                    org_id,
                     call_id,
                     t.name,
                     t.seconds_from_start,
@@ -445,7 +682,7 @@ impl Db {
     }
 
     /// Newest `created_at` stored for the org, or NULL if it has no calls yet. Used as the
-    /// incremental cutoff, so it must be the raw Vapi string, not a reformatted one.
+    /// incremental cutoff, so it must be the string as stored, not a reformatted one.
     pub fn newest_call_created_at(&self, org_id: i64) -> Result<Option<String>> {
         Ok(self.conn.query_row(
             "SELECT max(created_at) FROM calls WHERE org_id = ?1",
@@ -454,7 +691,7 @@ impl Db {
         )?)
     }
 
-    /// Names of the org's tools whose `type` is `transferCall`. Empty until S-10 fills
+    /// Names of the org's tools the catalog marked as transfers. Empty until S-10 fills
     /// `tools`, which only means transfers get spotted by ended reason and destination.
     pub fn transfer_tool_names(&self, org_id: i64) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare(
@@ -465,18 +702,33 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
     }
 
-    pub fn upsert_tool(&self, t: &Tool) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO tools (id, org_id, name, type, is_transfer, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    /// Write one tool of an org's catalog. `false` means it was not written, because the
+    /// row with this id is another org's (S-183).
+    ///
+    /// `tools.id` is a key by itself (`0001_init.sql`), so there is room for one row per
+    /// id in the whole database. This used to be `INSERT OR REPLACE`, which made an org's
+    /// sync the owner of any id it listed: a tool another org had stored went to the
+    /// syncing org, and with it whether that org's calls count as transferred. An org now
+    /// writes a new row or rewrites its own, and leaves anybody else's exactly as it is.
+    pub fn upsert_tool(&self, t: &Tool) -> Result<bool> {
+        let written = self.conn.execute(
+            "INSERT INTO tools (id, org_id, name, type, is_transfer, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, type = excluded.type,
+                is_transfer = excluded.is_transfer, fetched_at = excluded.fetched_at
+              WHERE tools.org_id = excluded.org_id",
             params![t.id, t.org_id, t.name, t.kind, t.is_transfer, t.fetched_at],
         )?;
-        Ok(())
+        Ok(written > 0)
     }
 
-    pub fn upsert_assistant(&self, a: &Assistant) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO assistants (
+    /// Write one assistant of an org's catalog. `false` means it was not written, because
+    /// the row with this id is another org's (S-183) — for the reason on [`Db::upsert_tool`],
+    /// and here the row carries a system prompt.
+    pub fn upsert_assistant(&self, a: &Assistant) -> Result<bool> {
+        let written = self.conn.execute(
+            "INSERT INTO assistants (
                 id, org_id, name, version, model_provider, model, voice_provider,
                 transcriber_provider, transcriber_model, system_prompt, prompt_sha256,
                 first_message, tool_ids, structured_schema, fetched_at
@@ -484,7 +736,19 @@ impl Db {
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, ?15
-             )",
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, version = excluded.version,
+                model_provider = excluded.model_provider, model = excluded.model,
+                voice_provider = excluded.voice_provider,
+                transcriber_provider = excluded.transcriber_provider,
+                transcriber_model = excluded.transcriber_model,
+                system_prompt = excluded.system_prompt,
+                prompt_sha256 = excluded.prompt_sha256,
+                first_message = excluded.first_message, tool_ids = excluded.tool_ids,
+                structured_schema = excluded.structured_schema,
+                fetched_at = excluded.fetched_at
+              WHERE assistants.org_id = excluded.org_id",
             params![
                 a.id,
                 a.org_id,
@@ -503,20 +767,22 @@ impl Db {
                 a.fetched_at,
             ],
         )?;
-        Ok(())
+        Ok(written > 0)
     }
 
-    /// The pair that decides whether a stored assistant is still current: its version and
-    /// the hash of its system prompt. `None` means the assistant is not stored at all.
+    /// The pair that decides whether an org's stored assistant is still current: its
+    /// version and the hash of its system prompt. `None` means that org has not stored it
+    /// — whether or not another org holds a row with the same id (S-183).
     pub fn assistant_fingerprint(
         &self,
+        org_id: i64,
         id: &str,
     ) -> Result<Option<(Option<String>, Option<String>)>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT version, prompt_sha256 FROM assistants WHERE id = ?1",
-                params![id],
+                "SELECT version, prompt_sha256 FROM assistants WHERE org_id = ?1 AND id = ?2",
+                params![org_id, id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
@@ -621,6 +887,18 @@ impl Db {
         Ok(())
     }
 
+    /// Whether SQLite reads `text` as a date — asked of SQLite, not worked out beside it.
+    /// Retention is `julianday(created_at) < julianday('now', …)`, and for a date SQLite
+    /// cannot read that comparison is NULL, which is never true: a call stored with one
+    /// would be kept for ever. So this is the question to ask of a `created_at` before it
+    /// is stored (S-180), and the answer is the engine's own, whatever version it is.
+    pub fn reads_as_date(&self, text: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT julianday(?1) IS NOT NULL")?
+            .query_row(params![text], |r| r.get(0))?)
+    }
+
     /// Enforce retention: drop calls older than `keep_days`, then drop everything past the
     /// newest `max_calls`. Returns how many `calls` rows went — the child rows that follow
     /// them are not a second number the caller has to explain.
@@ -628,6 +906,12 @@ impl Db {
     /// A call with no `created_at` has an unknown age, so the age sweep leaves it alone
     /// rather than guess it is old. The `max_calls` sweep sorts it last, since unknown
     /// recency is not recency.
+    ///
+    /// A call whose `created_at` is there and is not a date SQLite can read is a different
+    /// thing (S-180), and it goes, whatever date it claims: the age sweep below can never
+    /// reach it, so leaving it is keeping it for ever, which D-5 does not allow anybody.
+    /// Nothing stores such a date any more (`sync::store`); this is for the rows a build
+    /// from before that left behind, and they are counted apart so the report can say so.
     ///
     /// A purge takes the call and everything keyed to it. Three tables hold a `call_id`
     /// and only `tool_calls` used to be swept, so a purged call left its `pattern_labels`
@@ -643,9 +927,16 @@ impl Db {
         org_id: i64,
         keep_days: i64,
         max_calls: Option<i64>,
-    ) -> Result<usize> {
+    ) -> Result<Purged> {
         let tx = self.conn.transaction()?;
-        let mut gone = tx.execute(
+        let unreadable = tx.execute(
+            "DELETE FROM calls
+              WHERE org_id = ?1 AND created_at IS NOT NULL
+                AND julianday(created_at) IS NULL",
+            params![org_id],
+        )?;
+        let mut gone = unreadable;
+        gone += tx.execute(
             "DELETE FROM calls
               WHERE org_id = ?1 AND created_at IS NOT NULL
                 AND julianday(created_at) < julianday('now', ?2)",
@@ -660,14 +951,23 @@ impl Db {
                 params![org_id, max],
             )?;
         }
+        // An orphan is a row whose own org no longer holds its call (S-104). Matching on
+        // the id alone would let another org's call with the same id keep this one's words
+        // alive. `NOT EXISTS`, so a row with no org at all — one that predates the column
+        // and had no call to take an org from — matches nothing and goes too.
         for table in CALL_CHILDREN {
             tx.execute(
-                &format!("DELETE FROM {table} WHERE call_id NOT IN (SELECT id FROM calls)"),
+                &format!(
+                    "DELETE FROM {table}
+                      WHERE NOT EXISTS (SELECT 1 FROM calls c
+                                         WHERE c.org_id = {table}.org_id
+                                           AND c.id = {table}.call_id)"
+                ),
                 [],
             )?;
         }
         tx.commit()?;
-        Ok(gone)
+        Ok(Purged { calls: gone, unreadable })
     }
 
     /// The other half of an org's retention. `purge_calls` takes the call and every row
@@ -787,36 +1087,37 @@ impl Db {
     /// that raised and said what it spent: the complaint is already on stderr and in the
     /// log, and adding to it there would only push it further from the top.
     ///
-    /// The only helper here that runs more than one statement, for that reason.
+    /// The statements themselves are `close_job`, at the foot of this file, so that
+    /// `finish_check` below can run the same ones with one more fact beside them.
     pub fn finish_job(&self, id: i64, end: Ending<'_>) -> Result<()> {
-        let Ending {
-            status,
-            output,
-            cost_usd,
-            org_id,
-            note,
-            finished_at,
-        } = end;
-        // The ledger is keyed by day and the row by the instant, and they are the same
-        // moment: taking the date off the timestamp is what keeps them from being two.
-        let day = finished_at.get(..10).unwrap_or(finished_at);
         // Unchecked because the borrow checker cannot see what is true here: every caller
         // holds the `Db` behind a mutex and nothing else in the tree opens a transaction,
         // so there is no nesting for the checked form to prevent.
         let tx = self.conn.unchecked_transaction()?;
-        if cost_usd > 0.0 {
-            tx.execute(
-                "INSERT INTO spend (day, org_id, usd) VALUES (?1, ?2, ?3)
-                   ON CONFLICT(day, org_id) DO UPDATE SET usd = usd + excluded.usd",
-                params![day, org_id, cost_usd],
-            )?;
-        }
-        tx.execute(
-            "UPDATE jobs SET status = ?2, output = ?3, cost_usd = ?4, note = ?5,
-                    finished_at = ?6
-              WHERE id = ?1",
-            params![id, status, output, cost_usd, note, finished_at],
-        )?;
+        close_job(&tx, id, &end)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Close a check out, book what it cost and write what it measured, in one
+    /// transaction (S-155).
+    ///
+    /// `finish_job`'s reasoning, one fact further out. A check is a labelling run somebody
+    /// paid for in order to put a figure on a pattern, and the figure used to be written
+    /// by a later request the browser might never send: labels bought, a row reading
+    /// `done`, and a dash on the pattern. Ordering the two writes would only move that gap
+    /// to the instant between them. Inside one transaction a check that reads `done` has
+    /// its agreement on the pattern, and a figure is never on a pattern beside a job that
+    /// does not read `done` — which is the proof `copy::record` has always asked a job for.
+    ///
+    /// The close goes first so that a failure names the more serious thing. Either way
+    /// nothing is written: the caller closes the job without the measurement, because a
+    /// figure that will not land must not be what keeps a cost from being booked.
+    pub fn finish_check(&self, id: i64, end: Ending<'_>, measured: &Agreement<'_>) -> Result<()> {
+        // Unchecked for the reason `finish_job` gives.
+        let tx = self.conn.unchecked_transaction()?;
+        close_job(&tx, id, &end)?;
+        write_agreement(&tx, measured)?;
         tx.commit()?;
         Ok(())
     }
@@ -957,6 +1258,52 @@ impl Db {
         Ok(())
     }
 
+    /// A pattern's definition, written as a new pattern in another org (S-152). Returns
+    /// the new id.
+    ///
+    /// The column list is the whole of what crosses. `assistant_ids` is the first org's
+    /// agents and means nothing in another, so the copy is for every agent; `mode` is
+    /// always free, so a copy cannot start a daily spend nobody clicked; `daily_cap_usd`
+    /// is the schema's default. `sample_size` and `agreement` are left NULL: they measure
+    /// the rule against the first org's calls, and here nothing has been measured yet —
+    /// which is not zero. No label and no match is touched: this writes one row.
+    ///
+    /// `created_at` is the original's when it has one: the screen calls that column
+    /// "learned on", and the copy was learned when the original was. `now` is only for an
+    /// original that never said.
+    pub fn copy_pattern(&self, original: &Pattern, to_org: i64, now: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO patterns (org_id, name, criterion, assistant_ids, plan, rule, chart,
+                                   model, mode, created_at)
+             VALUES (?1, ?2, ?3, '[]', ?4, ?5, ?6, ?7, 'free', ?8)",
+            params![
+                to_org,
+                original.name,
+                original.criterion,
+                original.plan,
+                original.rule,
+                original.chart,
+                original.model,
+                original.created_at.as_deref().unwrap_or(now),
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Write what a check measured (S-152): one label row per call, with what the model
+    /// said and what the rule said, and the agreement between them on the pattern.
+    ///
+    /// One row per call per pattern. A call labelled before — by an earlier check, or by
+    /// the same job recorded twice — is replaced, not doubled. Labels of calls not named
+    /// here are left alone: in the modes with a model in the loop they are what stops a
+    /// call being read twice.
+    pub fn record_agreement(&mut self, measured: &Agreement<'_>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        write_agreement(&tx, measured)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Replace one pattern's rule-sourced matches.
     ///
     /// `source='rule'` rows are derived: they are whatever the rule says today, so a
@@ -969,9 +1316,10 @@ impl Db {
             params![pattern_id],
         )?;
         {
+            // The org is the pattern's own: a pattern only ever matches its org's calls.
             let mut stmt = tx.prepare(
-                "INSERT INTO pattern_matches (pattern_id, call_id, source)
-                 VALUES (?1, ?2, 'rule')",
+                "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source)
+                 VALUES (?1, (SELECT org_id FROM patterns WHERE id = ?1), ?2, 'rule')",
             )?;
             for id in call_ids {
                 stmt.execute(params![pattern_id, id])?;
@@ -980,4 +1328,63 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The statements that close a job: what it cost into the day's ledger, and its ending
+/// onto the row. Always inside a transaction — `Db::finish_job` says why they are one fact.
+fn close_job(tx: &Connection, id: i64, end: &Ending<'_>) -> rusqlite::Result<()> {
+    // The ledger is keyed by day and the row by the instant, and they are the same
+    // moment: taking the date off the timestamp is what keeps them from being two.
+    let day = end.finished_at.get(..10).unwrap_or(end.finished_at);
+    if end.cost_usd > 0.0 {
+        tx.execute(
+            "INSERT INTO spend (day, org_id, usd) VALUES (?1, ?2, ?3)
+               ON CONFLICT(day, org_id) DO UPDATE SET usd = usd + excluded.usd",
+            params![day, end.org_id, end.cost_usd],
+        )?;
+    }
+    tx.execute(
+        "UPDATE jobs SET status = ?2, output = ?3, cost_usd = ?4, note = ?5,
+                finished_at = ?6
+          WHERE id = ?1",
+        params![id, end.status, end.output, end.cost_usd, end.note, end.finished_at],
+    )?;
+    Ok(())
+}
+
+/// The statements that write what a check measured: the label rows, then the figure.
+/// Always inside a transaction, so a figure is never on a pattern without the rows it
+/// was counted from.
+fn write_agreement(tx: &Connection, measured: &Agreement<'_>) -> rusqlite::Result<()> {
+    let Agreement {
+        pattern_id,
+        org_id,
+        labels,
+        agreement,
+    } = measured;
+    for label in labels {
+        tx.execute(
+            "DELETE FROM pattern_labels
+              WHERE pattern_id = ?1 AND org_id = ?2 AND call_id = ?3",
+            params![pattern_id, org_id, label.call_id],
+        )?;
+        tx.execute(
+            "INSERT INTO pattern_labels
+                    (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                pattern_id,
+                org_id,
+                label.call_id,
+                label.llm_match,
+                label.rule_match,
+                label.evidence
+            ],
+        )?;
+    }
+    tx.execute(
+        "UPDATE patterns SET agreement = ?2, sample_size = ?3 WHERE id = ?1",
+        params![pattern_id, agreement, labels.len() as i64],
+    )?;
+    Ok(())
 }

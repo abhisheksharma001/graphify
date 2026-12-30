@@ -28,7 +28,7 @@ export type Series = {
   total: number
   /** Bucket start (epoch ms) → calls. Absent means none, which is a real zero. */
   counts: Map<number, number>
-  /** Bucket start → raw `endedReason` → calls, for that bucket's tooltip. */
+  /** Bucket start → raw ended reason → calls, for that bucket's tooltip. */
   reasons: Map<number, Map<string, number>>
 }
 

@@ -10,6 +10,7 @@
 //! `apply` is the driver under the `graphify apply` subcommand, and owns the only SQL.
 
 use crate::db::Db;
+use crate::source::Speaker;
 use anyhow::{bail, Context, Result};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -20,6 +21,23 @@ use std::collections::{HashMap, HashSet};
 /// compile to an enormous automaton without ever looking wrong. 1 MB is far past anything
 /// a phrase-matching rule needs.
 const REGEX_BYTES: usize = 1 << 20;
+
+/// The most regular expressions one rule may hold (S-184). Each is tried on every line of
+/// every call the rule is run over, and a rule is run over a whole org with the database
+/// held — so how many there may be is a limit on how long everything else waits. The
+/// rules a model has written for this hold a handful.
+pub const MAX_REGEXES: usize = 50;
+
+/// The most entries any other list in a rule may hold (S-184): `any_phrases`,
+/// `ended_reasons`, `ended_groups`, `tool_called`, `tool_not_called`. Every one is a list
+/// of alternatives compared against each call.
+pub const MAX_LISTED: usize = 200;
+
+/// The most text the phrases and the regular expressions of one rule may add up to, in
+/// bytes (S-184). `REGEX_BYTES` bounds what one expression compiles to; this bounds how
+/// much there is to compile and to search for. The other lists hold names and codes that
+/// are compared whole, and are counted and not weighed.
+pub const MAX_PATTERN_BYTES: usize = 16 * 1024;
 
 /// The DSL, exactly as `docs/spec.md` spells it and exactly as `SynthesizeRule` returns
 /// it. Every field is optional; an empty rule matches every call.
@@ -79,10 +97,10 @@ pub struct Tool {
 }
 
 /// Which side of the conversation a line came from. `Other` is the system line and
-/// anything else Vapi labels: a real speaker, so it starts a turn, but neither of the two
+/// anything else a transcript labels: a real speaker, so it starts a turn, but neither of the two
 /// the DSL can ask for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Side {
+pub(crate) enum Side {
     User,
     Bot,
     Other,
@@ -116,6 +134,37 @@ pub fn validate(json: &str, name: &str) -> Result<Checked> {
     let rule: Rule =
         serde_json::from_str(json).with_context(|| format!("{name}: not a valid rule"))?;
 
+    // How much of it there is, before any of it is compiled (S-184). Counting costs
+    // nothing; compiling twenty thousand expressions took seconds and running them took
+    // the database away from everybody for as long as it lasted.
+    if rule.regex.len() > MAX_REGEXES {
+        bail!(
+            "{name}: regex holds {} expressions, and a rule holds at most {MAX_REGEXES}",
+            rule.regex.len()
+        );
+    }
+    for (key, list) in [
+        ("any_phrases", &rule.any_phrases),
+        ("ended_reasons", &rule.ended_reasons),
+        ("ended_groups", &rule.ended_groups),
+        ("tool_called", &rule.tool_called),
+        ("tool_not_called", &rule.tool_not_called),
+    ] {
+        if list.len() > MAX_LISTED {
+            bail!(
+                "{name}: {key} holds {} entries, and a list in a rule holds at most {MAX_LISTED}",
+                list.len()
+            );
+        }
+    }
+    let bytes: usize = rule.any_phrases.iter().chain(&rule.regex).map(String::len).sum();
+    if bytes > MAX_PATTERN_BYTES {
+        bail!(
+            "{name}: the phrases and regular expressions add up to {bytes} bytes, and a rule \
+             holds at most {MAX_PATTERN_BYTES}"
+        );
+    }
+
     let speaker = match rule.speaker.as_deref().map(str::trim).map(str::to_lowercase) {
         None => None,
         Some(word) => match word.as_str() {
@@ -148,6 +197,63 @@ pub fn validate(json: &str, name: &str) -> Result<Checked> {
         regexes,
         speaker,
     })
+}
+
+impl Checked {
+    /// The words in this rule that belong to one provider (S-151): the raw codes in
+    /// `ended_reasons`, as written, blanks left out.
+    ///
+    /// Everything else a rule can say is graphify's own. A phrase is what a person said.
+    /// `ended_groups` are the same eleven for every source, `transferred` and the
+    /// durations are normalised columns, and `speaker` is one of three words the seam
+    /// writes. A raw reason is the one condition whose meaning stops at the provider it
+    /// was read from: the same call, ended the same way, carries a different code on
+    /// another platform, so the condition does not fail there — it silently never holds.
+    pub fn provider_codes(&self) -> Vec<&str> {
+        self.rule
+            .ended_reasons
+            .iter()
+            .map(|code| code.trim())
+            .filter(|code| !code.is_empty())
+            .collect()
+    }
+
+    /// The tool names this rule asks about, in `tool_called` and `tool_not_called`. They
+    /// are an org's own words rather than a provider's — whoever built the agent named
+    /// them — so they travel between two orgs only when both agents have the tool.
+    pub fn tool_names(&self) -> Vec<&str> {
+        self.rule
+            .tool_called
+            .iter()
+            .chain(&self.rule.tool_not_called)
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+}
+
+/// What to tell somebody who is about to run a rule written on one provider's calls over
+/// another's, or `None` when there is nothing to tell: the providers are the same, or the
+/// rule uses no provider's codes and so means the same everywhere.
+///
+/// A warning and not a refusal. Two providers may well share a code, and a file of calls
+/// is free to use whatever codes its author likes; the rule is still a valid rule and
+/// still runs. What must not happen is that it runs, matches nothing, and looks like a
+/// pattern that simply did not occur.
+///
+/// The providers are passed in as the words `orgs.provider` holds. This module knows
+/// none of them.
+pub fn portability(rule: &Checked, written_on: &str, applied_to: &str) -> Option<String> {
+    let codes = rule.provider_codes();
+    if codes.is_empty() || written_on.trim().eq_ignore_ascii_case(applied_to.trim()) {
+        return None;
+    }
+    Some(format!(
+        "ended_reasons {codes:?} are {written_on}'s own codes for how a call ended. On \
+         {applied_to} calls that condition holds only where {applied_to} happens to use the \
+         same code, and otherwise matches nothing without saying so. ended_groups mean the \
+         same on every source: use them where they are narrow enough."
+    ))
 }
 
 /// Does this call match this rule?
@@ -246,26 +352,27 @@ fn called(call: &Subject, names: &[String]) -> bool {
         .any(|t| listed(names, t.name.as_deref()))
 }
 
-/// Who Vapi puts in front of a line. Mirrors the parser in `ui/src/CallDrawer.tsx`,
-/// deliberately word for word: the drawer a reader checks a match against and the rule
-/// that produced it must agree on who said what.
+/// Who a transcript puts in front of a line. Three spellings and no synonyms (S-154): a
+/// source wrote this text through `source::Speaker`, so anything else before a colon is
+/// part of a sentence. `timeline.rs` reads turns through this same parser, so the drawer a
+/// reader checks a match against and the rule that produced it cannot disagree on who
+/// said what.
 fn side(head: &str) -> Option<Side> {
-    match head.trim().to_ascii_lowercase().as_str() {
-        "user" | "human" => Some(Side::User),
-        "ai" | "bot" | "assistant" => Some(Side::Bot),
-        "system" => Some(Side::Other),
-        _ => None,
-    }
+    Speaker::of_label(head).map(|speaker| match speaker {
+        Speaker::User => Side::User,
+        Speaker::Agent => Side::Bot,
+        Speaker::System => Side::Other,
+    })
 }
 
-/// The transcript as turns. Vapi sends one string of `Speaker: line` rows; a line whose
+/// The transcript as turns. It is one string of `Speaker: line` rows; a line whose
 /// head is a known speaker starts a turn and **anything else continues the previous one**,
 /// so a colon inside a sentence never invents a speaker and no line is ever dropped.
 ///
 /// A transcript that opens with an unlabelled line has a turn nobody claimed. It is
 /// `Other`, so a rule asking about the user or the bot passes over it rather than
 /// guessing which of them it was.
-fn turns(transcript: &str) -> Vec<(Side, String)> {
+pub(crate) fn turns(transcript: &str) -> Vec<(Side, String)> {
     let mut out: Vec<(Side, String)> = Vec::new();
     for line in transcript.lines() {
         if let Some(at) = line.find(':') {
@@ -342,6 +449,7 @@ pub fn apply(db: &mut Db) -> Result<Vec<Applied>> {
         report.push(run_one(
             db,
             pattern.id,
+            org_id,
             &pattern.name,
             json,
             &by_org[&org_id],
@@ -372,6 +480,7 @@ pub fn apply_org(db: &mut Db, org_id: i64) -> Result<Vec<Applied>> {
         report.push(run_one(
             db,
             pattern.id,
+            org_id,
             &pattern.name,
             json,
             &calls,
@@ -400,7 +509,7 @@ pub fn apply_one(db: &mut Db, id: i64) -> Result<Option<Applied>> {
     let name = pattern.name.unwrap_or_else(|| format!("#{id}"));
     let mode = pattern.mode.clone().unwrap_or_else(|| FREE.to_string());
     let calls = subjects(db, org_id)?;
-    Ok(Some(run_one(db, id, &name, json, &calls, &mode)?))
+    Ok(Some(run_one(db, id, org_id, &name, json, &calls, &mode)?))
 }
 
 /// One pattern over one org's calls: validate, match, store, count.
@@ -418,6 +527,7 @@ pub fn apply_one(db: &mut Db, id: i64) -> Result<Option<Applied>> {
 fn run_one(
     db: &mut Db,
     id: i64,
+    org_id: i64,
     name: &str,
     json: &str,
     calls: &[Subject],
@@ -430,7 +540,7 @@ fn run_one(
         .map(|c| c.id.clone())
         .collect();
     if mode != FREE {
-        let rejected = rejected(db, id)?;
+        let rejected = rejected(db, id, org_id)?;
         hits.retain(|call| !rejected.contains(call));
     }
     db.replace_rule_matches(id, &hits)?;
@@ -477,20 +587,26 @@ fn stored_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-/// The calls a model has read for this pattern and said no about.
+/// The calls of the pattern's org that a model has read for this pattern and said no about.
 ///
 /// `pattern_labels` is where a verdict lives, so this is a read of what was already paid
 /// for rather than a second record of it that could fall out of step.
-fn rejected(db: &Db, pattern_id: i64) -> Result<HashSet<String>> {
+///
+/// By pattern *and* org (S-183). What comes back is a set of bare call ids, laid over the
+/// org's calls by the caller, and an id names a call only inside an org: a no stored under
+/// this pattern about another org's call of the same id is not a no about this one.
+fn rejected(db: &Db, pattern_id: i64, org_id: i64) -> Result<HashSet<String>> {
     let conn = db.conn();
-    let mut stmt = conn
-        .prepare("SELECT call_id FROM pattern_labels WHERE pattern_id = ?1 AND llm_match = 0")?;
-    let rows = stmt.query_map([pattern_id], |r| r.get::<_, String>(0))?;
+    let mut stmt = conn.prepare(
+        "SELECT call_id FROM pattern_labels
+          WHERE pattern_id = ?1 AND org_id = ?2 AND llm_match = 0",
+    )?;
+    let rows = stmt.query_map([pattern_id, org_id], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
 }
 
 /// Every call in the org, with the six columns a rule can read and its tool calls.
-fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
+pub(crate) fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
     let conn = db.conn();
     let mut stmt = conn.prepare(
         "SELECT id, transcript, ended_reason, ended_group, transferred, duration_s
@@ -514,7 +630,7 @@ fn subjects(db: &Db, org_id: i64) -> Result<Vec<Subject>> {
     // otherwise a thousand round trips to answer a question about a handful of them.
     let mut stmt = conn.prepare(
         "SELECT t.call_id, t.name, t.failed
-           FROM tool_calls t JOIN calls c ON c.id = t.call_id
+           FROM tool_calls t JOIN calls c ON c.org_id = t.org_id AND c.id = t.call_id
           WHERE c.org_id = ?1",
     )?;
     let rows = stmt.query_map([org_id], |r| {

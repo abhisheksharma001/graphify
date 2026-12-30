@@ -1,4 +1,5 @@
-use graphify::assistants::{run, Opts};
+use graphify::assistants::{self, Report};
+use graphify::sources::vapi::Vapi;
 use graphify::db::Db;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -73,6 +74,19 @@ impl Fixture {
     fn json(&self, table: &str, column: &str) -> Value {
         serde_json::from_str(&self.col(table, column).unwrap()).unwrap()
     }
+}
+
+/// What these tests have always said: an org, and where its Vapi account is. S-101 put
+/// the account behind `Source`; the tests still speak in terms of one, and this is the
+/// only place that changed.
+struct Opts {
+    org: String,
+    base: String,
+    key: String,
+}
+
+async fn run(db: &Db, o: &Opts) -> anyhow::Result<Report> {
+    assistants::run(db, &o.org, &Vapi::at(&o.base, &o.key)).await
 }
 
 fn opts(server: &MockServer) -> Opts {

@@ -128,6 +128,8 @@ def _one(conn: Any, pattern: Pattern, budget: float, stdout: TextIO, stderr: Tex
         "model": pattern.model,
         "max_usd": budget,
         "pattern_id": pattern.id,
+        # Whose calls these are: an id names a call only inside an org.
+        "org_id": pattern.org_id,
     }
     # Read before the call so the difference afterwards is this pattern's alone. A `daily`
     # run labels several patterns in one process and they share the ledger.
@@ -140,7 +142,7 @@ def _one(conn: Any, pattern: Pattern, budget: float, stdout: TextIO, stderr: Tex
         applied = _salvage(conn, pattern, calls, stderr)
         return _report(pattern, applied, usd, None, f"{type(e).__name__}: {e}")
 
-    _store(conn, pattern.id, got["labels"])
+    _store(conn, pattern, got["labels"])
     return _report(pattern, got["labels"], got["usd"], got["stopped"], None)
 
 
@@ -210,16 +212,18 @@ def _salvage(
     try:
         verdicts: dict[str, bool] = {}
         for chunk in _chunks(asked, SQL_VARS):
+            # The pattern's own org's calls (S-183): `asked` is a list of bare ids, and an
+            # id names a call only inside an org.
             rows = conn.execute(
-                "SELECT call_id, llm_match FROM pattern_labels WHERE pattern_id = ? "
+                "SELECT call_id, llm_match FROM pattern_labels WHERE pattern_id = ? AND org_id = ? "
                 f"AND llm_match IS NOT NULL AND call_id IN ({_marks(chunk)})",
-                [pattern.id, *chunk],
+                [pattern.id, pattern.org_id, *chunk],
             )
             verdicts.update({row["call_id"]: bool(row["llm_match"]) for row in rows})
         # Back into the order they were asked about in, for the reason `label.run` sorts its
         # own wave: a list that reorders itself run to run is one nobody can diff.
         labels = [{"call_id": i, "match": verdicts[i]} for i in asked if i in verdicts]
-        _store(conn, pattern.id, labels)
+        _store(conn, pattern, labels)
         if labels:
             print(
                 f"pattern {pattern.id} {pattern.name}: failed after reading {len(labels)} "
@@ -257,7 +261,7 @@ def _report(
     }
 
 
-def _store(conn: Any, pattern_id: int, labels: Sequence[dict[str, Any]]) -> None:
+def _store(conn: Any, pattern: Pattern, labels: Sequence[dict[str, Any]]) -> None:
     """Turn a wave of verdicts into matches.
 
     A confirmed call gets a `source='llm'` row of its own. In hybrid it will now have two
@@ -269,18 +273,23 @@ def _store(conn: Any, pattern_id: int, labels: Sequence[dict[str, Any]]) -> None
     a bill for a number that did not move. `engine/src/rules.rs` will not put the row back
     the next time the rule is run, for the same reason.
     """
+    pattern_id = pattern.id
     matched = [x["call_id"] for x in labels if x["match"]]
     missed = [x["call_id"] for x in labels if not x["match"]]
     if matched:
+        # A match says whose call it is about, as every row keyed to a call does: the
+        # engine's purge and its joins both name a call by org and id.
         conn.executemany(
-            "INSERT INTO pattern_matches (pattern_id, call_id, source) VALUES (?, ?, 'llm')",
-            [(pattern_id, i) for i in matched],
+            "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source) VALUES (?, ?, ?, 'llm')",
+            [(pattern_id, pattern.org_id, i) for i in matched],
         )
     for chunk in _chunks(missed, SQL_VARS):
+        # By org as well (S-183), for the reason the insert above names one: the verdict was
+        # about this org's call, and another org's rule row for the same id is not its.
         conn.execute(
-            "DELETE FROM pattern_matches WHERE pattern_id = ? AND source = 'rule' "
+            "DELETE FROM pattern_matches WHERE pattern_id = ? AND org_id = ? AND source = 'rule' "
             f"AND call_id IN ({_marks(chunk)})",
-            [pattern_id, *chunk],
+            [pattern_id, pattern.org_id, *chunk],
         )
     conn.commit()
 
@@ -299,13 +308,19 @@ def _candidates(conn: Any, pattern: Pattern) -> list[str]:
     if pattern.assistant_ids:
         where.append(f"c.assistant_id IN ({_marks(pattern.assistant_ids)})")
         args += pattern.assistant_ids
-    where.append("c.id NOT IN (SELECT call_id FROM pattern_labels WHERE pattern_id = ?)")
-    args.append(pattern.id)
+    # Both by org as well as by pattern (S-183). A label or a rule row about another org's
+    # call with the same id says nothing about this one: it has not been read, and the
+    # rule has not matched it.
+    where.append(
+        "c.id NOT IN (SELECT call_id FROM pattern_labels WHERE pattern_id = ? AND org_id = ?)"
+    )
+    args += [pattern.id, pattern.org_id]
     if pattern.mode == "hybrid":
         where.append(
-            "c.id IN (SELECT call_id FROM pattern_matches WHERE pattern_id = ? AND source = 'rule')"
+            "c.id IN (SELECT call_id FROM pattern_matches "
+            "WHERE pattern_id = ? AND org_id = ? AND source = 'rule')"
         )
-        args.append(pattern.id)
+        args += [pattern.id, pattern.org_id]
     args.append(CANDIDATE_LIMIT)
     rows = conn.execute(
         f"SELECT c.id FROM calls c WHERE {' AND '.join(where)} "

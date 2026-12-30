@@ -1,7 +1,7 @@
-// What Vapi's own analysis said about the calls.
+// What the provider's own analysis said about the calls.
 //
-// Two things come back from it: `successEvaluation`, which is one string per call, and
-// `structuredData`, which is whatever schema the assistant was configured with. The first
+// Two things come back from it: a success evaluation, which is one string per call, and
+// structured data, which is whatever schema the assistant was configured with. The first
 // is a known chart. The second is not — the keys are the user's, not ours, so the engine
 // classifies each one by the values it actually carried and this file draws the one chart
 // that key can honestly carry.
@@ -13,10 +13,10 @@
 // Nothing here spends a model token. Every number was extracted at sync time and has been
 // sitting in the database since; this is a read.
 
-import type { Stats, StructuredField } from '../api'
+import type { Source, Stats, StructuredField } from '../api'
 import { mean } from '../format'
 import Bucketed from './Bucketed'
-import { card } from './entry'
+import { card, reported } from './entry'
 import type { Entry } from './entry'
 import NotChartable from './NotChartable'
 import Ranked from './Ranked'
@@ -71,23 +71,28 @@ function chartFor(field: StructuredField, bucketSize: string, stale: boolean): E
   })
 }
 
-export default function analysisEntries(stats: Stats, stale: boolean): Entry[] {
+export default function analysisEntries(
+  stats: Stats,
+  stale: boolean,
+  source: Source | null,
+): Entry[] {
   const evaluations: Item[] = Object.entries(stats.success_eval_counts).map(
     ([name, value]) => ({ name, value }),
   )
 
   return [
-    /* No colour verdict on the bars. `successEvaluation` is whatever rubric the assistant
+    /* No colour verdict on the bars. The success evaluation is whatever rubric the assistant
      * was given — "true", "8", a sentence — and painting a guess at which of those is good
      * would be the dashboard inventing an opinion it does not have. */
-    card('success_eval', 'Success evaluation', (title) => (
+    reported('success_eval', 'Success evaluation', ['success_eval'], source, stale, (title, note) => (
       <Ranked
         title={title}
-        sub="Vapi's own verdict, counted. A call it did not evaluate is not in here."
+        note={note}
+        sub="The provider's own verdict, counted. A call it did not evaluate is not in here."
         items={evaluations}
         unit="calls"
         stale={stale}
-        empty="Vapi ran no success evaluation on these calls."
+        empty="No success evaluation was reported for these calls."
       />
     )),
 

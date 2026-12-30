@@ -1,27 +1,33 @@
 //! The HTTP API. The routes over the local database, plus a login when a password is
 //! configured, plus the dashboard itself on everything left over. Everything here is
-//! read-only against Vapi and write-only against SQLite: the only outbound request the
+//! read-only against a provider and write-only against SQLite: the only outbound request the
 //! whole file can make is the connectivity test, and that one is a `GET`.
 //!
 //! The pattern routes start a brain subprocess and read its row back; the spawning itself
 //! is `jobs`'.
 //!
-//! Bound to loopback unless told otherwise. A dashboard that reaches a Vapi key is not
+//! Bound to loopback unless told otherwise. A dashboard that reaches a provider's key is not
 //! something to put on `0.0.0.0` because a default said so.
 
 use crate::ask;
 use crate::auth::{self, Auth};
-use crate::db::Db;
+use crate::compare;
+use crate::copy;
+use crate::csv;
+use crate::db::{Db, Org};
+use crate::import;
 use crate::jobs::{self, Jobs, Kind};
 use crate::notices::Notices;
+use crate::origin::{self, Hosts};
 use crate::queries::{self, Filters};
 use crate::rules;
 use crate::secrets::{self, Secrets};
+use crate::sources;
 use crate::ui;
 use crate::sync;
-use crate::vapi::{self, Retry};
 use anyhow::Result;
-use axum::extract::{Path, RawQuery, Request, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -35,13 +41,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Loopback, always, unless `GRAPHIFY_BIND` says otherwise.
 pub const DEFAULT_BIND: &str = "127.0.0.1:3737";
 
-/// A connectivity test answers now or not at all. The retry policy that serves a sync
-/// well would leave the settings screen spinning for fifteen seconds on a dead endpoint.
-const TEST_RETRY: Retry = Retry {
-    max: 0,
-    base_ms: 0,
-};
-
 /// Everything a handler needs. `Db` holds a `rusqlite::Connection`, which is not `Sync`,
 /// so it lives behind a mutex; the critical sections are single statements and the one
 /// handler that waits on the network takes what it needs and lets go first.
@@ -50,8 +49,9 @@ pub struct App {
     db: Arc<Mutex<Db>>,
     secrets: Arc<Secrets>,
     auth: Arc<Auth>,
-    /// Where the connectivity test points. Configurable so tests can aim at a mock.
-    vapi_base: String,
+    /// Where a source is opened instead of its own address. `None` everywhere but in the
+    /// tests, which aim the connectivity test at a mock.
+    source_base: Option<String>,
     /// The brain jobs that are parked on their go. Shared, because the thread holding a
     /// child and the handler that wakes it are on opposite sides of the process.
     jobs: Arc<Jobs>,
@@ -62,6 +62,13 @@ pub struct App {
     /// spawn, so a test can point one server at a fake without touching the environment
     /// every other test in the process is also reading.
     brain: String,
+    /// The hosts a request may be addressed to (S-181). Loopback until `serve` reads the
+    /// bind address and `GRAPHIFY_ALLOWED_HOSTS`: an `App` nobody configured answers to
+    /// nothing but this machine's own names for itself.
+    hosts: Arc<Hosts>,
+    /// The turn to have a file read (S-184): one upload is read, checked and written at a
+    /// time, and the route answers 429 to one that arrives meanwhile.
+    uploads: Arc<tokio::sync::Semaphore>,
 }
 
 /// Close out whatever the last process left live, and hand back what the operator has to
@@ -121,11 +128,26 @@ impl App {
             db: Arc::new(Mutex::new(db)),
             secrets: Arc::new(secrets),
             auth: Arc::new(auth),
-            vapi_base: vapi::DEFAULT_BASE.to_string(),
+            source_base: None,
             jobs: Arc::new(Jobs::new()),
             notices,
             brain: jobs::binary_from_env(),
+            hosts: Arc::new(Hosts::loopback()),
+            uploads: Arc::new(tokio::sync::Semaphore::new(1)),
         }
+    }
+
+    /// Which hosts a request may be addressed to. `serve` sets this from the address it
+    /// binds and the environment; a test sets it to stand in for either.
+    pub fn answering_to(mut self, hosts: Hosts) -> Self {
+        self.hosts = Arc::new(hosts);
+        self
+    }
+
+    /// Whether the import route is reading or writing a file right now (S-184). Nothing
+    /// in the product asks; the tests do, to know when a second file will be turned away.
+    pub fn importing(&self) -> bool {
+        self.uploads.available_permits() == 0
     }
 
     pub fn with_brain(mut self, binary: impl Into<String>) -> Self {
@@ -151,8 +173,8 @@ impl App {
         self
     }
 
-    pub fn with_vapi_base(mut self, base: impl Into<String>) -> Self {
-        self.vapi_base = base.into();
+    pub fn with_source_base(mut self, base: impl Into<String>) -> Self {
+        self.source_base = Some(base.into());
         self
     }
 
@@ -182,9 +204,18 @@ pub fn bind_addr() -> String {
 
 /// Serve until the process is stopped, printing the address actually bound.
 pub async fn serve(app: App, addr: &str, open: bool) -> Result<()> {
+    // Before the port is taken: a list of hosts that cannot be read is a reason not to
+    // start, and it should not cost a bind to find out.
+    let app = app.answering_to(Hosts::from_env(addr)?);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let url = format!("http://{}", listener.local_addr()?);
+    let bound = listener.local_addr()?;
+    let url = format!("http://{bound}");
     println!("graphify listening on {url}");
+    // Said, not refused (S-181): a container binds every interface by design, and which
+    // interface of the host that reaches is decided outside this process.
+    if let Some(warning) = origin::exposed(bound.ip(), app.auth.required()) {
+        eprintln!("{warning}");
+    }
     // After the bind, so the tab that opens finds something listening.
     if open {
         open_browser(&url);
@@ -211,10 +242,17 @@ pub fn router(app: App) -> Router {
     // with no session has to be able to reach.
     let guarded = Router::new()
         .route("/api/orgs", get(list_orgs).post(create_org))
+        .route("/api/sources", get(list_sources))
         .route("/api/orgs/{id}", put(set_limits))
         .route("/api/orgs/{id}/secrets", get(list_secrets))
         .route("/api/orgs/{id}/secrets/{name}", put(set_secret))
         .route("/api/orgs/{id}/test", post(test_key))
+        // Our own server taking a POST is not an outbound request. The body limit is this
+        // route's alone: every other route keeps the framework's smaller default.
+        .route(
+            "/api/orgs/{id}/import",
+            post(import_file).layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY)),
+        )
         .route("/api/secrets", get(list_global_secrets))
         .route("/api/secrets/{name}", put(set_global_secret))
         .route("/api/assistants", get(list_assistants))
@@ -222,6 +260,7 @@ pub fn router(app: App) -> Router {
         .route("/api/calls", get(list_calls))
         .route("/api/calls/{id}", get(get_call))
         .route("/api/stats", get(get_stats))
+        .route("/api/compare", get(get_compare))
         .route("/api/dashboard", get(get_dashboard).put(put_dashboard))
         // The four brain functions get a route each rather than one route over a captured
         // name: which functions the API can start is a decision, and a list of four is the
@@ -239,6 +278,12 @@ pub fn router(app: App) -> Router {
         .route("/api/patterns", get(list_patterns))
         .route("/api/patterns/{id}", put(update_pattern))
         .route("/api/patterns/{id}/apply", post(apply_pattern))
+        // S-152. `copy` is free. `check` starts a labelling job, which parks on its price
+        // like any other and is answered through `/api/jobs/{id}/go`; `agreement` writes
+        // down what a finished one measured, and is free again.
+        .route("/api/patterns/{id}/copy", post(copy_pattern))
+        .route("/api/patterns/{id}/check", post(check_pattern))
+        .route("/api/patterns/{id}/agreement", post(record_agreement))
         // Not a job route, though both of the things that push to it are job failures:
         // this is the whole product's "something went wrong where you could not see it",
         // and the banner that reads it is on every screen.
@@ -253,7 +298,24 @@ pub fn router(app: App) -> Router {
         .merge(guarded)
         // Outside the gate: the login form has to render before there is a session.
         .fallback(ui::handler)
+        // Around everything, the login and the dashboard's own files included (S-181):
+        // whether a request is this dashboard's own is asked before anything else is.
+        .layer(middleware::from_fn_with_state(app.clone(), own_requests_only))
         .with_state(app)
+}
+
+/// S-181. Every request, before the session check and before any handler: addressed to a
+/// host this server answers to, and — if it can change anything — sent from the
+/// dashboard's own origin as JSON. The rules and their reasons are `origin`'s.
+async fn own_requests_only(
+    State(app): State<App>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let target = req.uri().authority().map(|a| a.as_str());
+    origin::check(&app.hosts, req.method(), target, req.headers())
+        .map_err(|refused| ApiError::new(refused.status, refused.message))?;
+    Ok(next.run(req).await)
 }
 
 async fn gate(State(app): State<App>, req: Request, next: Next) -> Result<Response, ApiError> {
@@ -301,14 +363,31 @@ async fn list_notices(State(app): State<App>) -> Result<Response, ApiError> {
     Ok(Json(json!({ "notices": notices, "dropped": dropped })).into_response())
 }
 
+/// Every org, each saying which source it is on (S-140). A row from before the column
+/// meant anything holds NULL there; what goes out is what that NULL means, so no reader
+/// of this list has to know the rule.
 async fn list_orgs(State(app): State<App>) -> Result<Response, ApiError> {
-    let orgs = app.db().list_orgs()?;
+    let mut orgs = app.db().list_orgs()?;
+    for org in &mut orgs {
+        org.provider = Some(sources::provider_of(org).to_string());
+    }
     Ok(Json(orgs).into_response())
 }
 
 #[derive(Deserialize)]
 struct NewOrg {
     name: String,
+    /// Where this org's calls come from. Absent means the first provider there was, which
+    /// is what the column's default has always said and what every client that predates
+    /// the field sends.
+    provider: Option<String>,
+}
+
+/// The providers this build can read, and the secrets an org on each one holds. What the
+/// settings screen builds its picker and its key fields from, so neither is a list kept in
+/// the browser.
+async fn list_sources() -> Response {
+    Json(sources::KINDS).into_response()
 }
 
 async fn create_org(
@@ -328,10 +407,200 @@ async fn create_org(
             format!("an org named {name} already exists"),
         ));
     }
-    let id = db.create_org(&name)?;
+    // Said once, at creation, and never again: there is no route that changes it. An org's
+    // calls, its catalog and its key are all in one provider's shape.
+    let provider = body.provider.as_deref().map_or(sources::PROVIDERS[0], str::trim);
+    if !sources::PROVIDERS.contains(&provider) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown provider {provider}; this build knows {}",
+                sources::PROVIDERS.join(", ")
+            ),
+        ));
+    }
+    let id = db.create_org_as(&name, provider)?;
     // The stored row, not an echo of the request: the caller gets the retention defaults
     // it did not send, and the settings screen gets the same shape `/api/orgs` returns.
     Ok((StatusCode::CREATED, Json(db.org_by_id(id)?)).into_response())
+}
+
+// --- import in the browser (S-131) ------------------------------------------------------
+
+/// The largest file an upload may carry, in bytes of its text. A bigger one goes through
+/// `graphify import`, which reads it from where it already is.
+pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+/// The longest message an API error carries, in characters (S-184). The refusals that
+/// quote a value shorten it themselves ([`crate::shown`]); this is for the ones nobody
+/// listed — a parser that repeats what it could not read — so that no answer is as long
+/// as the request that caused it. A longer message keeps its beginning and its end,
+/// which is where a parser says what it was reading and what it wanted instead.
+pub const MAX_ERROR: usize = 2_000;
+
+/// The largest map a CSV upload may carry. A map is a few lines of JSON.
+const MAX_MAP_BYTES: usize = 64 * 1024;
+
+/// What the route will read off the wire before it gives up: the file, twice over for
+/// what JSON escaping can add to it, and the map. Past this the body is not read at all.
+const MAX_UPLOAD_BODY: usize = 2 * MAX_UPLOAD_BYTES + 2 * MAX_MAP_BYTES + 4096;
+
+/// A file of calls, as the browser sends it: the file's text, and what it is. Nothing
+/// else — in particular no path, because nothing here reads or writes a file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Upload {
+    /// `json` (a JSON array or JSON Lines of call records) or `csv` (with `map`).
+    format: String,
+    file: String,
+    /// The CSV's map, as text. Required with `csv`, refused with `json`.
+    map: Option<String>,
+    /// Check the file and say what would happen; write nothing.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+fn too_big() -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "an upload is at most {} MiB; import a bigger file with `graphify import`",
+            MAX_UPLOAD_BYTES / (1024 * 1024)
+        ),
+    )
+}
+
+/// The file was wrong, or the org cannot take one: the import's own sentence, whole.
+fn refused(e: anyhow::Error) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+/// `graphify import`, reached from the Settings page. The same three steps the command
+/// runs — `import::target`, `import::check`, `import::land` — so the strictness, the
+/// all-or-nothing, the retention and the words that come back are the command's, not a
+/// copy of them.
+///
+/// What the route adds is where the database is held. Reading and checking a file is the
+/// slow part and touches no row, so it runs with the lock released and off the request
+/// threads; the lock is taken once before it, to ask which org this is, and once after,
+/// to write.
+///
+/// The upload is text in this request's memory and nothing else. It is never a file: not
+/// under the database's directory, not in a temporary one.
+async fn import_file(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    body: Result<Json<Upload>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(upload) = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            too_big()
+        } else {
+            ApiError::new(e.status(), e.body_text())
+        }
+    })?;
+    if upload.file.len() > MAX_UPLOAD_BYTES {
+        return Err(too_big());
+    }
+    if upload.map.as_ref().is_some_and(|m| m.len() > MAX_MAP_BYTES) {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("a map is at most {} KiB", MAX_MAP_BYTES / 1024),
+        ));
+    }
+    let csv_map = match (upload.format.as_str(), upload.map) {
+        ("json", None) => None,
+        ("csv", Some(map)) => Some(map),
+        ("json", Some(_)) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "a map goes with a CSV; a file of call records takes none",
+            ))
+        }
+        ("csv", None) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "a CSV needs a map saying which column is which record key",
+            ))
+        }
+        (other, _) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("unknown format {other}; send json or csv"),
+            ))
+        }
+    };
+
+    let name = {
+        let db = app.db();
+        let org = known_org(&db, id)?;
+        import::target(&db, &org.name, false).map_err(refused)?;
+        org.name
+    };
+
+    // One file at a time (S-184). Reading a file is what an upload costs — its records
+    // are in memory from here until they are written or refused — so a second one is
+    // turned away rather than read beside the first, and is not queued: a queue of files
+    // is the memory this is here to bound. The limits in bytes above are on one file;
+    // this is what makes them limits on the server.
+    let Ok(turn) = app.uploads.clone().try_acquire_owned() else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "another file is being imported; one is read at a time, so send this one again \
+             when that has finished",
+        ));
+    };
+
+    // No lock from here until the file has been read and every record checked.
+    let file = upload.file;
+    let read = tokio::task::spawn_blocking(move || {
+        let checked = (|| -> Result<_> {
+            let (values, unmapped) = match csv_map {
+                None => (import::parse_at_most(&file, import::MAX_RECORDS)?, Vec::new()),
+                Some(map) => {
+                    csv::records_at_most(&file, &csv::mapping(&map)?, import::MAX_RECORDS)?
+                }
+            };
+            Ok((import::check(&values)?, unmapped))
+        })();
+        // The turn goes in and comes back out with the answer. A caller that hangs up
+        // while this runs drops the request and not this: the turn is held until the
+        // reading has really stopped, and then until the request that has it ends.
+        (turn, checked)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("the import stopped before it finished: {e}"))?;
+    let (_turn, checked) = read;
+    let (records, unmapped) = checked.map_err(refused)?;
+
+    if upload.dry_run {
+        let preview = import::preview(&app.db(), &name, &records).map_err(refused)?;
+        return Ok(Json(json!({
+            "dry_run": true,
+            "report": preview.to_string(),
+            "records": preview.records,
+            "new": preview.new,
+            "replacing": preview.replacing,
+            "past_retention": preview.past_retention,
+        }))
+        .into_response());
+    }
+
+    let report = import::land(&mut app.db(), &name, records, false)?;
+    let (imported, total, purged) = (report.imported, report.total, report.purged);
+    let purged_unreadable = report.purged_unreadable;
+    // The text is the command's own: a CSV's adds the columns its map left out.
+    let text = csv::Report { import: report, unmapped }.to_string();
+    Ok(Json(json!({
+        "dry_run": false,
+        "report": text,
+        "imported": imported,
+        "total": total,
+        "purged": purged,
+        // How many of `purged` had a date the database cannot read (S-180).
+        "purged_unreadable": purged_unreadable,
+    }))
+    .into_response())
 }
 
 /// The retention settings, and only those: a name is what an org is known by elsewhere,
@@ -340,6 +609,9 @@ async fn create_org(
 struct Limits {
     keep_days: Option<i64>,
     max_calls: Option<i64>,
+    /// Not a setting. Read only so that a request trying to change it is refused out loud
+    /// rather than answered with a 200 that ignored half of what it asked.
+    provider: Option<String>,
 }
 
 async fn set_limits(
@@ -366,7 +638,17 @@ async fn set_limits(
         ));
     }
     let db = app.db();
-    known_org(&db, id)?;
+    let org = known_org(&db, id)?;
+    if body
+        .provider
+        .as_deref()
+        .is_some_and(|p| p != sources::provider_of(&org))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "an org's provider is fixed when it is created; make a new org instead",
+        ));
+    }
     db.set_org_limits(id, body.keep_days, body.max_calls)?;
     // The stored row, so the caller never has to assume what landed.
     Ok(Json(db.org_by_id(id)?).into_response())
@@ -389,9 +671,9 @@ async fn set_secret(
     Path((id, name)): Path<(i64, String)>,
     Json(body): Json<NewSecret>,
 ) -> Result<Response, ApiError> {
-    let value = named(&secrets::ORG_NAMES, &name, &body)?;
     let db = app.db();
-    known_org(&db, id)?;
+    let org = known_org(&db, id)?;
+    let value = named(secrets::org_names(sources::provider_of(&org)), &name, &body)?;
     app.secrets.set(&db, Some(id), &name, value)?;
     // The new status, not the value: this response goes straight back to a browser.
     Ok(Json(app.secrets.status(&db, Some(id))?).into_response())
@@ -420,12 +702,14 @@ fn named<'a>(allowed: &[&str], name: &str, body: &'a NewSecret) -> Result<&'a st
     if !allowed.contains(&name) {
         // Named against this scope, not against every secret there is: "anthropic" is a
         // real key and putting it on an org is still the wrong place for it.
+        let expected = if allowed.is_empty() {
+            "this org's source takes no key".to_string()
+        } else {
+            format!("expected one of {}", allowed.join(", "))
+        };
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            format!(
-                "unknown secret {name} here; expected one of {}",
-                allowed.join(", ")
-            ),
+            format!("unknown secret {name} here; {expected}"),
         ));
     }
     let value = body.value.trim();
@@ -438,32 +722,41 @@ fn named<'a>(allowed: &[&str], name: &str, body: &'a NewSecret) -> Result<&'a st
     Ok(value)
 }
 
-/// One `GET /assistant` with the org's key, to answer "is this key any good".
+/// "Is this key any good": one cheap read of the org's account, through its source.
+///
+/// Which provider that is, what the read is, and what its key is called are the source's
+/// to know (S-109). This handler knows there is an org, that it has a source, and that the
+/// answer is a number of assistants or a reason.
 async fn test_key(State(app): State<App>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     // The lock is taken and dropped before the request goes out: no handler waits on the
-    // network while holding the database.
-    let key = {
+    // network while holding the database. The source is opened — which is where the key
+    // is read — and asked for its question under the lock; the question is awaited after.
+    let probe = {
         let db = app.db();
-        known_org(&db, id)?;
-        app.secrets.get(&db, Some(id), "vapi")?
-    };
-    let Some(key) = key else {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "this org has no Vapi key",
-        ));
+        let org = known_org(&db, id)?;
+        // An org whose source holds no key has no connection to test, and must not borrow
+        // one from the environment that was set for some other org's provider.
+        if secrets::org_names(sources::provider_of(&org)).is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "this org's source takes no key, so there is no connection to test",
+            ));
+        }
+        // A source that cannot be opened is a request that cannot be made: no key stored,
+        // or a provider this build does not know. The source's own sentence says which.
+        sources::open_at(&db, &app.secrets, &org, app.source_base.as_deref())
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+            .check()
     };
 
     // A failure is an answer, not an error: "your key does not work" is what was asked.
-    // Vapi's own message is safe to pass on — the key travels in a header, never in the
-    // URL or the body that a message could quote back.
-    Ok(
-        match vapi::fetch_all_at(&app.vapi_base, key.expose(), "assistant", TEST_RETRY).await {
-            Ok(list) => Json(json!({ "ok": true, "assistants": list.len() })),
-            Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
-        }
-        .into_response(),
-    )
+    // The provider's own message is safe to pass on — the key travels in a header, never
+    // in the URL or the body that a message could quote back.
+    Ok(match probe.await {
+        Ok(found) => Json(json!({ "ok": true, "assistants": found.assistants })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+    .into_response())
 }
 
 async fn list_assistants(
@@ -508,8 +801,36 @@ async fn list_calls(
     Ok(Json(queries::calls(&app.db(), &filters)?).into_response())
 }
 
-async fn get_call(State(app): State<App>, Path(id): Path<String>) -> Result<Response, ApiError> {
-    match queries::call(&app.db(), &id)? {
+/// One call, by org and id. `?org=` says which org; without it the id has to belong to
+/// exactly one, because since S-104 an id alone does not name a call, and guessing between
+/// two orgs' calls would be showing one client another's transcript.
+async fn get_call(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let db = app.db();
+    let org = match filters(query.as_deref())?.org {
+        Some(org) => Some(org),
+        None => match queries::orgs_holding(&db, &id)?.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            several => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "{} orgs hold a call with id {id}; say which with ?org=",
+                        several.len()
+                    ),
+                ))
+            }
+        },
+    };
+    let found = match org {
+        Some(org) => queries::call(&db, org, &id)?,
+        None => None,
+    };
+    match found {
         Some(call) => Ok(Json(call).into_response()),
         None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -525,6 +846,21 @@ async fn get_stats(
     let filters = filters(query.as_deref())?;
     let stats = queries::stats(&app.db(), &filters).map_err(too_wide)?;
     Ok(Json(stats).into_response())
+}
+
+/// Every org's own summary over one window (S-141). The same filter parser as everything
+/// else, so a typo is a 400 here too — and the filters that would narrow it to one org
+/// are refused by name rather than ignored.
+async fn get_compare(
+    State(app): State<App>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let filters = filters(query.as_deref())?;
+    if let Some(why) = compare::refusal(&filters) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, why));
+    }
+    let compared = compare::compare(&app.db(), &filters).map_err(too_wide)?;
+    Ok(Json(compared).into_response())
 }
 
 /// A range too wide to chart is the caller's mistake wherever it is caught. The filter
@@ -687,9 +1023,9 @@ impl From<ask::Error> for ApiError {
 
 /// Checked before a secret is written or read, so a typo'd org id is a 404 rather than a
 /// secret quietly filed under an org that does not exist.
-fn known_org(db: &Db, id: i64) -> Result<(), ApiError> {
+fn known_org(db: &Db, id: i64) -> Result<Org, ApiError> {
     match db.org_by_id(id)? {
-        Some(_) => Ok(()),
+        Some(org) => Ok(org),
         None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             format!("no org {id}"),
@@ -743,32 +1079,60 @@ fn start(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let org = org_param(query.as_deref())?;
-    if !body.is_object() {
+    let Value::Object(mut body) = body else {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "a brain request is a JSON object",
         ));
+    };
+    // The two kinds that read calls by id are told whose calls they are (S-104): an id is
+    // only a call inside an org. It is the org of the request and not a field the browser
+    // chose, so a body cannot ask for one org's calls under another org's URL.
+    if kind.reads_calls_by_id() {
+        body.insert("org_id".into(), json!(org));
     }
-    spawn(&app, kind, org, &body)
+    // And a pattern it names is that org's too (S-183), before anything is started.
+    {
+        let db = app.db();
+        known_org(&db, org)?;
+        own_pattern(&db, org, &body)?;
+    }
+    spawn(&app, kind, org, &Value::Object(body))
+}
+
+/// Refuse a brain request whose `pattern_id` is not a pattern of `org` (S-183).
+///
+/// What a labelling job buys is stored against the pattern it names and under the org it
+/// was asked for, and everything that reads those rows takes the two to agree: "this
+/// pattern said no about call X" means the pattern's own org's call X. A request that
+/// named org A in its URL and org B's pattern in its body put A's verdicts where B's
+/// counts read them. The org is the engine's to say and the pattern is the browser's, so
+/// this is where the two are held together — before a process is started or a price shown.
+///
+/// No `pattern_id`, or a null one, is nothing to check: the wizard's first labelling has
+/// no pattern yet. Another org's pattern and one that does not exist get one answer,
+/// because they are the same fact about this org.
+fn own_pattern(db: &Db, org: i64, body: &serde_json::Map<String, Value>) -> Result<(), ApiError> {
+    let id = match body.get("pattern_id") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(named) => named.as_i64().ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "pattern_id must be a whole number")
+        })?,
+    };
+    match db.pattern(id)? {
+        Some(pattern) if pattern.org_id == Some(org) => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("org {org} has no pattern {id}"),
+        )),
+    }
 }
 
 /// Check there is room for another child, then start one. Split out of `start` because the
 /// ask box does not forward a body: the engine builds that request itself, out of the
 /// statistics and the sample it just priced.
 fn spawn(app: &App, kind: Kind, org: i64, body: &Value) -> Result<Response, ApiError> {
-    {
-        let db = app.db();
-        known_org(&db, org)?;
-        if db.live_jobs(jobs::RUNNING, jobs::WAITING)? >= jobs::MAX_LIVE {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!(
-                    "{} jobs are already running or waiting for a go; finish or abandon one first",
-                    jobs::MAX_LIVE
-                ),
-            ));
-        }
-    }
+    room_for_a_job(app, org)?;
     let id = jobs::start(
         &app.jobs,
         app.records(),
@@ -781,6 +1145,23 @@ fn spawn(app: &App, kind: Kind, org: i64, body: &Value) -> Result<Response, ApiE
     // 202: the row exists and the child is starting. Everything after this is read through
     // `GET /api/jobs/{id}`.
     Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "status": jobs::RUNNING }))).into_response())
+}
+
+/// The two things every start is refused for before a child exists: an org that is not
+/// there, and a queue with no slot left in it.
+fn room_for_a_job(app: &App, org: i64) -> Result<(), ApiError> {
+    let db = app.db();
+    known_org(&db, org)?;
+    if db.live_jobs(jobs::RUNNING, jobs::WAITING)? >= jobs::MAX_LIVE {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "{} jobs are already running or waiting for a go; finish or abandon one first",
+                jobs::MAX_LIVE
+            ),
+        ));
+    }
+    Ok(())
 }
 
 // --- the ask box ----------------------------------------------------------------------
@@ -887,6 +1268,8 @@ async fn start_ask(
         "model": quote.model,
         "call_ids": quote.call_ids,
         "max_usd": body.max_usd,
+        // Whose calls those ids are (S-104).
+        "org_id": org,
     });
     spawn(&app, Kind::Ask, org, &request)
 }
@@ -1111,6 +1494,127 @@ async fn apply_pattern(State(app): State<App>, Path(id): Path<i64>) -> Result<Re
     }
 }
 
+// --- a pattern in another org (S-152) --------------------------------------------------
+
+impl From<copy::Refused> for ApiError {
+    fn from(e: copy::Refused) -> Self {
+        match e {
+            copy::Refused::Missing(m) => ApiError::new(StatusCode::NOT_FOUND, m),
+            copy::Refused::Bad(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
+            copy::Refused::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
+            copy::Refused::Failed(e) => e.into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyTo {
+    /// The org the copy is for.
+    org: i64,
+}
+
+/// Write a pattern's definition into another org and count it there. Free, and it starts
+/// nothing: the copy's agreement is unmeasured until somebody asks for a check.
+async fn copy_pattern(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<CopyTo>,
+) -> Result<Response, ApiError> {
+    let mut db = app.db();
+    let made = copy::copy(&mut db, id, body.org)?;
+    let pattern = db.pattern(made.id)?.as_ref().map(|p| pattern_json(p, None));
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "pattern": pattern,
+            "matched": made.matched,
+            "of": made.of,
+            "warnings": made.warnings,
+        })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRequest {
+    model: String,
+    max_usd: f64,
+    /// How many of the org's newest calls to read.
+    last: Option<usize>,
+}
+
+/// Start a check of a pattern's rule against its own org's calls.
+///
+/// This is a labelling job: the engine builds the request from the pattern's own
+/// criterion and plan, and the job parks on its price exactly as the wizard's does.
+/// Nothing is read until `POST /api/jobs/{id}/go`.
+///
+/// It differs from the wizard's in one thing, at the far end (S-155): it is started as a
+/// check of this pattern, so when it ends `done` it writes the pattern's agreement itself,
+/// as it closes. The go is the last request this needs.
+async fn check_pattern(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<CheckRequest>,
+) -> Result<Response, ApiError> {
+    let check = {
+        let db = app.db();
+        copy::check(&db, id, &copy::Ask { model: &body.model, max_usd: body.max_usd, last: body.last })?
+    };
+    room_for_a_job(&app, check.org_id)?;
+    let job = jobs::start_check(
+        &app.jobs,
+        app.records(),
+        &app.secrets,
+        &app.brain,
+        check.org_id,
+        id,
+        &check.body,
+    )?;
+    // The number of calls the price is for goes beside the job, because the button that
+    // carries the price says how many it will read.
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "id": job, "status": jobs::RUNNING, "calls": check.calls })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Measured {
+    /// The finished labelling job to measure against.
+    job: i64,
+}
+
+/// Write down what a finished labelling measured: the rule against the labels, on this
+/// org's calls. Free; the labels were paid for by the go.
+///
+/// A check does this for itself as it closes (S-155), so nothing the engine ships sends
+/// this any more. It stays for a client that still does — recording a job again writes the
+/// same rows and the same figure — and for a labelling that was not started as a check.
+async fn record_agreement(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<Measured>,
+) -> Result<Response, ApiError> {
+    let mut db = app.db();
+    let r = copy::record(&mut db, id, body.job)?;
+    let pattern = db.pattern(id)?.as_ref().map(|p| pattern_json(p, None));
+    Ok(Json(json!({
+        "agreement": r.agreement,
+        "agreed": r.agreed,
+        "of": r.of,
+        "matched_by_rule": r.matched_by_rule,
+        "matched_by_model": r.matched_by_model,
+        "gone": r.gone,
+        "pattern": pattern,
+    }))
+    .into_response())
+}
+
 fn known_pattern(db: &Db, id: i64) -> Result<(), ApiError> {
     match db.pattern(id)? {
         Some(_) => Ok(()),
@@ -1129,11 +1633,14 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// At most [`MAX_ERROR`] characters of the message are kept, whoever wrote it (S-184).
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiError {
-            status,
-            message: message.into(),
+        let mut message: String = message.into();
+        // Nearly every message is far inside the limit, and is kept as it came.
+        if message.len() > MAX_ERROR {
+            message = crate::shortened(&message, MAX_ERROR);
         }
+        ApiError { status, message }
     }
 }
 

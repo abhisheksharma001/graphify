@@ -1,6 +1,7 @@
-//! Raw Vapi call JSON -> one `calls` row, its `tool_calls` rows, and the slim JSON kept
-//! beside them. Raw never lands, and `slim` is the only blob written: it is built by
-//! naming what is kept, so a key nobody here has heard of is not stored.
+//! Raw Vapi call JSON -> one `calls` row, its `tool_calls` rows, and the call's timeline,
+//! which is what `slim` holds (S-110). Raw never lands, and `slim` is the only blob
+//! written: it is built by naming what is kept, so a key nobody here has heard of is not
+//! stored.
 //!
 //! Every Vapi field is optional in practice — an in-progress call has an empty artifact,
 //! and analysis fields only appear once the call ends. A field that is not there stays
@@ -8,12 +9,15 @@
 
 use crate::db::{Call, ToolCall};
 use crate::ended_reason;
+use crate::source::{self, Speaker};
+use crate::timeline::{self, Event, Role};
 use anyhow::{bail, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-/// Longest `result` kept on a `tool_calls` row. The full text still lives in `slim`.
+/// Longest `result` kept, on a `tool_calls` row and in the timeline alike. The rest of a
+/// tool's answer is not stored anywhere: nothing reads past the excerpt.
 const RESULT_EXCERPT: usize = 500;
 
 /// Turn one raw call into the rows the sync path writes.
@@ -49,7 +53,7 @@ pub fn extract(
         .unwrap_or_default();
     turn_ms.sort_by(f64::total_cmp);
 
-    let call = Call {
+    let mut call = Call {
         id,
         org_id,
         assistant_id: str_at(raw, &["assistantId"]),
@@ -73,7 +77,7 @@ pub fn extract(
         cost_stt: f64_at(raw, &["costBreakdown", "stt"]),
         cost_llm: f64_at(raw, &["costBreakdown", "llm"]),
         cost_tts: f64_at(raw, &["costBreakdown", "tts"]),
-        cost_vapi: f64_at(raw, &["costBreakdown", "vapi"]),
+        cost_platform: f64_at(raw, &["costBreakdown", "vapi"]),
         cost_transport: f64_at(raw, &["costBreakdown", "transport"]),
         cost_analysis: analysis_cost(raw),
         llm_prompt_tokens: i64_at(raw, &["costBreakdown", "llmPromptTokens"]),
@@ -105,13 +109,36 @@ pub fn extract(
         success_eval: str_at(raw, &["analysis", "successEvaluation"]),
         summary: str_at(raw, &["analysis", "summary"]),
         structured: at(raw, &["analysis", "structuredData"]).map(Value::to_string),
-        transcript: str_at(raw, &["transcript"]),
+        transcript: str_at(raw, &["transcript"]).map(|t| source::transcript(&t, speaker)),
         recording_url: str_at(raw, &["artifact", "recordingUrl"]),
-        slim: Some(slim(raw).to_string()),
+        // No messages reported is no timeline — NULL — and not an empty one, which would
+        // say the call was looked at and nothing happened on it.
+        slim: messages.map(|m| timeline::slim(timeline(m, &tools))),
         synced_at: None,
+        // Not this source's to fill (S-139): see `sources/vapi.rs`, `REPORTS`.
+        turn_latencies_ms: None,
+        cost_currency: None,
     };
+    // This platform bills in US dollars, and says so nowhere on the call: the unit is a
+    // fact about the platform, written here because this is the platform's file. Only
+    // beside an amount — a call it did not price has no unit either.
+    if call.has_cost() {
+        call.cost_currency = Some(crate::source::USD.to_string());
+    }
 
     Ok((call, tools))
+}
+
+/// Who Vapi's transcript string puts before a colon (S-154). `AI` and `User` are what
+/// every call read so far carries; the other spellings are the ones the rule engine used
+/// to accept on Vapi's behalf, kept here so that no line it once read goes unread.
+fn speaker(head: &str) -> Option<Speaker> {
+    match head.to_ascii_lowercase().as_str() {
+        "user" | "human" => Some(Speaker::User),
+        "ai" | "bot" | "assistant" => Some(Speaker::Agent),
+        "system" => Some(Speaker::System),
+        _ => None,
+    }
 }
 
 /// Every `toolCalls[]` entry across every `tool_calls` message, paired with its result.
@@ -209,6 +236,27 @@ fn analysis_cost(raw: &Value) -> Option<f64> {
     )
 }
 
+/// The per-turn latencies as `turn_latencies` stores them — the array this file wrote
+/// there, in this provider's spelling — in the normalised shape (S-173).
+///
+/// A key a turn does not carry, or carries as something that is not a number, is `None`
+/// on that turn. A 0 the provider wrote is a 0: it said that part took no time. `None`
+/// for the whole list when what is stored is not an array of objects.
+pub fn per_turn(stored: &str) -> Option<Vec<crate::latency::Turn>> {
+    let list: Vec<Value> = serde_json::from_str(stored).ok()?;
+    list.iter()
+        .map(|t| {
+            t.is_object().then(|| crate::latency::Turn {
+                turn_ms: f64_at(t, &["turnLatency"]),
+                transcriber_ms: f64_at(t, &["transcriberLatency"]),
+                endpointing_ms: f64_at(t, &["endpointingLatency"]),
+                model_ms: f64_at(t, &["modelLatency"]),
+                voice_ms: f64_at(t, &["voiceLatency"]),
+            })
+        })
+        .collect()
+}
+
 /// Nearest-rank percentile: the p95 of two turns is the slower turn, not a blend of both.
 fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     if sorted.is_empty() {
@@ -225,61 +273,57 @@ fn seconds_between(from: Option<&str>, to: Option<&str>) -> Option<f64> {
     Some((to - from).num_milliseconds() as f64 / 1000.0)
 }
 
-/// The D-12 slim: what no column holds and the call drawer might want, and nothing else.
+/// The call as a timeline (S-110): `timeline.rs`'s five keys and nothing of this
+/// provider's shape. This is the whole of what `slim` holds.
 ///
-/// An allowlist, not a set of removals. The blob is written to the database and served
-/// whole by `GET /api/calls/{id}`, so a denylist would make Vapi's release notes the thing
-/// that decides what graphify stores — which is how `customer.number` used to land here,
-/// under a key that four lines of careful removals never named.
-///
-/// The price is that a genuinely useful new field needs a line added below, by someone who
-/// looked at it. That is the point of it.
-fn slim(raw: &Value) -> Value {
-    /// Everything else is a column already, or is PII, or is read by nothing.
-    const TOP: [&str; 4] = ["analysis", "costs", "destination", "transcript"];
-    /// `recording`, `recordingUrl` and `stereoRecordingUrl` are URLs. No audio is fetched
-    /// or stored, by Must-never; the URL is the whole of what is kept.
-    const ARTIFACT: [&str; 6] = [
-        "assistantActivations",
-        "messages",
-        "performanceMetrics",
-        "recording",
-        "recordingUrl",
-        "stereoRecordingUrl",
-    ];
-
-    let mut out = json!({});
-    let Some(raw) = raw.as_object() else {
-        return Value::Null;
-    };
-    for k in TOP {
-        if let Some(v) = raw.get(k) {
-            out[k] = v.clone();
+/// Built from the same messages the tool rows are, in the order they were logged:
+/// speech as it was said, each tool call beside the outcome its row already worked out,
+/// each result as an excerpt. Still an allowlist (S-48), and a narrower one than before:
+/// a message whose role is not named below is not stored, and neither is any key of a
+/// message that is not mapped onto one of the five. The system message is the prompt,
+/// which is stored once per assistant version and not again on every call.
+fn timeline(messages: &[Value], tools: &[ToolCall]) -> Vec<Event> {
+    let mut out = Vec::new();
+    // Tool rows are in message order, so walking both in step pairs each invocation with
+    // the row that already holds its outcome.
+    let mut rows = tools.iter();
+    for m in messages {
+        let at_s = f64_at(m, &["secondsFromStart"]);
+        match str_at(m, &["role"]).as_deref() {
+            Some("user") => out.extend(spoken(Role::User, at_s, m)),
+            Some("bot") | Some("assistant") => out.extend(spoken(Role::Agent, at_s, m)),
+            Some("tool_calls") => {
+                let n = at(m, &["toolCalls"]).and_then(Value::as_array).map_or(0, Vec::len);
+                for row in rows.by_ref().take(n) {
+                    out.push(Event {
+                        at_s,
+                        role: Role::ToolCall,
+                        text: row.arguments.clone(),
+                        name: row.name.clone(),
+                        failed: row.failed,
+                    });
+                }
+            }
+            Some("tool_call_result") => {
+                let result = str_at(m, &["result"]).unwrap_or_default();
+                out.push(Event {
+                    at_s,
+                    role: Role::ToolResult,
+                    failed: Some(is_failure(&result)),
+                    text: Some(excerpt(&result)),
+                    name: str_at(m, &["name"]),
+                });
+            }
+            _ => {}
         }
     }
-
-    // Absent stays absent, the same rule the columns follow: a call with no artifact gets
-    // no `artifact` key rather than an empty object standing in for one.
-    let Some(src) = raw.get("artifact") else {
-        return out;
-    };
-    let mut artifact = json!({});
-    for k in ARTIFACT {
-        if let Some(v) = src.get(k) {
-            artifact[k] = v.clone();
-        }
-    }
-    // The system prompt is stored once per assistant version; here it is a hash, so a
-    // drawer can tell two calls apart by which prompt answered them without carrying it.
-    for m in artifact.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
-        if str_at(m, &["role"]).as_deref() == Some("system") {
-            let sha = sha256_hex(&str_at(m, &["message"]).unwrap_or_default());
-            *m = json!({ "role": "system", "prompt_sha256": sha });
-        }
-    }
-    out["artifact"] = artifact;
-
     out
+}
+
+/// A line of speech, if the message has one. An empty message is not a turn.
+fn spoken(role: Role, at_s: Option<f64>, m: &Value) -> Option<Event> {
+    let text = str_at(m, &["message"]).filter(|t| !t.trim().is_empty())?;
+    Some(Event::said(role, at_s, text))
 }
 
 /// Hex SHA-256, so a call can point at a system prompt without carrying a copy of it.

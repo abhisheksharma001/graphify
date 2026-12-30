@@ -8,6 +8,10 @@
 //! wrong chart nobody could spot.
 
 use crate::db::Db;
+use crate::latency;
+use crate::source::USD;
+use crate::sources;
+use crate::timeline;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Datelike, Duration, TimeZone, Timelike, Utc};
 use rusqlite::types::Value as Sql;
@@ -17,7 +21,23 @@ use std::collections::BTreeMap;
 
 /// How many calls `/api/calls` returns when the caller names no `last`. A page, not the
 /// whole retention window: the list is something a person scrolls.
-const DEFAULT_CALL_LIMIT: usize = 200;
+pub const DEFAULT_CALL_LIMIT: usize = 200;
+
+/// The most calls `last` may select (S-182).
+///
+/// `last` is how many of the newest calls to take, and it becomes a `LIMIT`. It was read
+/// as a `usize` and cast to SQLite's `i64`, so 18446744073709551615 arrived as -1 — which
+/// is SQLite for "no limit". A count somebody sends has a ceiling; "every call of the
+/// selection" is a different question, asked by leaving `last` out where a reader allows.
+///
+/// Held twice: the parser refuses a larger one in words, and `page` is what a filter
+/// built in code goes through.
+pub const MAX_LAST: usize = 100_000;
+
+/// The longest `window`: a century (S-182). Nothing stored is older than retention allows,
+/// so this refuses no honest question. What it refuses is a number large enough to carry
+/// "now minus the window" off the calendar, which used to be a panic.
+const MAX_WINDOW: Duration = Duration::days(36_525);
 
 /// Longest span that still gets hourly buckets. Above it the chart would be unreadable
 /// and the query pointlessly wide.
@@ -38,6 +58,10 @@ const MAX_BUCKETS: i64 = 5_000;
 #[derive(Debug, Default, PartialEq)]
 pub struct Filters {
     pub org: Option<i64>,
+    /// Only the calls of orgs on this source (S-140). The word is what an org's `provider`
+    /// holds; one this build does not know is refused when the query is read, because a
+    /// typo that matched no org would answer "no calls" and be believed.
+    pub provider: Option<String>,
     /// Repeatable. Several ids mean "any of these", not "all of these".
     pub assistant_ids: Vec<String>,
     pub since: Option<String>,
@@ -66,11 +90,20 @@ impl Filters {
             }
             match k.as_ref() {
                 "org" => f.org = Some(v.parse().context("org must be an org id")?),
+                "provider" => {
+                    if !sources::PROVIDERS.contains(&v.as_str()) {
+                        bail!(
+                            "unknown provider {v}; this build knows {}",
+                            sources::PROVIDERS.join(", ")
+                        );
+                    }
+                    f.provider = Some(v);
+                }
                 "assistant_id" => f.assistant_ids.push(v),
                 "since" => f.since = Some(instant(&v)?),
                 "until" => f.until = Some(instant(&v)?),
                 "window" => f.window = Some(v),
-                "last" => f.last = Some(v.parse().context("last must be a whole number")?),
+                "last" => f.last = Some(count(&v)?),
                 "ended_group" => f.ended_group = Some(v),
                 "call_id" => f.call_id = Some(v),
                 "tool_failed" => f.tool_failed = Some(flag(&v)?),
@@ -122,8 +155,41 @@ impl Filters {
         if self.since.is_some() {
             return Ok(self.since.clone());
         }
-        Ok(self.span()?.map(|d| stamp(now - d)))
+        let Some(span) = self.span()? else {
+            return Ok(None);
+        };
+        // `now - span` panics when the answer is not a date. `parse_window` holds a window
+        // to a century, so this is the second lock on that door and not the first.
+        let start = now
+            .checked_sub_signed(span)
+            .context("that window starts before any date there is")?;
+        Ok(Some(stamp(start)))
     }
+}
+
+/// `last`: a whole number of calls, at most [`MAX_LAST`].
+fn count(v: &str) -> Result<usize> {
+    let too_many = || {
+        anyhow::anyhow!(
+            "last may be at most {MAX_LAST}: it is how many of the newest calls to take, \
+             not a way to ask for all of them"
+        )
+    };
+    match v.parse::<usize>() {
+        Ok(n) if n <= MAX_LAST => Ok(n),
+        Ok(_) => Err(too_many()),
+        // Digits that do not fit the type are still a number, and what is wrong with it
+        // is its size.
+        Err(_) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => Err(too_many()),
+        Err(e) => Err(anyhow::Error::new(e).context("last must be a whole number")),
+    }
+}
+
+/// `last` as the `LIMIT` it becomes: never more than [`MAX_LAST`], whoever built the
+/// filter. A cast alone is not that — `usize::MAX as i64` is -1, and `LIMIT -1` is every
+/// row there is.
+fn page(last: usize) -> i64 {
+    last.min(MAX_LAST) as i64
 }
 
 /// `1`, `true` and `yes` are true; `0`, `false` and `no` are false. Nothing else, so a
@@ -147,6 +213,14 @@ fn flag(v: &str) -> Result<bool> {
 /// `2026-09-07T00:00:00+02:00` filters two hours wrong; parsed, it is the instant it names.
 fn instant(v: &str) -> Result<String> {
     let t = parse_instant(v).with_context(|| format!("{v} is not an RFC 3339 instant"))?;
+    // Asked in UTC, because that is how it is written and compared. An instant just inside
+    // year 9999 with an offset is year 10000 there, and `stamp` writes that with a sign:
+    // text that sorts below every stored date — so "since year 10000" matched every call —
+    // and that `parse_instant` cannot read back. S-180 refuses the same instants on their
+    // way into the database.
+    if !(0..=9999).contains(&t.year()) {
+        bail!("{v} is year {} in UTC; an instant has a year from 0000 to 9999", t.year());
+    }
     Ok(stamp(t))
 }
 
@@ -214,16 +288,32 @@ impl Axis {
 }
 
 /// `5h`, `7d`, `36h`. A bare number is not accepted: the unit is the whole point.
+///
+/// Every way this can fail is an error and none is a panic (S-182). It used to cut the
+/// last *byte* off as the unit, which is not a character boundary when the value ends in
+/// `é`, and to build the duration with constructors that panic when the number is too
+/// large to be one.
 fn parse_window(w: &str) -> Result<Duration> {
-    let (n, unit) = w.split_at(w.len().saturating_sub(1));
+    let (n, hours) = match (w.strip_suffix('h'), w.strip_suffix('d')) {
+        (Some(n), _) => (n, true),
+        (_, Some(n)) => (n, false),
+        _ => bail!("window {w} must end in h or d"),
+    };
     let n: i64 = n.parse().with_context(|| format!("bad window {w}"))?;
     if n <= 0 {
         bail!("window {w} must be positive");
     }
-    match unit {
-        "h" => Ok(Duration::hours(n)),
-        "d" => Ok(Duration::days(n)),
-        _ => bail!("window {w} must end in h or d"),
+    let span = if hours {
+        Duration::try_hours(n)
+    } else {
+        Duration::try_days(n)
+    };
+    match span {
+        Some(span) if span <= MAX_WINDOW => Ok(span),
+        _ => bail!(
+            "window {w} is longer than a window may be, which is {} days",
+            MAX_WINDOW.num_days()
+        ),
     }
 }
 
@@ -245,12 +335,20 @@ fn conditions(f: &Filters, floor: Option<&str>) -> Cond {
         parts.push("org_id = ?".into());
         params.push(Sql::Integer(org));
     }
+    if let Some(provider) = &f.provider {
+        // The org says which source it is on; a call does not. An org row that predates
+        // the column meaning anything holds NULL, and means what `sources::provider_of`
+        // says it means.
+        parts.push("org_id IN (SELECT id FROM orgs WHERE coalesce(provider, ?) = ?)".into());
+        params.push(Sql::Text(sources::DEFAULT.to_string()));
+        params.push(Sql::Text(provider.clone()));
+    }
     if !f.assistant_ids.is_empty() {
         let holes = vec!["?"; f.assistant_ids.len()].join(", ");
         parts.push(format!("assistant_id IN ({holes})"));
         params.extend(f.assistant_ids.iter().map(|s| Sql::Text(s.clone())));
     }
-    // String comparison is chronological for the fixed-width UTC instants Vapi returns,
+    // String comparison is chronological for the fixed-width UTC instants every source hands over,
     // the same property the sync cursor rests on.
     if let Some(since) = floor {
         parts.push("created_at >= ?".into());
@@ -301,7 +399,10 @@ fn selection(f: &Filters, floor: Option<&str>, limit: i64) -> (String, Vec<Sql>)
     let matched = match f.pattern {
         Some(id) => {
             params.push(Sql::Integer(id));
-            " WHERE id IN (SELECT call_id FROM pattern_matches WHERE pattern_id = ?)"
+            // The pair, not the id: a selection with no org filter spans orgs, and another
+            // org's call with a matched call's id is not a match (S-104).
+            " WHERE (org_id, id) IN
+                    (SELECT org_id, call_id FROM pattern_matches WHERE pattern_id = ?)"
         }
         None => "",
     };
@@ -313,11 +414,24 @@ fn selection(f: &Filters, floor: Option<&str>, limit: i64) -> (String, Vec<Sql>)
     (sql, params)
 }
 
+/// The whole filtered selection as the `sel` CTE and its parameters, for a reader in
+/// another file that needs a sum this one does not take (`compare.rs`). The same floor and
+/// the same "no `last` is no limit" that `stats_at` uses, so a figure taken over it at the
+/// same `now` is about the calls `stats_at` counted.
+pub(crate) fn selection_of(f: &Filters, now: DateTime<Utc>) -> Result<(String, Vec<Sql>)> {
+    let floor = f.floor(now)?;
+    Ok(selection(f, floor.as_deref(), f.last.map_or(-1, page)))
+}
+
 /// One row of `/api/calls`: enough for the table, without the transcript or the slim blob.
 #[derive(Debug, Serialize)]
 pub struct CallRow {
     pub id: String,
     pub org_id: Option<i64>,
+    /// Which source the call's org is on (S-140). The org's fact, repeated on the row so a
+    /// list that spans orgs can say where each call came from. NULL only for a row whose
+    /// org is gone.
+    pub provider: Option<String>,
     pub assistant_id: Option<String>,
     pub assistant_name: Option<String>,
     pub created_at: Option<String>,
@@ -325,6 +439,9 @@ pub struct CallRow {
     pub ended_reason: Option<String>,
     pub ended_group: Option<String>,
     pub cost: Option<f64>,
+    /// The unit `cost` is in (S-144): an ISO 4217 code or `credits`. A row is one call,
+    /// so its amount is shown as it was given, in its own unit, whatever that is.
+    pub cost_currency: Option<String>,
     pub transferred: Option<bool>,
     pub tool_calls: Option<i64>,
     pub tool_failures: Option<i64>,
@@ -345,15 +462,16 @@ pub struct CallRow {
 const CALL_COLUMNS: &str = "sel.id, sel.org_id, sel.assistant_id, a.name, sel.created_at,
     sel.duration_s, sel.ended_reason, sel.ended_group, sel.cost, sel.transferred,
     sel.tool_calls, sel.tool_failures, sel.turns, sel.lat_turn_p50_ms, sel.lat_turn_p95_ms,
-    sel.success_eval, sel.summary";
+    sel.success_eval, sel.summary, sel.cost_currency";
 
-/// The seventeen columns of `CALL_COLUMNS`, in order. `evidence` is not among them — it
+/// The eighteen columns of `CALL_COLUMNS`, in order. `evidence` is not among them — it
 /// is not a column of `calls` at all — so it is left empty here and filled in by the one
-/// caller that selects it.
+/// caller that selects it. Nor is `provider`, which is the org's: see `providers`.
 fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
     Ok(CallRow {
         id: r.get(0)?,
         org_id: r.get(1)?,
+        provider: None,
         assistant_id: r.get(2)?,
         assistant_name: r.get(3)?,
         created_at: r.get(4)?,
@@ -361,6 +479,7 @@ fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
         ended_reason: r.get(6)?,
         ended_group: r.get(7)?,
         cost: r.get(8)?,
+        cost_currency: r.get(17)?,
         transferred: r.get(9)?,
         tool_calls: r.get(10)?,
         tool_failures: r.get(11)?,
@@ -375,7 +494,7 @@ fn call_row(r: &Row) -> rusqlite::Result<CallRow> {
 
 pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let floor = f.floor(Utc::now())?;
-    let limit = f.last.unwrap_or(DEFAULT_CALL_LIMIT) as i64;
+    let limit = page(f.last.unwrap_or(DEFAULT_CALL_LIMIT));
     let (cte, mut params) = selection(f, floor.as_deref(), limit);
     // The reason a model gave, joined in only when the request named the pattern it was
     // given for. Without one there is nothing to join on — a call can be labelled under
@@ -383,23 +502,40 @@ pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
     let evidence = match f.pattern {
         Some(id) => {
             params.push(Sql::Integer(id));
-            "LEFT JOIN pattern_labels l ON l.call_id = sel.id AND l.pattern_id = ?"
+            "LEFT JOIN pattern_labels l
+                    ON l.org_id = sel.org_id AND l.call_id = sel.id AND l.pattern_id = ?"
         }
         None => "",
     };
     let column = if f.pattern.is_some() { "l.evidence" } else { "NULL" };
     let sql = format!(
         "{cte} SELECT {CALL_COLUMNS}, {column} FROM sel
-           LEFT JOIN assistants a ON a.id = sel.assistant_id
+           LEFT JOIN assistants a ON a.org_id = sel.org_id AND a.id = sel.assistant_id
            {evidence}
           ORDER BY sel.created_at DESC"
     );
     let conn = db.conn();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |r| {
-        Ok(CallRow { evidence: r.get(17)?, ..call_row(r)? })
+        Ok(CallRow { evidence: r.get(18)?, ..call_row(r)? })
     })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let by_org = providers(db)?;
+    for row in &mut rows {
+        row.provider = row.org_id.and_then(|org| by_org.get(&org).cloned());
+    }
+    Ok(rows)
+}
+
+/// Which source each org is on, by org id. Asked of the org rows through
+/// `sources::provider_of`, so a row and `/api/orgs` cannot disagree about what a NULL in
+/// that column means.
+fn providers(db: &Db) -> Result<BTreeMap<i64, String>> {
+    Ok(db
+        .list_orgs()?
+        .iter()
+        .map(|org| (org.id, sources::provider_of(org).to_string()))
+        .collect())
 }
 
 /// How many calls of this selection each pattern matched, by pattern id. A pattern with
@@ -412,12 +548,22 @@ pub fn calls(db: &Db, f: &Filters) -> Result<Vec<CallRow>> {
 /// `DISTINCT`, because a hybrid pattern can have matched the same call twice — once by its
 /// rule and once by the model — and that is one call, not two.
 pub fn pattern_counts(db: &Db, f: &Filters) -> Result<BTreeMap<i64, i64>> {
+    counts_over(db, f, page(f.last.unwrap_or(DEFAULT_CALL_LIMIT)))
+}
+
+/// [`pattern_counts`] for a reader with no page of calls beside it (the MCP tool): with
+/// no `last`, over every call of the selection and not its newest 200. Said by name, so
+/// "the whole selection" is not a very large number passed in as `last`.
+pub fn pattern_counts_whole(db: &Db, f: &Filters) -> Result<BTreeMap<i64, i64>> {
+    counts_over(db, f, f.last.map_or(-1, page))
+}
+
+fn counts_over(db: &Db, f: &Filters, limit: i64) -> Result<BTreeMap<i64, i64>> {
     let floor = f.floor(Utc::now())?;
-    let limit = f.last.unwrap_or(DEFAULT_CALL_LIMIT) as i64;
     let (cte, params) = selection(f, floor.as_deref(), limit);
     let sql = format!(
         "{cte} SELECT m.pattern_id, count(DISTINCT m.call_id)
-           FROM pattern_matches m JOIN sel ON sel.id = m.call_id
+           FROM pattern_matches m JOIN sel ON sel.org_id = m.org_id AND sel.id = m.call_id
           GROUP BY m.pattern_id"
     );
     let conn = db.conn();
@@ -448,9 +594,8 @@ pub struct Sample {
 /// an answer's numbers and its quotes are about one set of calls.
 pub fn transcripts(db: &Db, f: &Filters, limit: usize) -> Result<Vec<Sample>> {
     let floor = f.floor(Utc::now())?;
-    let page = f.last.map_or(-1, |n| n as i64);
-    let (cte, mut params) = selection(f, floor.as_deref(), page);
-    params.push(Sql::Integer(limit as i64));
+    let (cte, mut params) = selection(f, floor.as_deref(), f.last.map_or(-1, page));
+    params.push(Sql::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "{cte} SELECT id, length(transcript) FROM sel
           WHERE transcript IS NOT NULL AND trim(transcript) != ''
@@ -477,8 +622,10 @@ pub struct ToolCallRow {
     pub result_excerpt: Option<String>,
 }
 
-/// Everything the call drawer draws. `slim` is the trimmed Vapi payload, passed through
-/// as parsed JSON so the browser does not have to unwrap a string containing JSON.
+/// Everything the call drawer draws. `timeline` is what happened on the call, in order
+/// and in graphify's own shape (S-110): the one stored in `slim` when the row has one,
+/// and otherwise one made from the row's transcript and tool calls. The stored blob is
+/// never passed through as it is.
 #[derive(Debug, Serialize)]
 pub struct CallDetail {
     #[serde(flatten)]
@@ -491,7 +638,7 @@ pub struct CallDetail {
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub lat_turn_avg_ms: Option<f64>,
@@ -499,58 +646,83 @@ pub struct CallDetail {
     /// The URL only. D-3: audio is never downloaded or stored.
     pub recording_url: Option<String>,
     pub structured: Option<serde_json::Value>,
-    pub slim: Option<serde_json::Value>,
+    pub timeline: Vec<timeline::Event>,
+    /// What each turn waited on (S-173), from the per-turn column the call's source
+    /// declares. `None` — `null` — when none was reported for this call; never `[]` for
+    /// that, and never a number the source did not send.
+    pub turn_latency: Option<Vec<latency::Turn>>,
     pub tool_call_rows: Vec<ToolCallRow>,
 }
 
-pub fn call(db: &Db, id: &str) -> Result<Option<CallDetail>> {
+/// How many orgs hold a call with this id. More than one is possible since S-104, and is
+/// why one call is named by its org as well.
+pub fn orgs_holding(db: &Db, id: &str) -> Result<Vec<i64>> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT org_id FROM calls WHERE id = ?1 ORDER BY org_id")?;
+    let rows = stmt.query_map([id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// One org's call. The id alone does not name a call (S-104): two orgs may hold the same
+/// one, and the answer to "call X" must never be the other org's.
+pub fn call(db: &Db, org_id: i64, id: &str) -> Result<Option<CallDetail>> {
     let conn = db.conn();
     let found = conn
         .query_row(
             &format!(
                 "SELECT {CALL_COLUMNS}, sel.status, sel.call_type, sel.started_at, sel.ended_at,
                         sel.transfer_destination, sel.cost_stt, sel.cost_llm, sel.cost_tts,
-                        sel.cost_vapi, sel.cost_transport, sel.cost_analysis,
+                        sel.cost_platform, sel.cost_transport, sel.cost_analysis,
                         sel.lat_turn_avg_ms, sel.transcript, sel.recording_url,
-                        sel.structured, sel.slim
+                        sel.structured, sel.slim, sel.turn_latencies_ms, sel.turn_latencies
                    FROM calls sel
-                   LEFT JOIN assistants a ON a.id = sel.assistant_id
-                  WHERE sel.id = ?1"
+                   LEFT JOIN assistants a ON a.org_id = sel.org_id AND a.id = sel.assistant_id
+                  WHERE sel.org_id = ?1 AND sel.id = ?2"
             ),
-            [id],
+            rusqlite::params![org_id, id],
             |r| {
-                Ok(CallDetail {
+                let slim: Option<String> = r.get(33)?;
+                let per_turn: (Option<String>, Option<String>) = (r.get(34)?, r.get(35)?);
+                Ok((slim, per_turn, CallDetail {
                     row: call_row(r)?,
-                    status: r.get(17)?,
-                    call_type: r.get(18)?,
-                    started_at: r.get(19)?,
-                    ended_at: r.get(20)?,
-                    transfer_destination: r.get(21)?,
-                    cost_stt: r.get(22)?,
-                    cost_llm: r.get(23)?,
-                    cost_tts: r.get(24)?,
-                    cost_vapi: r.get(25)?,
-                    cost_transport: r.get(26)?,
-                    cost_analysis: r.get(27)?,
-                    lat_turn_avg_ms: r.get(28)?,
-                    transcript: r.get(29)?,
-                    recording_url: r.get(30)?,
-                    structured: json_column(r.get::<_, Option<String>>(31)?),
-                    slim: json_column(r.get::<_, Option<String>>(32)?),
+                    status: r.get(18)?,
+                    call_type: r.get(19)?,
+                    started_at: r.get(20)?,
+                    ended_at: r.get(21)?,
+                    transfer_destination: r.get(22)?,
+                    cost_stt: r.get(23)?,
+                    cost_llm: r.get(24)?,
+                    cost_tts: r.get(25)?,
+                    cost_platform: r.get(26)?,
+                    cost_transport: r.get(27)?,
+                    cost_analysis: r.get(28)?,
+                    lat_turn_avg_ms: r.get(29)?,
+                    transcript: r.get(30)?,
+                    recording_url: r.get(31)?,
+                    structured: json_column(r.get::<_, Option<String>>(32)?),
+                    timeline: Vec::new(),
+                    turn_latency: None,
                     tool_call_rows: Vec::new(),
-                })
+                }))
             },
         )
         .optional_row()?;
 
-    let Some(mut detail) = found else {
+    let Some((slim, (list, own), mut detail)) = found else {
         return Ok(None);
     };
+    detail.row.provider = providers(db)?.remove(&org_id);
+    detail.turn_latency = latency::turns(
+        detail.row.provider.as_deref().and_then(sources::kind),
+        list.as_deref(),
+        own.as_deref(),
+    );
     let mut stmt = conn.prepare(
         "SELECT name, seconds_from_start, failed, arguments, result_excerpt
-           FROM tool_calls WHERE call_id = ?1 ORDER BY seconds_from_start",
+           FROM tool_calls WHERE org_id = ?1 AND call_id = ?2 ORDER BY seconds_from_start",
     )?;
-    let rows = stmt.query_map([id], |r| {
+    let rows = stmt.query_map(rusqlite::params![org_id, id], |r| {
         Ok(ToolCallRow {
             name: r.get(0)?,
             seconds_from_start: r.get(1)?,
@@ -560,6 +732,22 @@ pub fn call(db: &Db, id: &str) -> Result<Option<CallDetail>> {
         })
     })?;
     detail.tool_call_rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    // A row written before timelines were stored — or by anything that stored something
+    // else in the column — is drawn from its own columns, not left blank.
+    detail.timeline = timeline::stored(slim.as_deref()).unwrap_or_else(|| {
+        let tools: Vec<timeline::ToolRow<'_>> = detail
+            .tool_call_rows
+            .iter()
+            .map(|t| timeline::ToolRow {
+                name: t.name.as_deref(),
+                seconds_from_start: t.seconds_from_start,
+                failed: t.failed,
+                arguments: t.arguments.as_deref(),
+                result_excerpt: t.result_excerpt.as_deref(),
+            })
+            .collect();
+        timeline::from_columns(detail.transcript.as_deref(), &tools)
+    });
     Ok(Some(detail))
 }
 
@@ -629,20 +817,20 @@ pub struct Totals {
     pub tool_failures: Option<i64>,
     pub transfers: Option<i64>,
     pub cost: Option<f64>,
-    /// What the cost was spent on. Vapi bills these separately and they add up to `cost`,
-    /// so a chart can stack them under it. Each stays NULL on its own: a selection Vapi
+    /// What the cost was spent on. A provider bills these separately and they add up to `cost`,
+    /// so a chart can stack them under it. Each stays NULL on its own: a selection the provider
     /// priced but did not break down has a cost and no breakdown, which is not a breakdown
     /// of zeroes.
     pub cost_stt: Option<f64>,
     pub cost_llm: Option<f64>,
     pub cost_tts: Option<f64>,
-    pub cost_vapi: Option<f64>,
+    pub cost_platform: Option<f64>,
     pub cost_transport: Option<f64>,
     pub cost_analysis: Option<f64>,
     pub prompt_tokens: Option<i64>,
     pub completion_tokens: Option<i64>,
     pub cached_tokens: Option<i64>,
-    /// Turn latency, and what it was spent waiting on. Vapi reports each of these as a
+    /// Turn latency, and what it was spent waiting on. A source reports each of these as a
     /// per-call average, so these are averages of averages over the calls that carried
     /// one — never over every call, which would average a missing number in as a zero.
     pub latency_avg: Option<f64>,
@@ -683,11 +871,58 @@ pub struct Stats {
     pub tool_failures_by_name: BTreeMap<String, i64>,
     pub by_assistant: Vec<ByAssistant>,
     pub success_eval_counts: BTreeMap<String, i64>,
-    /// Every top-level key of `analysis.structuredData` the selection carried, in name
+    /// Every top-level key of the `structured` column the selection carried, in name
     /// order — never in count order, so a filter that changes the numbers never reorders
     /// the charts drawn from them.
     pub structured_fields: Vec<StructuredField>,
     pub totals: Totals,
+    /// What the selection cost in anything but US dollars, one entry per unit (S-144).
+    /// None of it is in `totals`, in a bucket or in `by_assistant`: every cost figure
+    /// above is a sum, and a sum has one unit. Empty when every priced call was in
+    /// dollars, which is the ordinary case.
+    pub cost_other: Vec<OtherCost>,
+}
+
+/// The cost of the calls priced in one unit that is not US dollars.
+#[derive(Debug, Serialize)]
+pub struct OtherCost {
+    /// An ISO 4217 code or `credits`. `None` is a cost stored with no unit at all — a
+    /// row some writer got wrong, since every source is held to naming one.
+    pub currency: Option<String>,
+    /// Calls priced in this unit.
+    pub calls: i64,
+    /// What they cost, in this unit: amounts in one unit may be added to each other.
+    /// `None` for the unit-less ones, which cannot be — two of them need not be the same
+    /// unit, and a sum of unknowns is not a figure.
+    pub cost: Option<f64>,
+}
+
+/// The selection's costs that are not in US dollars, by unit, in unit order.
+///
+/// `IS NOT`, not `!=`: a NULL unit beside a cost is not dollars either, and `!=` would
+/// drop it from this list while the dollar sums also left it out — a cost on no chart
+/// and in no note.
+pub(crate) fn other_costs(
+    conn: &rusqlite::Connection,
+    cte: &str,
+    params: &[Sql],
+) -> Result<Vec<OtherCost>> {
+    let sql = format!(
+        "{cte} SELECT cost_currency, count(*), sum(cost) FROM sel
+          WHERE cost IS NOT NULL AND cost_currency IS NOT '{USD}'
+          GROUP BY 1 ORDER BY 1"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params.iter().cloned()), |r| {
+        let currency: Option<String> = r.get(0)?;
+        let cost: Option<f64> = r.get(2)?;
+        Ok(OtherCost {
+            cost: currency.as_ref().and(cost),
+            calls: r.get(1)?,
+            currency,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// One structured key, and the only chart it can honestly carry.
@@ -838,7 +1073,7 @@ struct Point {
     cost_stt: Option<f64>,
     cost_llm: Option<f64>,
     cost_tts: Option<f64>,
-    cost_vapi: Option<f64>,
+    cost_platform: Option<f64>,
     cost_transport: Option<f64>,
     cost_analysis: Option<f64>,
     prompt_tokens: Option<i64>,
@@ -856,13 +1091,20 @@ struct Point {
 }
 
 pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
-    let now = Utc::now();
+    stats_at(db, f, Utc::now())
+}
+
+/// [`stats`] as of a given instant. For a caller that asks several times and needs every
+/// answer to be about the same window on the same axis (`compare.rs`): "the last day" is
+/// measured back from `now`, and two readings of the clock either side of an hour are two
+/// different axes.
+pub(crate) fn stats_at(db: &Db, f: &Filters, now: DateTime<Utc>) -> Result<Stats> {
     let floor = f.floor(now)?;
     // Before the selection is read, because the answer to a range too wide to chart does
     // not depend on what is in it.
     let axis = f.asked(now)?;
     axis.check()?;
-    let limit = f.last.map_or(-1, |n| n as i64);
+    let limit = f.last.map_or(-1, page);
     let (cte, params) = selection(f, floor.as_deref(), limit);
     let conn = db.conn();
 
@@ -895,7 +1137,8 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
 
     let tool_failures_by_name = {
         let sql = format!(
-            "{cte} SELECT t.name, count(*) FROM tool_calls t JOIN sel ON t.call_id = sel.id
+            "{cte} SELECT t.name, count(*)
+               FROM tool_calls t JOIN sel ON t.org_id = sel.org_id AND t.call_id = sel.id
               WHERE t.failed = 1 AND t.name IS NOT NULL GROUP BY 1"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -908,8 +1151,10 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
     let by_assistant = {
         let sql = format!(
             "{cte} SELECT sel.assistant_id, a.name, count(*), sum(sel.tool_failures),
-                          sum(sel.transferred), sum(sel.cost), avg(sel.duration_s)
-               FROM sel LEFT JOIN assistants a ON a.id = sel.assistant_id
+                          sum(sel.transferred),
+                          sum(CASE WHEN sel.cost_currency = '{USD}' THEN sel.cost END),
+                          avg(sel.duration_s)
+               FROM sel LEFT JOIN assistants a ON a.org_id = sel.org_id AND a.id = sel.assistant_id
               GROUP BY 1, 2 ORDER BY 3 DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -935,9 +1180,17 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
     };
 
     let points = {
+        // Every cost a chart sums is a dollar cost (S-144). A call priced in anything
+        // else reaches the sums as NULL — not priced *in dollars* — and is counted, in
+        // its own unit, in `cost_other`.
+        let usd = |column: &str| format!("CASE WHEN cost_currency = '{USD}' THEN {column} END");
+        let (usd_cost, usd_stt, usd_llm, usd_tts) =
+            (usd("cost"), usd("cost_stt"), usd("cost_llm"), usd("cost_tts"));
+        let (usd_platform, usd_transport, usd_analysis) =
+            (usd("cost_platform"), usd("cost_transport"), usd("cost_analysis"));
         let sql = format!(
-            "{cte} SELECT created_at, duration_s, cost, cost_stt, cost_llm, cost_tts,
-                          cost_vapi, cost_transport, cost_analysis, llm_prompt_tokens,
+            "{cte} SELECT created_at, duration_s, {usd_cost}, {usd_stt}, {usd_llm}, {usd_tts},
+                          {usd_platform}, {usd_transport}, {usd_analysis}, llm_prompt_tokens,
                           llm_completion_tokens, llm_cached_tokens, tool_failures,
                           transferred, lat_turn_avg_ms, lat_model_avg_ms, lat_voice_avg_ms,
                           lat_transcriber_avg_ms, lat_endpointing_avg_ms,
@@ -952,7 +1205,7 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
                 cost_stt: r.get(3)?,
                 cost_llm: r.get(4)?,
                 cost_tts: r.get(5)?,
-                cost_vapi: r.get(6)?,
+                cost_platform: r.get(6)?,
                 cost_transport: r.get(7)?,
                 cost_analysis: r.get(8)?,
                 prompt_tokens: r.get(9)?,
@@ -1011,7 +1264,10 @@ pub fn stats(db: &Db, f: &Filters) -> Result<Stats> {
             .collect()
     };
 
+    let cost_other = other_costs(conn, &cte, &params)?;
+
     Ok(Stats {
+        cost_other,
         by_ended_group,
         by_ended_reason,
         per_bucket,
@@ -1042,7 +1298,7 @@ fn totals<'a>(points: impl Iterator<Item = &'a Point>) -> Totals {
         add_f64(&mut t.cost_stt, p.cost_stt);
         add_f64(&mut t.cost_llm, p.cost_llm);
         add_f64(&mut t.cost_tts, p.cost_tts);
-        add_f64(&mut t.cost_vapi, p.cost_vapi);
+        add_f64(&mut t.cost_platform, p.cost_platform);
         add_f64(&mut t.cost_transport, p.cost_transport);
         add_f64(&mut t.cost_analysis, p.cost_analysis);
         add_i64(&mut t.prompt_tokens, p.prompt_tokens);
@@ -1077,7 +1333,7 @@ fn totals<'a>(points: impl Iterator<Item = &'a Point>) -> Totals {
 
 /// A running mean that reports nothing until something contributes to it. Averaged over
 /// the calls that carried the number, never over every call: a call still running has no
-/// duration, and a call Vapi reported no model latency for must not be averaged in as a
+/// duration, and a call with no model latency reported must not be averaged in as a
 /// zero — that would drag every average towards a number nothing measured.
 #[derive(Default)]
 struct Mean {

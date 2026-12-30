@@ -95,8 +95,9 @@ fn replace_tool_calls_swaps_rather_than_appends() {
             ..ToolCall::default()
         },
     ];
-    db.replace_tool_calls("c1", &first).unwrap();
+    db.replace_tool_calls(1, "c1", &first).unwrap();
     db.replace_tool_calls(
+        1,
         "c1",
         &[ToolCall {
             name: Some("lookup".into()),
@@ -153,9 +154,12 @@ fn call_children(c: &Connection) -> Vec<String> {
 /// child table. Returns the org.
 fn org_with_children(db: &mut Db, c: &Connection) -> i64 {
     let org = db.create_org("acme").unwrap();
+    // "New" is read off the clock. A date that was recent the day it was typed is an old
+    // one a month later, and then retention is right to take both rows (S-100).
+    let recent = graphify::now();
     for (id, created) in [
         ("old", "2020-01-01T00:00:00.000Z"),
-        ("new", "2026-09-07T00:00:00.000Z"),
+        ("new", recent.as_str()),
     ] {
         db.upsert_call(&Call {
             id: id.to_string(),
@@ -165,6 +169,7 @@ fn org_with_children(db: &mut Db, c: &Connection) -> i64 {
         })
         .unwrap();
         db.replace_tool_calls(
+            org,
             id,
             &[ToolCall {
                 name: Some("lookup".into()),
@@ -173,14 +178,15 @@ fn org_with_children(db: &mut Db, c: &Connection) -> i64 {
         )
         .unwrap();
         c.execute(
-            "INSERT INTO pattern_labels (pattern_id, call_id, llm_match, rule_match, evidence)
-             VALUES (1, ?1, 1, 1, 'user: I want to talk to a person please')",
-            [id],
+            "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, rule_match, evidence)
+             VALUES (1, ?2, ?1, 1, 1, 'user: I want to talk to a person please')",
+            rusqlite::params![id, org],
         )
         .unwrap();
         c.execute(
-            "INSERT INTO pattern_matches (pattern_id, call_id, source) VALUES (1, ?1, 'llm')",
-            [id],
+            "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source)
+             VALUES (1, ?2, ?1, 'llm')",
+            rusqlite::params![id, org],
         )
         .unwrap();
     }
@@ -199,7 +205,7 @@ fn purging_a_call_by_age_takes_every_row_keyed_to_it() {
     let c = Connection::open(&path).unwrap();
     let org = org_with_children(&mut db, &c);
 
-    assert_eq!(db.purge_calls(org, 30, None).unwrap(), 1);
+    assert_eq!(db.purge_calls(org, 30, None).unwrap().calls, 1);
 
     // The call is gone and so is everything that pointed at it. The other call is untouched.
     for table in ["calls", "tool_calls", "pattern_labels", "pattern_matches"] {
@@ -247,7 +253,7 @@ fn purging_a_call_by_max_calls_takes_its_children_too() {
     let org = org_with_children(&mut db, &c);
 
     // Nothing is old enough for the age sweep; the cap is what removes the row.
-    assert_eq!(db.purge_calls(org, 36_500, Some(1)).unwrap(), 1);
+    assert_eq!(db.purge_calls(org, 36_500, Some(1)).unwrap().calls, 1);
 
     assert_eq!(count(&c, "SELECT count(*) FROM calls"), 1);
     assert_eq!(count(&c, "SELECT count(*) FROM pattern_labels"), 1);
@@ -271,8 +277,8 @@ fn every_table_keyed_to_a_call_is_swept_by_the_purge() {
     );
     for table in &children {
         c.execute(
-            &format!("INSERT INTO {table} (call_id) VALUES ('ghost')"),
-            [],
+            &format!("INSERT INTO {table} (org_id, call_id) VALUES (?1, 'ghost')"),
+            [org],
         )
         .unwrap();
     }
@@ -285,7 +291,9 @@ fn every_table_keyed_to_a_call_is_swept_by_the_purge() {
                 &c,
                 &format!(
                     "SELECT count(*) FROM {table}
-                      WHERE call_id NOT IN (SELECT id FROM calls)"
+                      WHERE NOT EXISTS (SELECT 1 FROM calls
+                                         WHERE calls.org_id = {table}.org_id
+                                           AND calls.id = {table}.call_id)"
                 )
             ),
             0,
@@ -304,7 +312,7 @@ fn the_count_a_purge_returns_is_calls_not_rows() {
 
     // One call goes, and three child rows go with it. The answer is one: the caller reports
     // how many calls retention removed, and `sync` logs that number.
-    assert_eq!(db.purge_calls(org, 30, None).unwrap(), 1);
+    assert_eq!(db.purge_calls(org, 30, None).unwrap().calls, 1);
 }
 
 // S-54: retention, one layer out. `purge_calls` reaches every table that names a call.
@@ -402,7 +410,7 @@ fn purging_an_org_takes_the_jobs_that_read_its_calls() {
     let org = db.create_org("acme").unwrap();
 
     let old = job(&db, org, DONE, "2020-01-01T00:00:00.000Z");
-    let new = job(&db, org, DONE, "2026-09-07T00:00:00.000Z");
+    let new = job(&db, org, DONE, &graphify::now());
     db.finish_job(
         old,
         Ending {
@@ -531,4 +539,293 @@ fn a_job_whose_request_is_not_json_does_not_cost_the_database_its_next_start() {
         1,
         "the row was given an org it does not have"
     );
+}
+
+// --- a call id belongs to its org (S-104) ----------------------------------------------
+
+/// The acceptance sentence. Two orgs hold a call with the same id; both rows exist, each
+/// with its own values and its own tool rows, and writing one again leaves the other
+/// exactly as it was. Before the key was `(org_id, id)` the second write moved the row.
+#[test]
+fn two_orgs_hold_the_same_call_id_and_neither_moves_the_other() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphify.db");
+    let mut db = Db::open(&path).unwrap();
+    let c = Connection::open(&path).unwrap();
+    let acme = db.create_org("acme").unwrap();
+    let globex = db.create_org("globex").unwrap();
+
+    for (org, summary, tool) in [(acme, "acme's", "lookup"), (globex, "globex's", "transfer")] {
+        db.upsert_call(&Call { org_id: org, ..call("shared", summary, None) }).unwrap();
+        db.replace_tool_calls(
+            org,
+            "shared",
+            &[ToolCall { name: Some(tool.into()), ..ToolCall::default() }],
+        )
+        .unwrap();
+    }
+    // A re-sync of one org's copy.
+    db.upsert_call(&Call { org_id: acme, ..call("shared", "acme's, again", Some(0.5)) }).unwrap();
+    db.replace_tool_calls(acme, "shared", &[]).unwrap();
+
+    let summary = |org: i64| -> String {
+        c.query_row("SELECT summary FROM calls WHERE org_id = ?1 AND id = 'shared'", [org], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(&c, "SELECT count(*) FROM calls WHERE id = 'shared'"), 2);
+    assert_eq!(summary(acme), "acme's, again");
+    assert_eq!(summary(globex), "globex's");
+    assert_eq!(
+        c.query_row("SELECT group_concat(org_id || ':' || name) FROM tool_calls", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        format!("{globex}:transfer"),
+        "replacing acme's tool rows took globex's with them, or left acme's behind"
+    );
+}
+
+/// The purge names the call it means. One org's old call goes and takes its own rows; the
+/// other org's call with the same id is not old, and neither it nor anything keyed to it
+/// may be touched — and its existence must not keep the purged org's words alive, which is
+/// what an orphan sweep matching on the id alone would do.
+#[test]
+fn a_purge_in_one_org_neither_takes_nor_is_stopped_by_anothers_call_of_the_same_id() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphify.db");
+    let mut db = Db::open(&path).unwrap();
+    let c = Connection::open(&path).unwrap();
+    let acme = db.create_org("acme").unwrap();
+    let globex = db.create_org("globex").unwrap();
+    let recent = graphify::now();
+
+    for (org, created) in [(acme, "2020-01-01T00:00:00.000Z"), (globex, recent.as_str())] {
+        db.upsert_call(&Call {
+            org_id: org,
+            created_at: Some(created.into()),
+            ..call("shared", "", None)
+        })
+        .unwrap();
+        db.replace_tool_calls(
+            org,
+            "shared",
+            &[ToolCall { name: Some("lookup".into()), ..ToolCall::default() }],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO pattern_labels (pattern_id, org_id, call_id, llm_match, evidence)
+             VALUES (?1, ?1, 'shared', 1, 'user: a sentence somebody said')",
+            [org],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO pattern_matches (pattern_id, org_id, call_id, source)
+             VALUES (?1, ?1, 'shared', 'llm')",
+            [org],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(db.purge_calls(acme, 30, None).unwrap().calls, 1);
+
+    for table in ["calls", "tool_calls", "pattern_labels", "pattern_matches"] {
+        let orgs: Vec<i64> = c
+            .prepare(&format!("SELECT org_id FROM {table}"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(orgs, vec![globex], "{table}: acme's rows go, globex's stay");
+    }
+}
+
+/// A child row says whose call it is about, or it is not written. Two processes write
+/// these tables; one that forgot the org would store a row the next purge takes for an
+/// orphan — a label that was paid for, deleted without a word.
+#[test]
+fn a_child_row_with_no_org_is_refused_rather_than_stored_as_an_orphan() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphify.db");
+    let _db = Db::open(&path).unwrap();
+    let c = Connection::open(&path).unwrap();
+
+    for table in call_children(&c) {
+        let err = c
+            .execute(&format!("INSERT INTO {table} (call_id) VALUES ('c1')"), [])
+            .expect_err(&format!("{table} took a row with no org"));
+        assert!(err.to_string().contains("org_id is required"), "{table}: {err}");
+        assert_eq!(count(&c, &format!("SELECT count(*) FROM {table}")), 0);
+    }
+}
+
+/// S-139's migration adds a column and touches no row: a call stored before it keeps the
+/// latency summary it had, and has no per-turn list — NULL, not `[]`, and not one worked
+/// backwards from the summary.
+#[test]
+fn a_call_stored_before_the_per_turn_list_was_kept_is_left_as_it_was() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphify.db");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/0001_init.sql"),
+        include_str!("../migrations/0002_global_secrets.sql"),
+        include_str!("../migrations/0003_jobs_org.sql"),
+        include_str!("../migrations/0004_jobs_note.sql"),
+        include_str!("../migrations/0005_call_org_key.sql"),
+        include_str!("../migrations/0006_cost_platform.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute_batch(
+        r#"PRAGMA user_version = 6;
+           INSERT INTO orgs (id, name, provider) VALUES (1, 'sheet', 'file'), (2, 'acme', 'vapi');
+           INSERT INTO calls (id, org_id, created_at, turns, lat_turn_avg_ms, lat_turn_p50_ms,
+                              lat_turn_p95_ms, turn_latencies)
+             VALUES ('imported', 1, '2026-12-20T09:00:00.000Z', 3, 1033.3, 900.0, 1500.0, NULL),
+                    ('pulled', 2, '2026-12-20T09:00:00.000Z', 2, 800.0, 700.0, 900.0,
+                     '[{"turnLatency":700},{"turnLatency":900}]'),
+                    ('plain', 1, '2026-12-20T09:00:00.000Z', NULL, NULL, NULL, NULL, NULL);"#,
+    )
+    .unwrap();
+    let digest = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT group_concat(id || '|' || org_id || '|' || created_at || '|'
+                                 || coalesce(turns, '-') || '|' || coalesce(lat_turn_avg_ms, '-') || '|'
+                                 || coalesce(lat_turn_p50_ms, '-') || '|' || coalesce(lat_turn_p95_ms, '-')
+                                 || '|' || coalesce(turn_latencies, '-'), ';')
+               FROM (SELECT * FROM calls ORDER BY id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before = digest(&old);
+    assert!(old.prepare("SELECT turn_latencies_ms FROM calls").is_err(), "the fixture is not old");
+    drop(old);
+
+    Db::open(&path).expect("the upgrade refused a database it should have taken");
+    let c = Connection::open(&path).unwrap();
+
+    assert_eq!(digest(&c), before, "a call's values changed on the way through");
+    assert_eq!(count(&c, "SELECT count(*) FROM calls"), 3);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM calls WHERE turn_latencies_ms IS NOT NULL"),
+        0,
+        "a call stored before the list was kept was given one"
+    );
+    assert!(count(&c, "PRAGMA user_version") >= 7);
+}
+
+/// A database as it stood before this step — `calls.id` a key on its own, no org on any
+/// child — upgraded in place. Every row is still there, each child knows its org, and the
+/// key is the new one. The fixture has the awkward rows in it on purpose: a tool call
+/// whose call is already gone, a label whose pattern is gone, and a call with no org.
+#[test]
+fn a_database_from_before_the_key_changed_keeps_every_row() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphify.db");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/0001_init.sql"),
+        include_str!("../migrations/0002_global_secrets.sql"),
+        include_str!("../migrations/0003_jobs_org.sql"),
+        include_str!("../migrations/0004_jobs_note.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute_batch(
+        r#"PRAGMA user_version = 4;
+           INSERT INTO orgs (id, name) VALUES (1, 'acme'), (2, 'globex');
+           INSERT INTO calls (id, org_id, created_at, summary, cost, cost_vapi, transcript)
+             VALUES ('a1', 1, '2026-09-01T09:00:00.000Z', 'first', 0.25, 0.05, 'User: hi'),
+                    ('a2', 1, '2026-09-02T09:00:00.000Z', 'second', NULL, NULL, NULL),
+                    ('g1', 2, '2026-09-03T09:00:00.000Z', 'theirs', 1.5, NULL, 'User: hello'),
+                    ('nobody', NULL, NULL, 'no org at all', NULL, NULL, NULL);
+           INSERT INTO tool_calls (call_id, name, failed)
+             VALUES ('a1', 'lookup', 0), ('a1', 'book', 1), ('g1', 'transfer', 0),
+                    ('gone', 'lookup', 0);
+           INSERT INTO patterns (id, org_id, name) VALUES (10, 1, 'asks for a person'),
+                                                          (20, 2, 'hangs up');
+           INSERT INTO pattern_labels (pattern_id, call_id, llm_match, evidence)
+             VALUES (10, 'a1', 1, 'user: a person please'), (20, 'g1', 0, 'none'),
+                    (99, 'a2', 1, 'the pattern is gone, the call is not');
+           INSERT INTO pattern_matches (pattern_id, call_id, source)
+             VALUES (10, 'a1', 'rule'), (10, 'a1', 'llm'), (20, 'g1', 'rule');"#,
+    )
+    .unwrap();
+    let tables = ["calls", "tool_calls", "pattern_labels", "pattern_matches", "patterns", "orgs"];
+    let before: Vec<i64> =
+        tables.iter().map(|t| count(&old, &format!("SELECT count(*) FROM {t}"))).collect();
+    let digest = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT group_concat(id || '|' || coalesce(org_id, '-') || '|' || summary || '|'
+                                 || coalesce(cost, '-') || '|' || coalesce(transcript, '-'), ';')
+               FROM (SELECT * FROM calls ORDER BY id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let calls_before = digest(&old);
+    drop(old);
+
+    let mut db = Db::open(&path).expect("the upgrade refused a database it should have taken");
+    let c = Connection::open(&path).unwrap();
+
+    let after: Vec<i64> =
+        tables.iter().map(|t| count(&c, &format!("SELECT count(*) FROM {t}"))).collect();
+    assert_eq!(after, before, "row counts, in the order {tables:?}");
+    assert_eq!(digest(&c), calls_before, "a call's values changed on the way through");
+
+    let orgs = |sql: &str| -> String {
+        c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    assert_eq!(
+        orgs("SELECT group_concat(call_id || ':' || coalesce(org_id, '-'))
+                FROM (SELECT * FROM tool_calls ORDER BY call_id, name)"),
+        "a1:1,a1:1,g1:2,gone:-",
+        "a tool call takes its call's org; one whose call is gone has none to take"
+    );
+    assert_eq!(
+        orgs("SELECT group_concat(call_id || ':' || coalesce(org_id, '-'))
+                FROM (SELECT * FROM pattern_labels ORDER BY call_id)"),
+        "a1:1,a2:1,g1:2",
+        "a label takes its pattern's org, and its call's when the pattern is gone"
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM pattern_matches WHERE org_id IS NULL"), 0);
+
+    // S-105 renamed the platform's own fee on the way through. The number is the one that
+    // was stored under the old name, and a call that had none still has none.
+    let fee = |id: &str| -> Option<f64> {
+        c.query_row("SELECT cost_platform FROM calls WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(fee("a1"), Some(0.05));
+    assert_eq!(fee("g1"), None, "a fee nobody reported came out as a number");
+    assert!(
+        c.prepare("SELECT cost_vapi FROM calls").is_err(),
+        "the old column is still there beside the new one"
+    );
+
+    // The key is the new one: the same id under another org is a second row, and the
+    // first is as it was.
+    db.upsert_call(&Call { org_id: 2, ..call("a1", "globex's a1", None) }).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM calls WHERE id = 'a1'"), 2);
+    assert_eq!(
+        orgs("SELECT summary FROM calls WHERE org_id = 1 AND id = 'a1'"),
+        "first"
+    );
+
+    // And the orphan that came through with no org is still what the next purge takes.
+    db.purge_calls(1, 36_500, None).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM tool_calls WHERE call_id = 'gone'"), 0);
+    assert_eq!(count(&c, "SELECT count(*) FROM tool_calls"), 3);
+
+    // Opening it again is not a second migration.
+    drop(db);
+    Db::open(&path).expect("the second open is the one a cron job does");
+    assert_eq!(count(&c, "SELECT count(*) FROM calls"), before[0] + 1);
 }

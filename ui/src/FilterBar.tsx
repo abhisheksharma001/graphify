@@ -4,7 +4,7 @@
 // The range comes first because it is the one every reader reaches for.
 
 import type { Assistant, Org } from './api'
-import { LASTS, WINDOWS } from './filters'
+import { LASTS, providersOf, WINDOWS, withProvider } from './filters'
 import type { Filters } from './filters'
 
 type Props = {
@@ -16,9 +16,29 @@ type Props = {
 
 export default function FilterBar({ filters, orgs, assistants, onChange }: Props) {
   const set = (patch: Partial<Filters>) => onChange({ ...filters, ...patch })
+  const providers = providersOf(orgs)
+  const offered = filters.provider
+    ? orgs.filter((o) => o.provider === filters.provider)
+    : orgs
 
   return (
     <div className="filters">
+      <div className="field">
+        <label htmlFor="provider">Source</label>
+        <select
+          id="provider"
+          value={filters.provider ?? ''}
+          onChange={(e) => onChange(withProvider(filters, e.target.value || null, orgs))}
+        >
+          <option value="">all sources</option>
+          {providers.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+      </div>
+
       <div className="field">
         <label htmlFor="org">Org</label>
         <select
@@ -26,9 +46,11 @@ export default function FilterBar({ filters, orgs, assistants, onChange }: Props
           value={filters.org ?? ''}
           onChange={(e) => set({ org: Number(e.target.value), assistantIds: [] })}
         >
-          {orgs.map((o) => (
+          {offered.map((o) => (
             <option key={o.id} value={o.id}>
-              {o.name}
+              {/* The source beside the name while every source is on offer: two orgs can
+                  be called the same thing on two platforms. */}
+              {filters.provider || !o.provider ? o.name : `${o.name} · ${o.provider}`}
             </option>
           ))}
         </select>
@@ -36,7 +58,9 @@ export default function FilterBar({ filters, orgs, assistants, onChange }: Props
 
       <div className="field">
         <span className="label">Window</span>
-        <div className="presets">
+        {/* A group with a name: on its own a button reads "5h, pressed", which is an
+            answer with no question. */}
+        <div className="presets" role="group" aria-label="Window">
           {WINDOWS.map((w) => (
             <button
               key={w}
@@ -76,7 +100,7 @@ export default function FilterBar({ filters, orgs, assistants, onChange }: Props
 
       <div className="field">
         <label htmlFor="last">Last</label>
-        <div className="presets">
+        <div className="presets" role="group" aria-label="Last">
           {LASTS.map((n) => (
             <button
               key={n}

@@ -8,6 +8,7 @@ provider would fail on the reach, not on the bill. `label.call_batch` is replace
 makes "exactly three model calls" and "stopped at the cap" assertable at all.
 """
 
+import io
 import json
 import sqlite3
 import threading
@@ -111,13 +112,20 @@ def store(tmp_path):
     conn.executescript(
         """
         CREATE TABLE calls (
-          id TEXT PRIMARY KEY, transcript TEXT, duration_s REAL, ended_reason TEXT,
-          ended_group TEXT, transferred INTEGER, tool_calls INTEGER, tool_failures INTEGER
+          id TEXT, org_id INTEGER DEFAULT 1, transcript TEXT, duration_s REAL,
+          ended_reason TEXT, ended_group TEXT, transferred INTEGER, tool_calls INTEGER,
+          tool_failures INTEGER, PRIMARY KEY (org_id, id)
         );
-        CREATE TABLE tool_calls (call_id TEXT, name TEXT, seconds_from_start REAL, failed INTEGER);
+        CREATE TABLE tool_calls (
+          call_id TEXT, org_id INTEGER DEFAULT 1, name TEXT, seconds_from_start REAL, failed INTEGER
+        );
         CREATE TABLE pattern_labels (
-          pattern_id INTEGER, call_id TEXT, llm_match INTEGER, rule_match INTEGER, evidence TEXT
+          pattern_id INTEGER, org_id INTEGER, call_id TEXT, llm_match INTEGER,
+          rule_match INTEGER, evidence TEXT
         );
+        CREATE TABLE patterns (id INTEGER PRIMARY KEY, org_id INTEGER);
+        -- The pattern the tests below store labels against. It is org 1's (S-183).
+        INSERT INTO patterns (id, org_id) VALUES (7, 1);
         """
     )
     conn.commit()
@@ -438,7 +446,7 @@ def test_a_quote_the_transcript_does_not_contain_is_not_stored_as_evidence(store
     ids = seed(store, 1)
     batches(answer=lambda b: [types.Label(n=1, match=True, evidence="user: cancel my policy")])
 
-    run(store, request(ids, pattern_id=7) + "\nGO\n")
+    run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert stored(store) == [("c1", 1, labelling.NOT_IN_TRANSCRIPT)]
 
@@ -454,7 +462,7 @@ def test_the_judgement_survives_the_quote_that_did_not(store, batches):
         ]
     )
 
-    result = run(store, request(ids, pattern_id=7) + "\nGO\n")
+    result = run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert [(i, m) for i, m, _ in stored(store)] == [("c1", 1), ("c2", 0)]
     assert json.loads(result.stdout.splitlines()[-1])["no_label"] == []
@@ -466,7 +474,7 @@ def test_a_quote_that_differs_only_in_spacing_or_case_is_kept(store, batches):
     ids = seed(store, 1)
     batches(answer=lambda b: [types.Label(n=1, match=True, evidence="I want to  TALK to a Person")])
 
-    run(store, request(ids, pattern_id=7) + "\nGO\n")
+    run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert stored(store) == [("c1", 1, "I want to  TALK to a Person")]
 
@@ -479,7 +487,7 @@ def test_the_prompts_own_no_quote_sentence_is_not_an_invention(store, batches):
     ids = seed(store, 1)
     batches(answer=lambda b: [types.Label(n=1, match=False, evidence=labelling.NO_QUOTE)])
 
-    run(store, request(ids, pattern_id=7) + "\nGO\n")
+    run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert stored(store) == [("c1", 0, labelling.NO_QUOTE)]
 
@@ -505,7 +513,7 @@ def test_the_log_says_how_many_quotes_were_replaced(store, batches):
         ]
     )
 
-    result = run(store, request(ids, pattern_id=7) + "\nGO\n")
+    result = run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert "2 of 3 quotes were not in the transcript they were about" in result.stderr
 
@@ -513,7 +521,7 @@ def test_the_log_says_how_many_quotes_were_replaced(store, batches):
 def test_a_run_whose_quotes_were_all_real_says_nothing_about_it(store, batches):
     ids = seed(store, 2)
 
-    result = run(store, request(ids, pattern_id=7) + "\nGO\n")
+    result = run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert "quotes were not in the transcript" not in result.stderr
 
@@ -700,7 +708,7 @@ def test_labels_are_stored_against_the_pattern_they_belong_to(store, batches):
     ids = seed(store, 3)
     batches(answer=lambda b: [types.Label(n=i + 1, match=i == 0, evidence=QUOTES[i]) for i in range(len(b))])
 
-    run(store, request(ids, pattern_id=7) + "\nGO\n")
+    run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
 
     rows = sqlite3.connect(store).execute(
         "SELECT pattern_id, call_id, llm_match, rule_match, evidence FROM pattern_labels ORDER BY call_id"
@@ -735,7 +743,7 @@ def test_a_batch_that_was_paid_for_is_stored_before_the_next_one_is_sent(store, 
 
     batches(answer=blow_up_on_the_second)
 
-    result = run(store, request(ids, batch_size=3, pattern_id=7) + "\nGO\n")
+    result = run(store, request(ids, batch_size=3, pattern_id=7, org_id=1) + "\nGO\n")
 
     assert result.exit_code != 0
     assert sqlite3.connect(store).execute("SELECT count(*) FROM pattern_labels").fetchone()[0] == 3
@@ -808,6 +816,10 @@ def test_the_columns_this_reads_are_the_ones_the_engine_makes():
     assert "CREATE TABLE pattern_labels" in schema
     for column in ("pattern_id", "call_id", "llm_match", "rule_match", "evidence"):
         assert f"  {column} " in schema, column
+    # S-183 reads whose a pattern is: `patterns.id` and `patterns.org_id`.
+    table = schema.split("CREATE TABLE patterns (")[1].split(");")[0]
+    assert "id            INTEGER PRIMARY KEY" in table or "id INTEGER PRIMARY KEY" in " ".join(table.split())
+    assert "org_id" in table
 
 
 # --- what the run has spent so far (S-62) -----------------------------------------------
@@ -825,3 +837,167 @@ def test_every_wave_says_what_the_run_has_spent_so_far(store, batches):
 
     said = [x for x in result.stderr.splitlines() if x.startswith("SPENT ")]
     assert len(said) == 3, result.stderr
+
+
+# --- a call id belongs to its org (S-104) -----------------------------------------------
+#
+# `calls` is keyed `(org_id, id)` from `engine/migrations/0005_call_org_key.sql`, so two
+# orgs may hold the same id. A read by id alone could then hand a model one client's
+# transcript under another client's question. The engine says whose calls a request is
+# about; these are what that buys, and what happens when nobody says.
+
+OURS = "user: this is our call and it says nothing of interest"
+THEIRS = "user: account number four four one, I want to talk to a person please"
+
+
+def shared_id(store):
+    """The id `shared`, held by org 1 and by org 2, with different words and tools."""
+    conn = sqlite3.connect(store)
+    conn.executemany(
+        "INSERT INTO calls (id, org_id, transcript, tool_calls, tool_failures) VALUES ('shared', ?, ?, 1, 0)",
+        [(1, OURS), (2, THEIRS)],
+    )
+    conn.executemany(
+        "INSERT INTO tool_calls (call_id, org_id, name, failed) VALUES ('shared', ?, ?, 0)",
+        [(1, "book"), (2, "refund")],
+    )
+    conn.commit()
+    conn.close()
+    return ["shared"]
+
+
+def owned_by(store, org, pattern=7):
+    """Make `pattern` the given org's. The store starts with pattern 7 in org 1."""
+    conn = sqlite3.connect(store)
+    conn.execute("INSERT OR REPLACE INTO patterns (id, org_id) VALUES (?, ?)", (pattern, org))
+    conn.commit()
+    conn.close()
+
+
+def test_a_call_is_read_from_the_org_the_request_names_and_no_other(store, batches):
+    """The words a model is shown are the named org's, and so are the tools in the facts
+    line above them. The other org's call with the same id is not in the batch at all."""
+    ids = shared_id(store)
+    fake = batches(answer=lambda b: [types.Label(n=1, match=False, evidence=OURS)])
+
+    result = run(store, request(ids, org_id=1) + "\nGO\n")
+
+    assert result.exit_code == 0, result.output
+    (call,) = fake.sent[0]
+    assert call.transcript == OURS
+    assert "book" in call.facts and "refund" not in call.facts
+
+
+def test_an_id_two_orgs_hold_is_refused_when_the_request_names_neither(store, batches):
+    """Not answered with whichever row came back last. Nothing is priced and nothing is
+    sent: the refusal is in `prepare`, before the estimate."""
+    ids = shared_id(store)
+    fake = batches()
+
+    result = run(store, request(ids) + "\nGO\n")
+
+    assert result.exit_code == 1
+    assert "held by more than one org" in result.output
+    assert fake.sent == []
+
+
+def test_a_label_is_stored_under_the_org_whose_call_it_is_about(store, batches):
+    """The engine's purge sweeps a child row whose own org no longer holds its call. A
+    label with no org would be an orphan the day it was written."""
+    ids = shared_id(store)
+    owned_by(store, org=2)
+    batches(answer=lambda b: [types.Label(n=1, match=True, evidence=THEIRS)])
+
+    run(store, request(ids, pattern_id=7, org_id=2) + "\nGO\n")
+
+    rows = sqlite3.connect(store).execute("SELECT pattern_id, org_id, call_id, evidence FROM pattern_labels").fetchall()
+    assert rows == [(7, 2, "shared", THEIRS)]
+
+
+def test_a_pattern_without_an_org_is_refused_before_anything_is_read(store, batches):
+    ids = seed(store, 1)
+    fake = batches()
+
+    result = run(store, request(ids, pattern_id=7) + "\nGO\n")
+
+    assert result.exit_code == 1
+    assert "a pattern_id needs an org_id" in result.output
+    assert fake.sent == []
+
+
+# --- whose pattern it is (S-183) ---------------------------------------------------------
+#
+# A label is stored against a pattern and under an org, and the two have to agree: the
+# readers of `pattern_labels` take "this pattern said no about call X" to be about the
+# pattern's own org's call X. The engine refuses a request whose pattern is not the org's
+# before it starts this process. `prepare` asks the database the same question, because
+# this is the process that writes the row and it can be run by hand.
+
+
+def test_a_pattern_of_another_org_is_refused_before_anything_is_priced(store, batches):
+    """Pattern 7 is org 1's. Org 2's calls are not labelled under it: nothing is priced,
+    nothing is sent and nothing is stored."""
+    ids = shared_id(store)
+    fake = batches()
+
+    result = run(store, request(ids, pattern_id=7, org_id=2) + "\nGO\n")
+
+    assert result.exit_code == 1
+    assert "org 2 has no pattern 7" in result.output
+    assert "ESTIMATE" not in result.output
+    assert fake.sent == []
+    assert sqlite3.connect(store).execute("SELECT count(*) FROM pattern_labels").fetchone()[0] == 0
+
+
+def test_a_pattern_nobody_has_is_refused_before_anything_is_priced(store, batches):
+    """Labels stored against an id no pattern has would be waiting for whichever pattern
+    is next given that number."""
+    ids = seed(store, 1)
+    fake = batches()
+
+    result = run(store, request(ids, pattern_id=8, org_id=1) + "\nGO\n")
+
+    assert result.exit_code == 1
+    assert "org 1 has no pattern 8" in result.output
+    assert "ESTIMATE" not in result.output
+    assert fake.sent == []
+
+
+def test_the_door_the_daily_run_uses_is_held_to_it_too(store, batches):
+    """`label_calls` has no `GO` to wait at, so the refusal has to come before its price
+    is printed and not between the price and the first batch."""
+    ids = shared_id(store)
+    fake = batches()
+    conn = sqlite3.connect(store)
+    conn.row_factory = sqlite3.Row
+    out = io.StringIO()
+
+    with pytest.raises(ValueError, match="org 2 has no pattern 7"):
+        labelling.label_calls(json.loads(request(ids, pattern_id=7, org_id=2)), conn, out, io.StringIO())
+
+    assert out.getvalue() == ""
+    assert fake.sent == []
+
+
+def test_the_orgs_own_pattern_is_labelled_as_before(store, batches):
+    """The control for the three above: the same request for the org that owns the
+    pattern is priced, sent and stored."""
+    ids = shared_id(store)
+    fake = batches(answer=lambda b: [types.Label(n=1, match=False, evidence=OURS)])
+
+    result = run(store, request(ids, pattern_id=7, org_id=1) + "\nGO\n")
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.sent) == 1
+    rows = sqlite3.connect(store).execute("SELECT pattern_id, org_id, call_id FROM pattern_labels").fetchall()
+    assert rows == [(7, 1, "shared")]
+
+
+def test_the_org_columns_are_the_ones_the_engine_makes():
+    """The store above carries `org_id` on three tables by hand. This is the migration
+    that puts it there, read back, so the copy cannot drift from it unnoticed."""
+    schema = (MIGRATION.parent / "0005_call_org_key.sql").read_text()
+
+    assert "PRIMARY KEY (org_id, id)" in schema
+    for table in ("tool_calls", "pattern_labels", "pattern_matches"):
+        assert f"ALTER TABLE {table} ADD COLUMN org_id INTEGER;" in schema, table

@@ -29,10 +29,14 @@ export const WIDTH = PAGE.w - MARGIN * 2
 /** Where the body stops and the footer begins. */
 const BOTTOM = PAGE.h - MARGIN - 6
 
-/** The ink. Three greys and no colour: a chart carries the palette, the prose does not. */
+/** The ink. Three greys and no colour: a chart carries the palette, the prose does not.
+ *
+ * `MUTED` is the screen's quietest ink in light, and has to stay it: the labels, a table's
+ * heads and the footer are written in it at 7.5pt and 8.5pt, and the grey it used to be
+ * is 3.6:1 on white paper (S-168). */
 const INK = '#0b0b0b'
 const INK_2 = '#52514e'
-const MUTED = '#898781'
+const MUTED = '#6b6964'
 const HAIRLINE = '#d8d7d0'
 
 /** Leading, as a multiple of the font size, converted to millimetres. `pt` to `mm` is

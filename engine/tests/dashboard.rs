@@ -172,7 +172,7 @@ async fn a_sync_does_not_lose_the_layout() {
         .unwrap();
         // Old enough that retention takes it straight back out again, which is the widest
         // the write path gets.
-        assert_eq!(db.purge_calls(server.org, 14, Some(1)).unwrap(), 1);
+        assert_eq!(db.purge_calls(server.org, 14, Some(1)).unwrap().calls, 1);
     }
 
     let (_, body) = get(&server, &path).await;

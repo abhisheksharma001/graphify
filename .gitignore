@@ -9,3 +9,4 @@ brain/.venv/
 brain/src/baml_client/
 .DS_Store
 engine/target/
+dist/

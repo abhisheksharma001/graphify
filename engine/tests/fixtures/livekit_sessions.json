@@ -1,0 +1,34 @@
+{
+  "_about": "SYNTHETIC. Hand-written for S-125; no LiveKit account was read to make it and none has ever answered this build. The shape is the session list as livekit/livekit-cli v3.0.2 (commit b4fd651) decodes it: LivekitPublicapiAnalyticsV1SessionsListResponse, LivekitPublicapiAnalyticsV1Session and LivekitPublicapiCommonV1PageInfo in pkg/public/oapi/oapi.gen.go. Every id, room name and time is made up. Three sessions, newest first: one that says everything a session can, one that ended with nothing recorded, and one that says only its id and its start.",
+  "items": [
+    {
+      "sessionId": "RM_synthFull01",
+      "roomName": "synthetic-clinic-line-1",
+      "startedAt": "2026-12-27T10:05:00.123456789Z",
+      "endedAt": "2026-12-27T10:06:30.5Z",
+      "lastActive": "2026-12-27T10:06:30.5Z",
+      "numParticipants": 2,
+      "status": "SESSION_STATUS_CLOSED",
+      "hasDetailData": true,
+      "tags": ["synthetic"]
+    },
+    {
+      "sessionId": "RM_synthQuiet02",
+      "roomName": "synthetic-clinic-line-2",
+      "startedAt": "2026-12-27T09:00:00Z",
+      "endedAt": "2026-12-27T09:00:42Z",
+      "lastActive": "2026-12-27T09:00:42Z",
+      "numParticipants": 1,
+      "status": "SESSION_STATUS_CLOSED",
+      "hasDetailData": true
+    },
+    {
+      "sessionId": "RM_synthBare03",
+      "startedAt": "2026-12-25T08:00:00Z"
+    }
+  ],
+  "pageInfo": {
+    "hasMore": false,
+    "nextCursor": ""
+  }
+}

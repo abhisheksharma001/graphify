@@ -1,7 +1,14 @@
 # graphify — project conventions
 
-Open-source Vapi call analytics. Add a Vapi key, pull calls, see every chart, define
-patterns in plain English through a wizard, re-count them daily for free.
+Open-source call analytics for voice agents (D-14). Calls come in from a source — today a
+Vapi key, an ElevenLabs Agents key, a Bland key, a Twilio Voice account or a LiveKit Cloud
+session token (`graphify sync`; the ElevenLabs, Bland, Twilio and LiveKit connectors, S-120,
+S-123, S-121 and S-125, were written from the vendors' published SDKs, reference, OpenAPI
+document and CLI and
+have never been run against the live service) or a file
+of call records (`graphify import`); other platforms are planned in the spec's "Expansion"
+and not built. See every chart, define patterns in plain English through a wizard,
+re-count them daily for free.
 
 **Read `docs/spec.md` first, always.** It has the decisions, the data model, the rule
 DSL, and the step register. The next step is the first `☐`. After a context compaction

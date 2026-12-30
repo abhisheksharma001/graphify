@@ -1,7 +1,7 @@
 // One call, in full.
 //
 // The table can only carry what fits in a row. Everything else about a call is here: what
-// was said, which tools ran and which of them failed, what Vapi made of it afterwards.
+// was said, which tools ran and which of them failed, what the provider made of it afterwards.
 //
 // A `<dialog>` rather than a styled `<div>`, because `showModal()` is what already
 // implements the parts of a modal that are easy to get wrong — Escape closes it, focus
@@ -15,45 +15,29 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
-import { DASH, count, full, millis, money, seconds } from './format'
+import { DASH, count, millis, seconds, when } from './format'
+import { amount } from './money'
 import { colour, display } from './groups'
-
-/** Who Vapi puts in front of a line. Anything else at the head of a line is not a
- * speaker, and the line is treated as the previous turn continuing — so a colon inside a
- * sentence never invents a new speaker, and nothing in the transcript is ever dropped. */
-const SPEAKERS = new Set(['ai', 'user', 'bot', 'assistant', 'system', 'human'])
-
-type Turn = { speaker: string | null; text: string }
-
-/** The transcript as turns. Vapi sends it as one string of `Speaker: line` rows; this is
- * the only place that shape is known about. */
-function turns(transcript: string): Turn[] {
-  const out: Turn[] = []
-  for (const line of transcript.split('\n')) {
-    const at = line.indexOf(':')
-    const who = at > 0 ? line.slice(0, at).trim() : ''
-    if (SPEAKERS.has(who.toLowerCase())) {
-      out.push({ speaker: who, text: line.slice(at + 1).trim() })
-      continue
-    }
-    const rest = line.trim()
-    if (!rest) continue
-    const last = out[out.length - 1]
-    if (last) last.text += `\n${rest}`
-    else out.push({ speaker: null, text: rest })
-  }
-  return out
-}
+import { SPEAKER, invocations, lines } from './timeline'
+import { sourceOf } from './reports'
+import TurnWaterfall from './TurnWaterfall'
 
 /** `t+12.3s`, so a tool call can be found in the transcript by when it happened. */
 const at = (v: number | null) => (v === null ? DASH : `t+${v.toFixed(1)}s`)
 
 export default function CallDrawer({
+  org,
   id,
+  sources,
   onClose,
   onError,
 }: {
+  /** Whose call. The engine refuses to guess between two orgs that hold the same id. */
+  org: number | null
   id: string
+  /** What each source declared it can report (S-108), for the one section here that has
+   * to tell "this source never says" from "this call did not say". Null until known. */
+  sources: api.Source[] | null
   onClose: () => void
   onError: (e: unknown) => void
 }) {
@@ -76,7 +60,7 @@ export default function CallDrawer({
   useEffect(() => {
     let live = true
     api
-      .call(id)
+      .call(org, id)
       .then((c) => live && setCall(c))
       .catch((e: unknown) => {
         if (!live) return
@@ -86,12 +70,15 @@ export default function CallDrawer({
     return () => {
       live = false
     }
-  }, [id, onError])
+  }, [org, id, onError])
 
   return (
     <dialog
       ref={dialog}
       className="drawer"
+      // Named by its own heading. A modal with no name is announced as "dialog" and
+      // nothing more, to a reader who has just been moved into it.
+      aria-labelledby="call-drawer-title"
       onClose={onClose}
       // The backdrop belongs to the dialog element, so a backdrop click reports the
       // dialog as its target. Comparing the point to the panel's box rather than
@@ -111,26 +98,34 @@ export default function CallDrawer({
     >
       <header>
         <div>
-          <h2>Call</h2>
+          <h2 id="call-drawer-title">Call</h2>
           <p className="hint mono">{id}</p>
         </div>
-        <button className="close" onClick={() => dialog.current?.close()}>
+        <button type="button" className="close" onClick={() => dialog.current?.close()}>
           Close
         </button>
       </header>
 
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
       {!call && !error && <p className="notice">Loading…</p>}
-      {call && <Body call={call} />}
+      {call && <Body call={call} source={sourceOf(sources, call.provider)} />}
     </dialog>
   )
 }
 
-function Body({ call }: { call: api.CallDetail }) {
+function Body({ call, source }: { call: api.CallDetail; source: api.Source | null }) {
+  // Both lists below are read off the one timeline the engine sends (S-110). Nothing in
+  // this file knows what any provider's transcript or tool log looks like.
+  const tools = invocations(call.timeline)
+  const said = lines(call.timeline)
   return (
     <>
       <dl className="facts">
-        <Fact k="Started" v={call.created_at ? full.format(new Date(call.created_at)) : DASH} />
+        <Fact k="Started" v={when(call.created_at)} />
         <Fact k="Duration" v={seconds(call.duration_s)} />
         <Fact k="Assistant" v={call.assistant_name ?? call.assistant_id ?? DASH} />
         <Fact k="Status" v={call.status ?? DASH} />
@@ -138,7 +133,7 @@ function Body({ call }: { call: api.CallDetail }) {
         <Fact k="Turns" v={count(call.turns)} />
         <Fact k="Turn latency" v={millis(call.lat_turn_avg_ms)} />
         <Fact k="p50 / p95" v={`${millis(call.lat_turn_p50_ms)} / ${millis(call.lat_turn_p95_ms)}`} />
-        <Fact k="Cost" v={money(call.cost)} />
+        <Fact k="Cost" v={amount(call.cost, call.cost_currency)} />
         <Fact
           k="Ended"
           v={
@@ -149,11 +144,11 @@ function Body({ call }: { call: api.CallDetail }) {
           }
         />
         {call.transferred && (
-          <Fact k="Transferred to" v={call.transfer_destination ?? 'somewhere Vapi did not name'} />
+          <Fact k="Transferred to" v={call.transfer_destination ?? 'somewhere the provider did not name'} />
         )}
       </dl>
 
-      {/* Vapi's own words about the call, kept apart from the call's own. A summary it
+      {/* The provider's own words about the call, kept apart from the call's own. A summary it
           did not write is not an empty summary, so the section is simply not here. */}
       {call.summary && (
         <section>
@@ -176,34 +171,43 @@ function Body({ call }: { call: api.CallDetail }) {
           <h3>Recording</h3>
           <p>
             <a href={call.recording_url} target="_blank" rel="noreferrer noopener">
-              Open the recording at Vapi ↗
+              Open the recording at the provider ↗
             </a>
           </p>
           <p className="hint">graphify stores the link and never the audio.</p>
         </section>
       )}
 
+      <TurnWaterfall turns={call.turn_latency} timeline={call.timeline} source={source} />
+
       <section>
         <h3>Tool calls</h3>
-        {call.tool_call_rows.length === 0 ? (
-          <p className="hint">This call made no tool calls.</p>
+        {tools.length === 0 ? (
+          // The count is what the table's Tools cell reads, and null there is a dash: the
+          // source said nothing about tools on this call. "Made none" is a count of zero,
+          // which is a different thing and is only said when zero is what was reported.
+          <p className="hint">
+            {call.tool_calls === null
+              ? `${DASH} No tool calls were reported for this call.`
+              : 'This call made no tool calls.'}
+          </p>
         ) : (
           <ul className="tools">
-            {call.tool_call_rows.map((tool, i) => (
+            {tools.map((tool, i) => (
               // Nothing on a tool call is unique — the same tool at the same second is a
               // real thing to log twice — so the position in the list is the key.
               <li key={i} className={tool.failed ? 'failed' : undefined}>
                 <p className="head">
                   <b>{tool.name ?? DASH}</b>
-                  <span className="hint">{at(tool.seconds_from_start)}</span>
+                  <span className="hint">{at(tool.at_s)}</span>
                   {/* The word, not a colour: a reader who cannot see the one still reads
                       the other. */}
                   {tool.failed && <span className="badge">failed</span>}
                 </p>
                 {tool.arguments && <pre className="mono">{tool.arguments}</pre>}
-                {tool.result_excerpt && (
+                {tool.result && (
                   <pre className="mono">
-                    {tool.result_excerpt}
+                    {tool.result}
                     <span className="hint"> (excerpt)</span>
                   </pre>
                 )}
@@ -215,17 +219,17 @@ function Body({ call }: { call: api.CallDetail }) {
 
       <section>
         <h3>Transcript</h3>
-        {call.transcript ? (
+        {said.length > 0 ? (
           <ol className="transcript">
-            {turns(call.transcript).map((turn, i) => (
-              <li key={i} className={turn.speaker?.toLowerCase() === 'user' ? 'user' : undefined}>
-                <span className="who">{turn.speaker ?? DASH}</span>
-                <span className="said">{turn.text}</span>
+            {said.map((line, i) => (
+              <li key={i} className={line.role === 'user' ? 'user' : undefined}>
+                <span className="who">{SPEAKER[line.role]}</span>
+                <span className="said">{line.text}</span>
               </li>
             ))}
           </ol>
         ) : (
-          <p className="hint">Vapi returned no transcript for this call.</p>
+          <p className="hint">No transcript was reported for this call.</p>
         )}
       </section>
     </>

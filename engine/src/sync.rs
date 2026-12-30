@@ -1,5 +1,5 @@
-//! `graphify sync`: pull calls from Vapi, extract them into rows, drop what retention no
-//! longer covers. This is the first place the client (S-7) and the extractor (S-8) meet.
+//! `graphify sync`: pull calls from the org's source, write them, drop what retention no
+//! longer covers. Which source that is, is not this file's business (`source.rs`, S-101).
 //!
 //! Two bounds decide what gets fetched, and they mean different things. `--last N` is a
 //! target size for the org, so rows already stored count against it. `--since DATE` is a
@@ -7,20 +7,27 @@
 //! already stored, which is what makes a re-run cheap.
 
 use crate::assistants;
-use crate::db::Db;
-use crate::extract::extract;
+use crate::db::{Db, Purged};
 use crate::jobs;
 use crate::now;
 use crate::rules;
 use crate::secrets::Secrets;
-use crate::vapi::{fetch_calls_at, FetchOpts, Retry};
+use crate::source::{Record, Scope, Source, Window};
 use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// D-5: retention can be shortened, never lengthened past this.
 pub const MAX_KEEP_DAYS: i64 = 14;
+
+/// How far ahead of this machine's clock a call's `created_at` may be and still be stored
+/// (S-138). Five minutes: enough for two clocks that disagree, and nothing like enough to
+/// matter to a 14-day window. Past it the date is not a slow clock, it is a wrong date —
+/// and a call dated after now is one retention never reaches, since `purge_calls` removes
+/// what is *older* than the cutoff.
+pub const MAX_CLOCK_SKEW_S: i64 = 300;
 
 /// Target call count when `--last` is not given.
 pub const DEFAULT_LAST: usize = 250;
@@ -29,8 +36,6 @@ pub struct Opts {
     pub org: String,
     pub last: usize,
     pub since: Option<String>,
-    pub base: String,
-    pub key: String,
 }
 
 /// What one sync did, in the shape the spec prints it.
@@ -40,6 +45,19 @@ pub struct Report {
     pub new: i64,
     pub total: i64,
     pub purged: usize,
+    /// How many of `purged` went because their stored `created_at` is not a date the
+    /// database can read (S-180), not because of their age or the org's `max_calls`.
+    pub purged_unreadable: usize,
+    /// Calls the source handed over that were not stored, because they were dated further
+    /// ahead of the clock than [`MAX_CLOCK_SKEW_S`] allows.
+    pub refused: usize,
+    /// Calls the source handed over that were not stored, because their `created_at` is
+    /// not an instant that can be read back (S-180).
+    pub unreadable: usize,
+    /// Assistants and tools the source listed that were not stored, because another org
+    /// already holds a row with the same id (S-183).
+    pub assistants_elsewhere: usize,
+    pub tools_elsewhere: usize,
 }
 
 impl fmt::Display for Report {
@@ -47,12 +65,91 @@ impl fmt::Display for Report {
         write!(
             f,
             "org {}: synced {} new, {} total, purged {}",
-            self.org, self.new, self.total, self.purged
-        )
+            self.org,
+            self.new,
+            self.total,
+            Purged { calls: self.purged, unreadable: self.purged_unreadable }
+        )?;
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        if self.refused > 0 {
+            write!(
+                f,
+                "\nnot stored: {} call{} dated more than {} in the future",
+                self.refused,
+                s(self.refused),
+                skew_in_words()
+            )?;
+        }
+        if self.unreadable > 0 {
+            write!(
+                f,
+                "\nnot stored: {} call{} whose created_at cannot be read as a date",
+                self.unreadable,
+                s(self.unreadable)
+            )?;
+        }
+        if let Some(held) =
+            assistants::held_elsewhere(self.assistants_elsewhere, self.tools_elsewhere)
+        {
+            write!(f, "\n{held}")?;
+        }
+        Ok(())
     }
 }
 
-pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
+/// [`MAX_CLOCK_SKEW_S`] as a person would say it.
+pub fn skew_in_words() -> String {
+    match (MAX_CLOCK_SKEW_S / 60, MAX_CLOCK_SKEW_S % 60) {
+        (1, 0) => "1 minute".to_string(),
+        (m, 0) => format!("{m} minutes"),
+        _ => format!("{MAX_CLOCK_SKEW_S} seconds"),
+    }
+}
+
+/// The latest `created_at` a call may carry and still be stored, read off the clock now.
+pub fn latest_allowed() -> DateTime<Utc> {
+    Utc::now() + Duration::seconds(MAX_CLOCK_SKEW_S)
+}
+
+/// Whether a call's `created_at` is after `limit`. A call with no date, or one that is not
+/// an instant, is not *ahead* of anything: what to do with those is not this rule's.
+pub fn dated_ahead(created_at: Option<&str>, limit: DateTime<Utc>) -> bool {
+    created_at
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at.with_timezone(&Utc) > limit)
+}
+
+/// Whether a `created_at` is one that may be stored (S-180). Two readers have to be able
+/// to read it, and both are asked rather than reasoned about:
+///
+/// - **this build**, which parses it as an RFC 3339 instant everywhere a date is compared
+///   or drawn — [`dated_ahead`] above, the buckets of every chart, both exports;
+/// - **SQLite**, because retention is a comparison SQLite makes. For a date it cannot read
+///   `julianday()` is NULL, the comparison is never true, and the call is kept for ever.
+///
+/// The two do not agree about everything. RFC 3339 has a sixtieth second and offsets up to
+/// 23:59; SQLite has neither. SQLite reads a bare date and a year with a minus sign; an
+/// RFC 3339 parser reads neither. A date only one of them reads is refused.
+pub fn readable(db: &Db, created_at: &str) -> Result<bool> {
+    Ok(DateTime::parse_from_rfc3339(created_at).is_ok() && db.reads_as_date(created_at)?)
+}
+
+/// What [`store`] was handed and did not write, by reason. The caller's to report.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NotStored {
+    /// Dated further ahead of the clock than [`MAX_CLOCK_SKEW_S`] allows (S-138).
+    pub ahead: usize,
+    /// Carrying a `created_at` that is not [`readable`] (S-180).
+    pub unreadable: usize,
+}
+
+impl NotStored {
+    pub fn any(&self) -> bool {
+        self.ahead + self.unreadable > 0
+    }
+}
+
+pub async fn run(db: &mut Db, opts: &Opts, source: &dyn Source) -> Result<Report> {
     let Some(org) = db.org_by_name(&opts.org)? else {
         bail!("no org named {}", opts.org);
     };
@@ -68,20 +165,14 @@ pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
     }
 
     // Tools and assistants first, always. `tools.is_transfer` is what lets the extractor
-    // recognise a transfer that `endedReason` alone does not name, so a stale tools table
+    // recognise a transfer that the call's own ended reason does not name, so a stale tools table
     // silently under-counts transfers on every call written below. The counts are dropped
     // on purpose: this is a precondition of extracting, not something `sync` was asked for.
-    assistants::run(
-        db,
-        &assistants::Opts {
-            org: opts.org.clone(),
-            base: opts.base.clone(),
-            key: opts.key.clone(),
-        },
-    )
-    .await?;
+    // What it could not store is kept, because that is something the operator has to hear.
+    let catalog = assistants::run(db, &opts.org, source).await?;
 
     let stored = db.count_calls(org.id)?;
+    let mut left = NotStored::default();
     let budget = match opts.since {
         Some(_) => opts.last,
         None => opts.last.saturating_sub(stored as usize),
@@ -89,26 +180,22 @@ pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
     let since = match &opts.since {
         Some(s) => Some(s.clone()),
         // `max()` over TEXT is lexicographic, which is chronological for the fixed-width
-        // UTC instants Vapi returns — the same property the `createdAtLt` cursor rests on.
+        // UTC instants every source returns — the property a source's own cursor rests on.
         None => db.newest_call_created_at(org.id)?,
     };
 
     if budget > 0 {
-        let fetch = FetchOpts {
+        let window = Window {
             last: budget,
             since,
-            ..FetchOpts::default()
         };
-        let calls = fetch_calls_at(&opts.base, &opts.key, &fetch, Retry::default()).await?;
-
         let transfer_tools = db.transfer_tool_names(org.id)?;
-        let synced_at = now();
-        for raw in &calls {
-            let (mut call, tools) = extract(raw, org.id, &transfer_tools)?;
-            call.synced_at = Some(synced_at.clone());
-            db.upsert_call(&call)?;
-            db.replace_tool_calls(&call.id, &tools)?;
-        }
+        let scope = Scope {
+            org_id: org.id,
+            transfer_tools: &transfer_tools,
+        };
+        let records = source.calls(&window, &scope).await?;
+        left = store(db, records)?;
     }
 
     // Counted, not assumed: a call that was already stored adds nothing to `new`, however
@@ -125,8 +212,63 @@ pub async fn run(db: &mut Db, opts: &Opts) -> Result<Report> {
         org: org.name,
         new,
         total: db.count_calls(org.id)?,
-        purged,
+        purged: purged.calls,
+        purged_unreadable: purged.unreadable,
+        refused: left.ahead,
+        unreadable: left.unreadable,
+        assistants_elsewhere: catalog.assistants_elsewhere,
+        tools_elsewhere: catalog.tools_elsewhere,
     })
+}
+
+/// Write what a source handed over, stamped with one reading of the clock. The one way a
+/// call reaches the database, whichever source it came from — and so the one place the
+/// two rules about a call's date have to be for no source to be able to step around
+/// them: a call dated in the future (S-138), and a call whose date cannot be read at all
+/// (S-180, [`readable`]). Retention reaches neither, so neither is written, nor are its
+/// tool rows; how many were left out, and why, is returned and is the caller's to report.
+///
+/// A call with no `created_at` at all is neither: it is stored as it always was, and
+/// `Db::purge_calls` says what retention does about it.
+///
+/// It is also the one place the unit of a cost is checked (S-144). An amount with no unit,
+/// or with a unit spelled some way of its own, could not be added to anything afterwards;
+/// it is a fault in the source, and it is refused here before any row of the batch is written.
+pub fn store(db: &mut Db, records: Vec<Record>) -> Result<NotStored> {
+    for Record { call, .. } in &records {
+        match call.cost_currency.as_deref() {
+            Some(unit) if !crate::source::is_unit(unit) => anyhow::bail!(
+                "call {}: cost_currency is {unit:?}; it must be an ISO 4217 code in \
+                 capitals or the word credits",
+                call.id
+            ),
+            None if call.has_cost() => anyhow::bail!(
+                "call {} has a cost and no cost_currency; a source says what unit its \
+                 costs are in",
+                call.id
+            ),
+            _ => {}
+        }
+    }
+    let synced_at = now();
+    let limit = latest_allowed();
+    let mut left = NotStored::default();
+    for Record { mut call, tools } in records {
+        if let Some(at) = call.created_at.as_deref() {
+            if !readable(db, at)? {
+                left.unreadable += 1;
+                continue;
+            }
+        }
+        if dated_ahead(call.created_at.as_deref(), limit) {
+            left.ahead += 1;
+            continue;
+        }
+        call.synced_at = Some(synced_at.clone());
+        db.upsert_call(&call)?;
+        db.replace_tool_calls(call.org_id, &call.id, &tools)?;
+    }
+    Ok(left)
 }
 
 // ---------------------------------------------------------------------------

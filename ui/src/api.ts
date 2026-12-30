@@ -4,8 +4,11 @@
 // dashboard reads. The engine sends more; a field absent from a type is one nothing has
 // needed yet, not one that is missing from the response.
 //
-// Nothing in this file talks to Vapi. The browser never holds a key: `/api` is the only
-// origin it knows, and the engine is the only thing that ever calls Vapi.
+// Nothing in this file talks to a provider. The browser never holds a key: `/api` is the only
+// origin it knows, and the engine is the only thing that ever calls one.
+
+import type { TimelineEvent } from './timeline'
+import type { TurnLatency } from './waterfall'
 
 /** Something that went wrong where nobody would have seen it. The engine keeps these in
  * memory for the life of the process, because both of the things that raise one are the
@@ -13,6 +16,8 @@
  *
  * `dropped` is how many the engine could not keep. It is on the screen for the same reason
  * it is in the response: a bound that loses things quietly is the bug, not the fix. */
+import type { OtherCost } from './money'
+
 export type Notice = { at: string; text: string }
 export type Notices = { notices: Notice[]; dropped: number }
 
@@ -22,10 +27,40 @@ export class Unauthorized extends Error {}
 export type Org = {
   id: number
   name: string
+  /** Where this org's calls come from. Said once, when the org is made, and fixed. */
+  provider: string | null
   /** Retention. `keep_days` is capped at 14 by the engine; `max_calls` is null for no
    * limit at all, which is a real setting and not a missing one. */
   keep_days: number | null
   max_calls: number | null
+}
+
+/** A provider this engine can read, and the names of the keys an org on it holds. A
+ * provider with no account to read — a file — holds none. */
+export type Source = {
+  provider: string
+  secrets: string[]
+  /** The columns of a call this source can fill, by name. One that is not here is absent
+   * from every call the source will ever send — "not reported", which is not "none". */
+  reports: string[]
+  /** Whether an org on this source has agents the engine can list — their names, their
+   * prompts, their tools. A file of calls has none, and nothing may offer to read one. */
+  catalog: boolean
+  /** Whether a real account has ever been read with this source. False is a connector
+   * written from what the vendor publishes, which has only ever answered a mock. Absent
+   * is an engine from before it was said. */
+  proven?: boolean
+}
+
+/** The source an org is on, or null when the engine has not said (the list has not
+ * arrived, or the org is on a provider this build does not list). An org whose provider
+ * was never written down is on the first one listed: that is the engine's own rule, and
+ * the list comes in the engine's order. Null is not "has no catalog" — it is "not known",
+ * and a caller has to decide what to offer when it does not know. */
+export const sourceOf = (org: Org | undefined, sources: Source[]): Source | null => {
+  if (org === undefined) return null
+  if (org.provider === null) return sources[0] ?? null
+  return sources.find((s) => s.provider === org.provider) ?? null
 }
 
 /** What the settings screen is allowed to know about a key: that there is one, and its
@@ -57,7 +92,7 @@ export type Totals = {
   cost_stt: number | null
   cost_llm: number | null
   cost_tts: number | null
-  cost_vapi: number | null
+  cost_platform: number | null
   cost_transport: number | null
   cost_analysis: number | null
   prompt_tokens: number | null
@@ -96,17 +131,21 @@ export type Stats = {
   /** Failed tool calls by tool name, over the whole selection. */
   tool_failures_by_name: Record<string, number>
   by_assistant: ByAssistant[]
-  /** Vapi's `successEvaluation`, counted. A call it did not evaluate is not in here at
+  /** The provider's own success evaluation, counted. A call it did not evaluate is not in here at
    * all — "no verdict" is not a verdict, and must not stand beside the real ones. */
   success_eval_counts: Record<string, number>
   structured_fields: StructuredField[]
   totals: Totals
+  /** What the selection cost in anything but US dollars, one entry per unit. None of it
+   * is in `totals`, a bucket or an assistant's row: those are sums, and a sum has one
+   * unit. Empty when every priced call was in dollars. */
+  cost_other: OtherCost[]
 }
 
 /** One bucket of a numeric structured key, on the same axis as `per_bucket`. */
 export type NumberBucket = { bucket: string; avg: number | null }
 
-/** One top-level key of `analysis.structuredData`, with the one chart it can honestly
+/** One top-level key of a call's structured data, with the one chart it can honestly
  * carry. The engine decides which: a key is a `number` only when every value it carried
  * was one, `text` when they were all scalars, and `other` when any was an object or a
  * list — which is neither a count nor an average. */
@@ -174,14 +213,33 @@ export const orgs = () => get<Org[]>('/api/orgs')
 
 export const notices = () => get<Notices>('/api/notices')
 
-export const createOrg = (name: string) => send<Org>('POST', '/api/orgs', { name })
+/** The providers the engine knows. The picker and the key fields are built from this, so
+ * a provider is never a word the browser has to have been told about separately. */
+export const sources = () => get<Source[]>('/api/sources')
+
+export const createOrg = (name: string, provider: string) =>
+  send<Org>('POST', '/api/orgs', { name, provider })
+
+/** What `POST /api/orgs/{id}/import` answers. `report` is the sentence `graphify import`
+ * prints for the same file, and is what the screen shows: the browser does not word an
+ * import's outcome itself. */
+export type ImportResult = { dry_run: boolean; report: string }
+
+/** A file of calls for an org that is filled by import. The file goes up as its text and
+ * the engine does the rest — the same checks, the same all-or-nothing and the same
+ * retention as the command. A CSV goes with its map; a file of call records has none. */
+export const importFile = (
+  org: number,
+  upload: { format: 'json' | 'csv'; file: string; map?: string; dry_run: boolean },
+) => send<ImportResult>('POST', `/api/orgs/${org}/import`, upload)
 
 /** Both limits go every time. They are both nullable, so "leave this one alone" and
  * "clear this one" would otherwise be the same request. */
 export const saveLimits = (org: number, keep_days: number | null, max_calls: number | null) =>
   send<Org>('PUT', `/api/orgs/${org}`, { keep_days, max_calls })
 
-/** The org's own keys — the Vapi key. The response is the new status, never the value. */
+/** The org's own keys — its provider's, and none for a provider that has none. The
+ * response is the new status, never the value. */
 export const secrets = (org: number) => get<SecretStatus[]>(`/api/orgs/${org}/secrets`)
 
 export const setSecret = (org: number, name: string, value: string) =>
@@ -195,17 +253,23 @@ export const globalSecrets = () => get<SecretStatus[]>('/api/secrets')
 export const setGlobalSecret = (name: string, value: string) =>
   send<SecretStatus[]>('PUT', `/api/secrets/${encodeURIComponent(name)}`, { value })
 
-/** One `GET /assistant` at Vapi with the org's stored key, to answer "is this key any
+/** One read at the org's provider with its stored key, to answer "is this key any
  * good". The engine makes the call; the browser never holds the key. */
 export const testOrg = (org: number) => send<TestResult>('POST', `/api/orgs/${org}/test`, null)
 
 export const assistants = (org: number | null) =>
   get<Assistant[]>('/api/assistants', new URLSearchParams(org == null ? {} : { org: String(org) }))
 
-/** One row of `/api/calls`. Every measure is nullable, because a call Vapi never
+/** One row of `/api/calls`. Every measure is nullable, because a call the provider never
  * priced has no cost — not a cost of zero — and the table has to be able to say so. */
 export type Call = {
   id: string
+  /** Whose call it is. An id names a call only inside an org: two orgs may hold the same
+   * one, so the pair is what a row is keyed by and what the drawer asks for. */
+  org_id: number | null
+  /** Which source the call's org is on. The org's fact, on the row so a list across orgs
+   * can say where each call came from. */
+  provider: string | null
   created_at: string | null
   assistant_id: string | null
   assistant_name: string | null
@@ -213,6 +277,8 @@ export type Call = {
   ended_reason: string | null
   ended_group: string | null
   cost: number | null
+  /** The unit `cost` is in: `USD`, another ISO 4217 code, or `credits`. Null with no cost. */
+  cost_currency: string | null
   transferred: boolean | null
   tool_calls: number | null
   tool_failures: number | null
@@ -251,13 +317,70 @@ export type CallDetail = Call & {
   transcript: string | null
   recording_url: string | null
   tool_call_rows: ToolCall[]
+  /** What happened on the call, in order: the one thing the drawer draws its transcript
+   * and its tool calls from. Never null — a call nothing was reported about has an empty
+   * one. */
+  timeline: TimelineEvent[]
+  /** What each turn waited on (S-173), one entry per turn the source listed. Null when
+   * no per-turn latency was reported for this call — which is not an empty list, and
+   * not a call whose turns took no time. */
+  turn_latency: TurnLatency[] | null
 }
+
+/** One org's cost in one unit that is not US dollars, with its own rate (S-144). */
+export type UnitCost = OtherCost & {
+  cost_per_minute: number | null
+  priced_calls: number
+  priced_minutes: number | null
+}
+
+/** One org's calls over the compared window, summarised (S-141). Counts are counts;
+ * everything measured is null until a call contributed to it, and each rate carries the
+ * number of calls it was taken over. Nothing here is a figure across orgs. */
+export type OrgSummary = {
+  org_id: number
+  name: string
+  provider: string
+  calls: number
+  by_ended_group: Record<string, number>
+  latency_p50: number | null
+  latency_p95: number | null
+  cost: number | null
+  /** Over the calls that reported both a cost and a duration, and no others. */
+  cost_per_minute: number | null
+  priced_calls: number
+  priced_minutes: number | null
+  /** The org's costs in each unit that is not US dollars, each in its own unit. `cost`
+   * and `cost_per_minute` above are dollars only and never include these. */
+  cost_other: UnitCost[]
+  transfers: number | null
+  /** Calls that said either way. The rate's denominator. */
+  transfer_known: number
+  transfer_rate: number | null
+  /** The newest call stored for the org, in or out of the window. Null when it has none. */
+  newest_call: string | null
+  /** Calls per bucket over the window. Every org's buckets are the same size and start
+   * on the same instants; an org with no bucket for an instant had no calls in it. */
+  per_bucket: { bucket: string; calls: number }[]
+}
+
+export type Comparison = {
+  /** `1h` or `1d`, for every org. */
+  bucket_size: string
+  orgs: OrgSummary[]
+}
+
+export const compare = (params: URLSearchParams) => get<Comparison>('/api/compare', params)
 
 export const stats = (params: URLSearchParams) => get<Stats>('/api/stats', params)
 
 export const calls = (params: URLSearchParams) => get<Call[]>('/api/calls', params)
 
-export const call = (id: string) => get<CallDetail>(`/api/calls/${encodeURIComponent(id)}`)
+export const call = (org: number | null, id: string) =>
+  get<CallDetail>(
+    `/api/calls/${encodeURIComponent(id)}`,
+    new URLSearchParams(org == null ? {} : { org: String(org) }),
+  )
 
 const forOrg = (org: number) => new URLSearchParams({ org: String(org) })
 
@@ -344,7 +467,10 @@ export type Job = {
    *
    * Null while the job runs, and null for the one ending the engine has nothing to add
    * to: a brain that raised, said what it had spent and exited. Its complaint is already
-   * in `log` and is the right thing to show, which is what the null is for. */
+   * in `log` and is the right thing to show, which is what the null is for.
+   *
+   * One kind of `done` always carries one: a pattern's check (S-155), which says here
+   * what it wrote on the pattern as it closed, or that it wrote nothing and why. */
   note: string | null
   /** The brain's last line, parsed. `null` while the job is still running. */
   output: unknown
@@ -566,3 +692,31 @@ export const savePattern = (
 /** Re-run the rule over the org's calls. Free in every mode: this is the rule half. */
 export const applyPattern = (id: number) =>
   send<{ matched: number; of: number }>('POST', `/api/patterns/${id}/apply`, null)
+
+// --- a pattern in another org (S-152) -----------------------------------------------------
+
+/** What a copy made: the new pattern in the other org, how many of *that* org's calls its
+ * rule matched just now, and what will not mean there what it meant here. */
+export type Copied = {
+  pattern: Pattern
+  matched: number
+  of: number
+  warnings: string[]
+}
+
+/** Write a pattern's definition into another org. Free: no model, no job. The copy has no
+ * agreement — that is a measurement, and nothing has been measured there yet. */
+export const copyPattern = (id: number, org: number) =>
+  send<Copied>('POST', `/api/patterns/${id}/copy`, { org })
+
+/** Start a check of a pattern's rule against its own org's newest calls. A labelling job:
+ * it parks on its price and reads nothing until `go`. `calls` is how many the price is
+ * for.
+ *
+ * The go is the last request a check needs (S-155). When the job ends `done` the engine
+ * has already measured the rule against its labels and written the agreement on the
+ * pattern, in the transaction that closed the job; the job's `note` says so, or says why
+ * it wrote nothing. The engine still answers `POST /api/patterns/{id}/agreement`, which
+ * is how the record used to be asked for, and nothing here sends it. */
+export const checkPattern = (id: number, body: { model: string; max_usd: number; last: number }) =>
+  send<Started & { calls: number }>('POST', `/api/patterns/${id}/check`, body)

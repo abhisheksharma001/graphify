@@ -5,6 +5,10 @@
 
 export type Filters = {
   org: number | null
+  /** Only orgs on this source. Null is every source. Narrows which orgs the bar offers,
+   * and goes to the engine as well, so a request can never name an org and a source the
+   * org is not on and be answered as if it had named neither. */
+  provider: string | null
   assistantIds: string[]
   /** A preset span like `1d`. Null while a custom range is in force. */
   window: string | null
@@ -31,6 +35,7 @@ export const DEFAULT_LAST = '250'
 
 export const initial: Filters = {
   org: null,
+  provider: null,
   assistantIds: [],
   window: '1d',
   since: '',
@@ -51,6 +56,7 @@ function instant(local: string): string | null {
 export function toParams(f: Filters): URLSearchParams {
   const p = new URLSearchParams()
   if (f.org != null) p.set('org', String(f.org))
+  if (f.provider) p.set('provider', f.provider)
   // Repeated rather than joined: the engine reads several `assistant_id` as "any of these".
   for (const id of f.assistantIds) p.append('assistant_id', id)
   if (f.window) p.set('window', f.window)
@@ -61,4 +67,26 @@ export function toParams(f: Filters): URLSearchParams {
   p.set('last', f.last.trim() || DEFAULT_LAST)
   if (f.callId.trim()) p.set('call_id', f.callId.trim())
   return p
+}
+
+/** The sources the orgs are on, each once, in the order the orgs list them. Read off the
+ * orgs and not off a list kept here: a source is a word the engine says, never one the
+ * browser was told separately. */
+export function providersOf(orgs: { provider: string | null }[]): string[] {
+  const seen: string[] = []
+  for (const o of orgs) if (o.provider && !seen.includes(o.provider)) seen.push(o.provider)
+  return seen
+}
+
+/** Choosing a source. The org has to be on it: an org left selected from another source
+ * would be a bar that says two things, so the first org on the new source takes its
+ * place — and its assistants go, because they were the other org's. */
+export function withProvider(
+  f: Filters,
+  provider: string | null,
+  orgs: { id: number; provider: string | null }[],
+): Filters {
+  const on = provider == null ? orgs : orgs.filter((o) => o.provider === provider)
+  if (on.some((o) => o.id === f.org)) return { ...f, provider }
+  return { ...f, provider, org: on[0]?.id ?? null, assistantIds: [] }
 }

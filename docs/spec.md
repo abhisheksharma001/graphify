@@ -1,4 +1,4 @@
-# graphify — feature spec v2 (Vapi only)
+# graphify — feature spec v2 (Vapi first; any voice-agent platform from D-14)
 
 > **Resume after compaction:** read this file top to bottom, then
 > `python3 ~/.claude/MEM0/MEMOS/memo.py show graphify`, then `git status && git log -5`.
@@ -87,6 +87,21 @@ next sync without a model call.
   files above, and anything a chart needs belongs in a column whose meaning is normalised —
   `ended_reason` beside `ended_group` is the pattern. No provider trait until there is a
   second provider to shape it against; one implementation shapes an abstraction wrong.
+- **D-14 Any voice-agent platform, planned at full width (owner's direction, recorded
+  2026-12-27).** graphify stops being Vapi-only: it is call analytics for whatever platform
+  the calls came from, and for calls that came from no platform's API at all (a file, a
+  webhook, a trace). D-13 said this would happen and deferred the trait "until there is a
+  second provider to shape it against"; this decision is that moment, and the second shape
+  is a **file of calls**, which needs no key and no vendor. **What does not move: D-1.** The
+  stack is Rust / SQLite / Python+BAML / React and is not re-litigated; nor is any
+  Must-never, each of which is restated per provider below rather than relaxed. **What
+  moves is scope and the way work is planned:** the register after S-74 is written as
+  parallel workstreams (WS-A … WS-G in "Expansion", below) sized for as many hands as the
+  work can absorb, not trimmed to one person. A workstream step still ships as one PR with
+  its own verify. The acceptance sentence above stays true for Vapi and gains a sibling in
+  "Expansion". Where a provider cannot honour a Must-never as written (Retell lists calls
+  with a POST), the answer is a numbered amendment the owner approves, never a quiet
+  exception — A-3, A-4 and A-5 are proposed below and **not approved**.
 
 ## Must never (every step inherits these)
 - Send anything but GET to a **data** provider, ever. `engine/tests/outbound.rs` keeps this
@@ -104,32 +119,43 @@ next sync without a model call.
 - Download or store audio. Recording URL only.
 - Return a key to the browser, print one to a log, or write one to the DB in clear.
 - Render a missing value as 0. NULL → "—".
-- Put a provider's vocabulary or JSON shape anywhere but `vapi.rs`, `extract.rs` and
-  `ended_reason.rs`. Downstream reads normalised columns only (D-13).
+- Put a provider's vocabulary or JSON shape anywhere but that provider's own files. For
+  Vapi those are `vapi.rs`, `extract.rs`, `ended_reason.rs` and (from S-101)
+  `sources/vapi.rs`; a new provider names its files in the step that adds it. `source.rs`,
+  the seam, names no provider at all. Downstream reads normalised columns only (D-13, D-14).
 
 ## Deliberately does not do (v1)
 - No scoring / evals / "was this call good".
 - No Retell, ElevenLabs, other providers (schema has `provider`, code has one). This is
-  a v1 scope line, not the shape of the product — see D-13.
-- No webhook receiver. No placing test calls (v2). No chat history for Ask.
+  a v1 scope line, not the shape of the product — see D-13. **Lifted by D-14**: see
+  "Expansion" (WS-B) for which providers, in what order, and what each is blocked on.
+- No webhook receiver (D-14 plans one as S-132, behind amendment A-4). No placing test calls (v2). No chat history for Ask.
 - No squad handoff tracking: a squad is shown as its member assistants.
 
 ## Data model (SQLite, `data/graphify.db`, migrations in `engine/migrations/`)
+
+> **Brought up to date 2026-12-28** (the block had been S-5's since it was written). It
+> now shows the tables as migrations `0001` – `0007` leave them. What changed, and when,
+> is listed under the block; no decision is changed by this edit.
+
 ```
-orgs(id INTEGER PK, name TEXT, provider TEXT DEFAULT 'vapi', keep_days INTEGER DEFAULT 14,
-     max_calls INTEGER NULL, created_at TEXT)
+orgs(id INTEGER PK, name TEXT NOT NULL UNIQUE, provider TEXT DEFAULT 'vapi',
+     keep_days INTEGER DEFAULT 14, max_calls INTEGER NULL, created_at TEXT)
+                                              -- provider: vapi | file (sources::PROVIDERS)
 secrets(org_id INTEGER NULL, name TEXT, ciphertext BLOB, last4 TEXT, updated_at TEXT,
-        PRIMARY KEY(org_id, name))            -- name: vapi | anthropic | openai
+        PRIMARY KEY(org_id, name))            -- org rows: the provider's own name (vapi);
+                                              -- org_id NULL: anthropic | openai | typesafe,
+                                              -- one row each (unique index, 0002)
 assistants(id TEXT PK, org_id INTEGER, name TEXT, version TEXT, model_provider TEXT,
            model TEXT, voice_provider TEXT, transcriber_provider TEXT, transcriber_model TEXT,
            system_prompt TEXT, prompt_sha256 TEXT, first_message TEXT, tool_ids JSON,
            structured_schema JSON, fetched_at TEXT)      -- slim: ~40 KB, no raw
 tools(id TEXT PK, org_id INTEGER, name TEXT, type TEXT, is_transfer INTEGER, fetched_at TEXT)
-calls(id TEXT PK, org_id INTEGER, assistant_id TEXT, assistant_version TEXT,
+calls(id TEXT, org_id INTEGER, assistant_id TEXT, assistant_version TEXT,
       phone_number_id TEXT, call_type TEXT, status TEXT,
       created_at TEXT, started_at TEXT, ended_at TEXT, duration_s REAL,
       ended_reason TEXT, ended_group TEXT,
-      cost REAL, cost_stt REAL, cost_llm REAL, cost_tts REAL, cost_vapi REAL,
+      cost REAL, cost_stt REAL, cost_llm REAL, cost_tts REAL, cost_platform REAL,
       cost_transport REAL, cost_analysis REAL, llm_prompt_tokens INTEGER,
       llm_completion_tokens INTEGER, llm_cached_tokens INTEGER, tts_characters INTEGER,
       transferred INTEGER, transfer_destination TEXT,
@@ -138,21 +164,40 @@ calls(id TEXT PK, org_id INTEGER, assistant_id TEXT, assistant_version TEXT,
       lat_model_avg_ms REAL, lat_voice_avg_ms REAL, lat_transcriber_avg_ms REAL,
       lat_endpointing_avg_ms REAL, turn_latencies JSON,
       success_eval TEXT, summary TEXT, structured JSON,
-      transcript TEXT, recording_url TEXT, slim JSON, synced_at TEXT)
+      transcript TEXT, recording_url TEXT, slim JSON, synced_at TEXT,
+      turn_latencies_ms JSON,
+      PRIMARY KEY(org_id, id))
 tool_calls(call_id TEXT, name TEXT, seconds_from_start REAL, failed INTEGER,
-           arguments TEXT, result_excerpt TEXT)
+           arguments TEXT, result_excerpt TEXT, org_id INTEGER)
 patterns(id INTEGER PK, org_id INTEGER, name TEXT, criterion TEXT, assistant_ids JSON,
          plan JSON, rule JSON, chart JSON, model TEXT, mode TEXT DEFAULT 'free',
          daily_cap_usd REAL DEFAULT 1.0, sample_size INTEGER, agreement REAL,
          created_at TEXT)
 pattern_labels(pattern_id INTEGER, call_id TEXT, llm_match INTEGER, rule_match INTEGER,
-               evidence TEXT)
-pattern_matches(pattern_id INTEGER, call_id TEXT, source TEXT)  -- rule | llm
+               evidence TEXT, org_id INTEGER)
+pattern_matches(pattern_id INTEGER, call_id TEXT, source TEXT, org_id INTEGER)  -- rule | llm
 jobs(id INTEGER PK, kind TEXT, status TEXT, input JSON, output JSON, cost_usd REAL,
-     log TEXT, created_at TEXT, finished_at TEXT)
+     log TEXT, created_at TEXT, finished_at TEXT, org_id INTEGER, note TEXT)
 spend(day TEXT, org_id INTEGER, usd REAL, PRIMARY KEY(day, org_id))
 dashboard(org_id INTEGER PK, config JSON)      -- which charts are enabled, order
 ```
+
+**Changed since the block was first written** (the migration is the authority; this is
+the index to it):
+
+| What | Was | Is | Step, migration |
+|---|---|---|---|
+| `calls` key | `id TEXT PK` | `PRIMARY KEY(org_id, id)`: a call id names a call only inside its org | S-104, `0005_call_org_key.sql` |
+| `tool_calls`, `pattern_labels`, `pattern_matches` | no org | `org_id`, required on insert by a trigger; a child row is found by `(org_id, call_id)` | S-104, `0005` |
+| the platform's own fee | `cost_vapi` | `cost_platform` — the same values under the name of what they hold | S-105, `0006_cost_platform.sql` |
+| `slim` | one provider's payload, cut down (v1) | `{"v":2,"timeline":[…]}`, written by every source; same column, old rows untouched | S-110, no migration — see "Slimming rule" |
+| `calls.turn_latencies_ms` | — | the per-turn latency list as a source sent it; NULL on every row stored before it | S-139, `0007_turn_latencies_ms.sql` |
+| `orgs.provider` | always `vapi` | `vapi` or `file`, said when the org is made and fixed | S-102, S-103 (no migration: the column was there) |
+| `secrets` | names `vapi \| anthropic \| openai` | model and decision keys are install-wide rows with `org_id` NULL; `typesafe` added | `0002_global_secrets.sql`, S-74 |
+| `jobs` | no org, no note | `org_id` (which org a job ran for) and `note` (the engine's own sentence about how it ended) | `0003_jobs_org.sql`, `0004_jobs_note.sql` |
+
+`turn_latencies` (no `_ms`) still holds one provider's per-turn objects in that
+provider's own spelling, and nothing reads it; `turn_latencies_ms` is the normalised list.
 
 ### Verified Vapi field paths (live probe 2026-09-03, fixture `engine/tests/fixtures/call_ended_transfer.json`)
 - `GET /call?limit=100` returns the **full** call incl. `artifact`; only presigned URLs are
@@ -184,17 +229,49 @@ dashboard(org_id INTEGER PK, config JSON)      -- which charts are enabled, orde
   a call to the prompt version. `GET /squad` returned `[]` on the probe org.
 
 ### Slimming rule (D-12)
-Raw call 137 KB → stored `slim` ≈ 6 KB. **An allowlist, not a set of removals** (S-48):
-the blob holds what no column holds, and a key nobody has named is not stored — otherwise
-the provider's release notes decide what graphify keeps. Top level: `analysis`, `costs`,
-`destination`, `transcript`. Under `artifact`: `messages` with the system message content
-replaced by `{"role":"system","prompt_sha256":…}`, `performanceMetrics`,
-`assistantActivations`, and `recording`/`recordingUrl`/`stereoRecordingUrl` (URLs only,
-never audio). Nothing else survives — not the duplicated transcripts, the presigned
-`logUrl`, the `monitor`/`transport` URLs dead by sync time, the inline `assistant`/`squad`
-copies, the `variables`/`variableValues`, nor `customer`/`forwardedPhoneNumber`, which are
-caller PII with no column and no reader. Assistant stored once per `(id, version)` with the
-prompt; calls reference it by `assistant_version`.
+
+> **Brought up to date 2026-12-28.** D-12 itself is unchanged: store slim, never raw, and
+> a key nobody named is not stored (S-48). What changed is the shape of the blob: S-110
+> replaced **v1** (below, kept for the rows that still hold it) with **v2**.
+
+**v2 — what every source writes since S-110.** `slim` is the call's timeline, in
+graphify's own words, and nothing else:
+
+```json
+{"v": 2, "timeline": [{"at_s": 7.2, "role": "user", "text": "…", "name": null, "failed": null}]}
+```
+
+- Five keys on every event, always all five, `null` where the source had nothing:
+  `at_s` (seconds from the start), `role` (`user | agent | tool_call | tool_result |
+  system`), `text`, `name` (the tool, on the two tool roles), `failed` (a tool call's
+  outcome; `null` is "not reported", not `false`).
+- **Still an allowlist** (S-48), and a tighter one: a sixth key, an unknown role or
+  another version makes the blob unreadable as a timeline rather than partly trusted
+  (`engine/src/timeline.rs`).
+- **Each source builds it in its own file.** Vapi from the call's messages in order —
+  speech with its times, each tool call with its outcome, each result as a 500-character
+  excerpt; the system message is not on it. A `file` org from the record's turns and tool
+  calls. `timeline.rs` names no provider.
+- **No timeline is NULL, not `[]`**: a call that reported nothing of what happened has no
+  `slim`.
+- **What v2 no longer keeps anywhere** (S-110, Learned): the per-line `costs` array, the
+  hash of the system prompt on each call, a tool result past 500 characters, per-message
+  `endTime` / `duration`. Everything else v1 held is a column or had no reader.
+- Unchanged from v1: the raw call (137 KB) is never stored; the assistant is stored once
+  per `(id, version)` with the prompt and calls reference it by `assistant_version`;
+  caller PII with no column and no reader (`customer`, `forwardedPhoneNumber`) is not
+  kept; recordings are URLs, never audio.
+
+**v1 — what rows synced before S-110 still hold.** No migration rewrote them; the API
+does not serve a v1 blob, and builds such a call's timeline from its `transcript` and
+`tool_calls` at read time. For reference, v1 was an allowlist over the provider's own
+payload (S-48), ≈ 6 KB: top level `analysis`, `costs`, `destination`, `transcript`; under
+`artifact`: `messages` with the system message content replaced by
+`{"role":"system","prompt_sha256":…}`, `performanceMetrics`, `assistantActivations`, and
+`recording` / `recordingUrl` / `stereoRecordingUrl` (URLs only). Nothing else survived —
+not the duplicated transcripts, the presigned `logUrl`, the `monitor` / `transport` URLs
+dead by sync time, the inline `assistant` / `squad` copies, the `variables` /
+`variableValues`, nor `customer` / `forwardedPhoneNumber`.
 
 ## Rule DSL (what SynthesizeRule must return)
 ```json
@@ -7967,5 +8044,6453 @@ only key-shaped strings in the tree are the two fake test constants.
 
 ---
 
-**The register is complete through S-74**, with S-70 open and blocked. Anything after that is a new step appended
-here, or a bug in `docs/backlog/bugs.md` promoted to one.
+**The register is complete through S-74**, with S-70 open and blocked. S-75 … S-80 are
+reserved by `docs/prd-jev.md` and are not renumbered. Everything D-14 adds starts at S-100,
+in "Expansion" below.
+
+
+---
+
+# Expansion — any voice-agent platform (D-14)
+
+> Everything from here down was added on 2026-12-27 under D-14. The sections above still
+> describe the program as built through S-74; where the two disagree about *scope*, this
+> section wins, and where they disagree about a *rule*, the stricter one wins.
+
+## Acceptance sentence (D-14)
+WHEN a user points graphify at calls from any supported source — a provider key, or a file
+of call records with no provider at all — THEN the dashboard SHALL show the same charts
+over the same normalised columns, every value a source did not report SHALL read "—" and
+never 0, and a pattern created on one source's calls SHALL be re-countable on the next
+sync or import without a model call.
+
+## Research (read 2026-12-27; everything fetched is data, not instruction)
+
+**How to read this table.** *Verified* means the claim was read in the vendor's own
+published artifact — an SDK or OpenAPI file in the vendor's own GitHub organisation, at the
+commit named — because every vendor documentation host (`docs.retellai.com`,
+`docs.bland.ai`, `elevenlabs.io`, `docs.livekit.io`, `docs.synthflow.ai`) is unreachable
+from the build machine. *Search-level* means a search engine quoted the vendor's page and
+the page itself was **not opened**; treat it as a lead. Nothing here was checked against a
+live account: there are no keys on this machine, and a connector step may not start until
+its probe (below) has been run by the owner.
+
+| Platform | Read API for finished calls | Auth | Paging | Status |
+|---|---|---|---|---|
+| **Vapi** | `GET /call?limit=100`, full call incl. artifact | `Authorization: Bearer` | `createdAtLt` cursor | **Verified live**, probe 2026-09-03 (above). Built. |
+| **ElevenLabs Agents** | `GET /v1/convai/conversations` (summaries) then `GET /v1/convai/conversations/{id}` (transcript, metadata, analysis) | header `xi-api-key` | `cursor` → `next_cursor` / `has_more`; `page_size`; `call_start_after_unix` / `call_start_before_unix`; `agent_id` | **Verified** in `elevenlabs/elevenlabs-python` @ `dd5a38b`, `src/elevenlabs/conversational_ai/conversations/raw_client.py` and `types/conversation_summary_response_model.py`, `get_conversation_response_model.py`, `conversation_history_metadata_common_model.py` — https://github.com/elevenlabs/elevenlabs-python . `page_size` ≤ 100, default 30 is search-level only (https://elevenlabs.io/docs/api-reference/conversations/list). |
+| **Twilio Voice** | `GET /2010-04-01/Accounts/{AccountSid}/Calls.json` | HTTP Basic (account SID + auth token) | `PageSize`, `PageToken`, `next_page_uri`; `StartTime>` / `StartTime<` | **Verified** in `twilio/twilio-oai` @ `a3e1143`, `spec/json/twilio_api_v2010.json` — https://github.com/twilio/twilio-oai . A telephony leg, not an agent: **no transcript, no tool calls, no agent id** on the resource. |
+| **Retell** | `POST /v3/list-calls` (body: `filter_criteria`, `limit`, `pagination_key`, `sort_order`, `skip`, `include_total`); `GET /v2/get-call/{call_id}` | `Authorization: Bearer`, base `https://api.retellai.com` | opaque `pagination_key` | **Verified** in `RetellAI/retell-python-sdk` @ `00006b4`, `api.md` and `src/retell/resources/call.py` — https://github.com/RetellAI/retell-python-sdk . **The list is a POST.** A legacy `GET /list-calls` is search-level only (https://docs.retellai.com/api-references/list-calls_deprecated) and is described there as deprecated. See A-3. |
+| **Bland** | `GET https://api.bland.ai/v1/calls` | header `authorization` (raw key) | not established | **Search-level only** (https://docs.bland.ai/api-v1/get/calls). Per-call fields unverified. |
+| **Synthflow** | `GET https://api.synthflow.ai/v2/calls?model_id=…` | `Authorization: Bearer` | `pagination{total_records, limit, offset}` | **Search-level only** (https://docs.synthflow.ai/api-reference/platform-api/calls/list-calls). Transcript field unverified. |
+| **LiveKit Cloud** | beta Cloud API `/v0/projects/{projectId}/sessions` with `/transcript` and `/logs` per session; older Analytics API `/api/project/{id}/sessions` (Scale plan) | project admin token | `pageInfo` cursor; range ≤ 45 days; observability data deleted after 30 days | **Search-level only** (https://docs.livekit.io/reference/api/projects/sessions/ , https://docs.livekit.io/deploy/admin/analytics-api/). Beta. Does not cover fully self-hosted LiveKit. |
+| **Pipecat / Daily** | none found: Pipecat is a framework with no built-in analytics; calls are observed through an SDK or OpenTelemetry export | — | — | **Search-level only** (https://docs.pipecat.ai , third-party roundups). Reached by import / trace ingest (WS-C), not by a connector. |
+| **OpenAI Realtime** | none found: a stateful WebSocket session API with no endpoint that lists past sessions or their transcripts | — | — | **Search-level only** (https://developers.openai.com/api/reference/resources/realtime). Reached by import (WS-C): the application that held the socket is the only thing that has the transcript. |
+
+**Fields each verified source can fill** (everything else on the normalised record stays
+NULL for that source — see "What NULL means per source"):
+
+- *ElevenLabs summary:* `conversation_id`, `agent_id`, `version_id`, `agent_name`,
+  `start_time_unix_secs`, `call_duration_secs`, `cost` (integer credits), `cost_fiat`
+  (optional float), `status`, `termination_reason`, `call_successful`,
+  `transcript_summary`, `direction`, `tool_names`, `data_collection_results`. *Detail:*
+  `transcript[]` of `{role, message, tool_calls, tool_results, time_in_call_secs,
+  interrupted, conversation_turn_metrics, llm_usage}`, `metadata.{termination_reason,
+  error, phone_call, cost, cost_fiat, charging}`, `analysis`, `has_audio`.
+- *Twilio:* `sid`, `date_created`, `start_time`, `end_time` (RFC 2822 strings),
+  `duration` (a **string** of seconds, empty for busy/failed/unanswered), `status`,
+  `direction`, `price` (a string, connectivity only, "may not be immediately available"),
+  `price_unit`, `answered_by`, `forwarded_from`, `phone_number_sid`, `parent_call_sid`.
+- *Retell:* `call_id`, `call_type` (`phone_call` | `web_call`), `agent_id`,
+  `agent_version`, `call_status` (`registered | not_connected | ongoing | ended | error`),
+  `start_timestamp` / `end_timestamp` (ms), `duration_ms`, `transcript`,
+  `transcript_object[]`, `transcript_with_tool_calls[]` (roles `agent | user |
+  transfer_target | tool_call_invocation | tool_call_result | node_transition | dtmf`),
+  `recording_url`, `disconnection_reason` (41 codes read, from `user_hangup` to
+  `call_take_over`), `latency.{e2e, llm, tts, asr, knowledge_base}` each with percentile
+  fields, `call_cost.{combined_cost, product_costs[], total_duration_seconds}`,
+  `call_analysis.{call_summary, call_successful, user_sentiment, in_voicemail,
+  custom_analysis_data}`, `llm_token_usage`, `transfer_destination`, `direction`.
+
+**Webhooks (all search-level; none opened).** Retell signs with `X-Retell-Signature`
+(`v={timestamp},d={hmac-sha256}`) using the API key
+(https://docs.retellai.com/features/secure-webhook). ElevenLabs sends
+`post_call_transcription` signed with `ElevenLabs-Signature: t=…,v0=…`
+(https://elevenlabs.io/docs/eleven-agents/workflows/post-call-webhooks). Vapi has no fixed
+scheme; the operator configures one. Each is re-verified by the step that implements it.
+
+**What comparable tools offer (search-level; vendor-adjacent roundups, not independently
+checked).** Roark: production observability, replay of real calls against a new agent
+version, sentiment; SDK integrations for LiveKit Agents and Pipecat
+(https://www.ycombinator.com/companies/roark , https://pypi.org/project/roark-analytics-python-livekit/).
+Hamming, Coval, Cekura: simulation and regression testing before production, failures
+turned into test cases, integrations across Vapi / Retell / LiveKit / Pipecat
+(https://www.cekura.ai/blogs/ai-voice-agent-testing-tools). Vapi and Retell ship their own
+dashboards and post-call analysis. Open-source side: Langfuse and OpenTelemetry tracing for
+LiveKit Agents (https://docs.livekit.io/testing/observability/tracing.md), LangSmith voice
+tracing (https://langchain.com/blog/trace-voice-agents-in-langsmith), Tuner and Finchvox
+SDKs, Dograh as a self-hosted Vapi/Retell alternative. **What none of the roundups
+describe:** an open-source, self-hosted, cross-provider *analytics* layer whose
+plain-English patterns compile to rules that re-count for free. That is still graphify's
+line, and D-14 widens it from one provider to all of them. What the research justifies
+adding beyond the brief: trace ingest (WS-C, S-134), an export of matched calls as a
+regression set for those simulators (S-172), and monitors (S-171).
+
+## The source model
+
+**Three shapes a source can take, one record they all produce.**
+
+1. **Pull** — a provider with a read API and a key (`Source`, below). Vapi today.
+2. **Import** — a file somebody already has (S-102: normalised JSON/JSONL; S-130: CSV with
+   a mapping). No key, no network, no vendor.
+3. **Push** — a webhook or a trace stream the provider or the user's own agent sends
+   (S-132 … S-134). Inbound only; graphify sends nothing back but a status code.
+
+**The seam (`engine/src/source.rs`, S-101).** One trait, no vendor's name in the file:
+
+```rust
+pub trait Source {
+    fn provider(&self) -> &'static str;                       // what orgs.provider holds
+    fn catalog(&self, org_id: i64) -> Pending<'_, Catalog>;   // tools + assistants, normalised
+    fn calls<'a>(&'a self, window: &'a Window, scope: &'a Scope<'a>)
+        -> Pending<'a, Vec<Record>>;                          // newest first, normalised
+}
+pub struct Record  { pub call: db::Call, pub tools: Vec<db::ToolCall> }
+pub struct Window  { pub last: usize, pub since: Option<String> }
+pub struct Scope<'a> { pub org_id: i64, pub transfer_tools: &'a HashSet<String> }
+pub struct Catalog { pub tools: Vec<db::Tool>, pub assistants: Vec<db::Assistant> }
+```
+
+A source returns rows; it never touches the database, the clock, or retention. `sync` owns
+all three, so retention (D-5), `synced_at` and the `--last` / `--since` arithmetic are
+written once and every provider inherits them. `sources::open(db, secrets, org)` is the
+only place a provider's name is turned into a `Source`; an org whose `provider` it does
+not know is an error naming the ones it does. `Pending` is a pinned boxed future, the same
+hand-made `dyn`-compatible shape `decide.rs` uses (S-71e).
+
+**The normalised call record.** It is the `calls` row that already exists (D-13: "`calls`
+is a generic call record"), plus its `tool_calls` rows. Nothing is added for D-14; three
+things are *named* that were implicit:
+
+| Column(s) | Meaning for every source | A source that cannot say |
+|---|---|---|
+| `id` | the provider's own call id, unchanged | — (required; a record without one is refused) |
+| `created_at`, `started_at`, `ended_at` | RFC 3339 UTC, millisecond precision, fixed width (string order = time order) | NULL; a source with epoch or RFC 2822 times converts in its own file |
+| `duration_s` | seconds, real | NULL — never 0 for "busy" |
+| `ended_reason` / `ended_group` | the provider's own code, verbatim / one of D-11's eleven groups, mapped in that provider's file | both NULL when the provider gave no code; group `other` when it gave one nobody has mapped |
+| `cost` + breakdown | In the unit `cost_currency` names (S-144): an ISO 4217 code or `credits`; USD when a record gives an amount and no unit. `cost_vapi` means "the platform's own fee" (renamed `cost_platform` by S-105) | NULL. Credits are **not** dollars: ElevenLabs `cost` (credits) stays out of `cost`; only `cost_fiat` may fill it |
+| `transferred`, `transfer_destination` | did the agent hand the call to a human/number | NULL when the source cannot tell; `false` only when it positively can |
+| `tool_calls`, `tool_failures`, rows in `tool_calls` | invocations the agent made | NULL (not 0) for a source with no tool data, e.g. Twilio |
+| `turns`, `lat_*` | per-turn latency, ms | NULL per component not reported |
+| `success_eval`, `summary`, `structured` | the provider's own post-call analysis | NULL |
+| `transcript` | one string of `Speaker: line` rows; speakers `User` and `AI` (what `rules.rs` already parses; `Bot` / `Assistant` accepted) | NULL |
+| `recording_url` | a URL, never audio | NULL |
+| `slim` | what no column holds, by allowlist, per provider | NULL |
+
+**What NULL means per source.** A chart over a column a source never fills shows "—" with
+the reason ("Twilio does not report tool calls"), not an empty bar and not a zero. That is
+S-108 (the capability list a source declares) and S-142 (the UI that reads it).
+
+**Identity.** `calls.id` is a primary key on its own today, and `upsert_call` is
+`INSERT OR REPLACE`: two orgs holding the same id would silently move the row. Vapi ids
+are UUIDs so it never bit; an import's ids are whatever the file says. S-102 refuses an id
+that already belongs to another org; S-104 makes the key `(org_id, id)`.
+
+## Must never, per provider (D-14 restates; it relaxes nothing)
+
+- **Read-only.** Every pull connector is a *data connector*: its file goes on
+  `DATA_CONNECTORS` in `engine/tests/outbound.rs` and may name no verb but `get` —
+  the same text guard, the same synthetic tests, and a wire test of its own against a
+  mock that accepts every method (the shape of
+  `every_request_the_data_connector_makes_is_a_get`). A connector is not merged without
+  all three. A provider whose only list endpoint is a POST (Retell) does **not** get on
+  the list by being useful: see A-3.
+- **No audio.** A `recording_url` is stored; no connector may name a recording, audio or
+  media *download* path, and each connector's test file asserts the paths it requested.
+  Imports carry URLs only; a record with inline audio is refused.
+- **Keys.** One secret name per provider, the provider's id (`vapi`, `elevenlabs`, …), on
+  `secrets::ORG_NAMES`, encrypted as D-6 says, env override per provider. A key appears
+  in exactly one place per connector — the auth header — and never in an error, a log, a
+  URL, argv, or the browser. Twilio's account SID is not a secret but its token is; both
+  are stored as secrets so neither is special-cased. A `file` org has no key at all.
+- **Cost before a model call.** Unchanged and provider-independent: import, sync and
+  webhooks are free; anything that calls a model (label, synthesize, ask, and S-135's
+  mapping suggestion) shows a cost and waits for a go. An import never triggers a model
+  call by itself.
+- **NULL, never 0.** Restated at the seam: a `Record` field a source did not report is
+  `None`. Each connector's test file has a "missing is NULL" test per numeric column it
+  maps, seen failing with a `unwrap_or(0)` in its place.
+- **Vocabulary.** A provider's words live in that provider's files; `source.rs`,
+  `sync.rs`, `queries.rs`, `rules.rs`, the brain and the UI name none. S-106 makes this a
+  test instead of a sentence.
+- **Retention.** D-5's 14-day cap applies to every source, including import: a file of
+  last year's calls is imported and then purged, and the import says how many it purged.
+  Whether imports should be allowed a longer window is the owner's call and is **not**
+  decided here (open question Q-1).
+
+## Amendments proposed (none approved; a step that needs one is blocked on it)
+
+- **A-3 — a read-only POST, one path, one file.** Retell's current list endpoint is
+  `POST /v3/list-calls` (verified above). Options: (a) refuse Retell pull and support it
+  through import and webhook only; (b) use the deprecated `GET /list-calls` while it
+  lasts; (c) allow `retell.rs` exactly one `.post(` to exactly one path, held by a wire
+  test that fails on any other path or verb — a third connector role beside Data and
+  Decision. **Recommendation: (a) now, (c) if the owner wants pull.** Blocks S-122.
+- **A-4 — an inbound endpoint that accepts a provider's POST.** D-4 said "webhook v2".
+  This is inbound, so the outbound rule is untouched, but it is a new attack surface on
+  a server that may be bound beyond localhost: per-org ingest token, signature check
+  where the provider signs, size cap, and the same slimming as a pull. Blocks S-132/133.
+- **A-5 — a notification connector.** A monitor that tells somebody (S-171) must send
+  something somewhere, which today's rules forbid outright. Proposed: a third list,
+  `NOTIFY_CONNECTORS`, one file, POST only, to a URL the operator typed, carrying counts
+  and never transcripts. Blocks S-171.
+
+## Open questions for the owner
+
+- **Q-1** Retention for imports (above). **Q-2** Is scoring / "was this call good" still
+  out (it is "Deliberately does not do" today, and every comparable tool does it)?
+  **Q-3** Which provider keys can the owner supply for probes — a connector step needs a
+  live probe recorded as a fixture, the way S-7 had one. **Q-4** A-3, A-4, A-5.
+
+## Workstreams
+
+Steps inside a workstream are ordered; workstreams run in parallel once **S-101** has
+landed, which is the only step everything depends on. `[Rust]` = Fable/Opus only, as
+before. Every connector step in WS-B additionally depends on **its probe**: one authorised
+read against a real account, by the owner, saved (scrubbed) as that connector's fixture.
+
+| WS | What | Steps | Can start |
+|---|---|---|---|
+| WS-0 | Ground: the suite is green on any date, at any hour | S-100, S-111 | now |
+| WS-A | The seam and what it exposes | S-101, S-103 … S-110 | S-101 now; rest after it |
+| WS-B | Provider connectors | S-120 … S-125 | after S-101 + own probe |
+| WS-C | Import, push, export | S-102, S-130 … S-137 | S-102 after S-101; rest after S-102 |
+| WS-D | Cross-provider charts (UI) | S-140 … S-144 | after S-103 |
+| WS-E | Patterns across providers | S-150 … S-154 | after S-101 |
+| WS-F | Packaging and docs | S-160 … S-164 | now |
+| WS-G | What the research justifies | S-170 … S-173 | after S-102 |
+| WS-H | Security: what the review of 2026-12-28 found | S-180 … S-186 | now |
+
+---
+
+# Step register — Expansion
+
+## WS-0 — Ground
+
+### S-100 — A fixture that does not age ☑
+
+**PR:** one. **Depends on:** nothing. **Research:** none.
+
+**Files:** `engine/tests/db.rs`.
+
+**Today:** `cargo test -q` on `main` is **red on 2026-12-27**: 407 pass, 3 fail, all in
+`engine/tests/db.rs` — `purging_a_call_by_age_takes_every_row_keyed_to_it`,
+`the_count_a_purge_returns_is_calls_not_rows`,
+`purging_an_org_takes_the_jobs_that_read_its_calls`. Each builds an "old" row dated 2020
+and a "new" row dated `2026-09-07`, purges at 30 days, and expects one row gone. On any day
+after 2026-10-07 the "new" row is old too and two rows go. The program is right; the
+fixture carried a date that was "recent" on the day it was written.
+
+**Change:** the "new" row is stamped from the clock (`graphify::now()`), the "old" row
+stays a fixed 2020 date. No assertion changes.
+
+**Acceptance:** WHEN `cargo test -q` runs on any date THEN the three tests SHALL pass, and
+they SHALL still fail if `purge_calls` or `purge_jobs` stops deleting by age.
+
+**Must not:** touch `engine/src`; loosen an assertion; skip a test.
+
+**Files (as built):** `engine/tests/db.rs` (+4/-2). No `engine/src` change.
+
+**Break:** `purge_calls`' age bound pushed out by 99,999 days → 3 red in `--test db`
+(`purging_a_call_by_age…`, `the_count_a_purge_returns…`,
+`the_sentence_the_caller_said_does_not_outlive_the_call`), restored with `git checkout --`.
+
+**Verified:** `cargo test -q --test db` 16 passed (13 passed, 3 failed before).
+
+**Learned:**
+- **A literal date in a retention test is a timer.** `2026-09-07` was "this week" when it
+  was typed and is 111 days old today; the suite went red on 2026-10-08 with no commit to
+  blame, and CI would not have said so until the next push. `engine/tests/sync.rs` already
+  did this right (`base()` off the clock, `days_ago`); `db.rs` did not. The rule: in a test
+  about age, only the *old* side may be a literal.
+- **The third test the break caught is not one of the three that were red.** It builds its
+  own rows, so the same literal is not in it — but 22 other `2026-…` literals remain in
+  `engine/tests/`. None is in an age comparison today (the suite is green), and none was
+  audited one by one. Not done: that audit.
+
+### S-111 — A test that passes at midnight ☑
+**PR:** one. **Depends on:** nothing. **Files:** `engine/tests/server.rs`.
+**Today:** `a_range_left_open_at_one_end_is_refused_by_the_backstop` is red for about nine
+minutes after 00:00 UTC (`docs/backlog/bugs.md`, 2026-12-28): it asserts a literal bucket
+count over rows stamped "minutes ago". **Change:** expect the count the rows imply, or
+keep the rows inside one UTC day. **Acceptance:** green with the clock set to 00:05 UTC.
+**Must not:** drop the assertion that the number is measured rather than counted. Also in
+scope: the audit of the 22 other date literals S-100 left.
+
+**Files (as built):** `engine/tests/server.rs` only. No `engine/src` change.
+
+**What changed:** the refusal's width is compared with `days_spanned`, which reads the
+oldest stored `created_at` back through `/api/calls` and counts UTC days to `until` — the
+rows' answer, not the clock's and not the program's own arithmetic — and is itself pinned
+to 18251 or 18252. A second test,
+`the_backstop_measures_from_the_oldest_row_across_a_midnight`, writes one call a minute
+before the last UTC midnight and one now, so the straddle is exercised on every run at any
+hour and must read exactly 18252.
+
+**Break:** `Axis::width` off by one (`+ 2`) → both tests red, nothing else in
+`--test server`; restored with `git checkout --`.
+
+**Verified:** `cargo test -q --test server` 50 passed (49 before); whole suite green.
+
+**The audit (every date literal in `engine/tests/`, 2026-12-28):**
+
+| Where | Literal | Compared with the clock? |
+|---|---|---|
+| `ask.rs:106`, `sync_daily.rs:78`, `jobs.rs:622-624` | `2026-09-0x` on `calls.created_at` | No purge and no window in those paths; ordering only |
+| `jobs.rs:617`, `:815`, `:1405`, `:1442`, `:1519`, `:2359`, `:2472` | `2026-09-0x` on `patterns` / `jobs.created_at` | No: the park and run clocks are `Instant`s, not the stored stamp |
+| `sync_daily.rs:398` `LONG_AGO` | `2026-01-01` | Yes, as the *old* side ("not today"), which a literal may be |
+| `assistants.rs:224-286`, `vapi.rs:23` | provider `createdAt` in a mock | Pagination order only |
+| `extract.rs:301-306`, `import.rs:48-49`, `:194-195` | `startedAt` / `endedAt` | Subtracted from each other, never from now |
+| `db.rs`, `dashboard.rs`, `import.rs`, `source.rs` | `2020-01-01` | The old side of a purge |
+| `server.rs:1251`, `:1310` | `1990` … `2400` | A range around the clock-stamped rows; holds until 2400 |
+
+**Learned:**
+- **"Recent" has two clocks in it, and S-100 fixed one.** A literal date ages over months;
+  a row stamped "nine minutes ago" ages over nine minutes, and crosses a day boundary once
+  a day. Any assertion that counts days, hours or buckets across clock-relative rows has
+  the same bug at a smaller scale. The other bucket-counting tests in `server.rs` count
+  hourly buckets across a window that both starts and ends on the clock (25, always) and
+  are not affected.
+- **A green suite is the audit's strongest evidence for old literals.** Every `2026-09`
+  literal was "today" when written and is 116 days old now, and the suite was green then
+  and is green now; the largest age threshold in `engine/src` is 14 days. A literal can
+  only get older, so none of them has a second flip left in it.
+- **The clock was not set to 00:05.** No `faketime` here and the engine reads `Utc::now()`
+  directly. The straddle test is the same condition built from data instead.
+
+---
+
+## WS-A — The seam `[Rust]`
+
+### S-101 — A source has a seam before it has a second provider `[Rust]` ☑
+
+**PR:** one. **Depends on:** S-100. **Research:** none.
+
+**Files:** `engine/src/source.rs` (new), `engine/src/sources/mod.rs` (new),
+`engine/src/sources/vapi.rs` (new), `engine/src/sync.rs`, `engine/src/assistants.rs`,
+`engine/src/cli.rs`, `engine/src/lib.rs`, `engine/tests/source.rs` (new), and the call
+sites in `engine/tests/sync.rs`, `engine/tests/sync_daily.rs`, `engine/tests/assistants.rs`.
+
+**Today:** `sync.rs` imports `vapi::fetch_calls_at` and `extract::extract` by name and
+carries a `base` and a `key`; `assistants.rs` fetches `tool`, `assistant` and `squad` and
+maps Vapi's JSON to rows in the same file that writes them; `cli.rs` has `vapi_key`. A
+second provider would mean an `if provider ==` in each of the three. D-13 named three
+Vapi-shaped files; `assistants.rs` is a fourth nobody listed.
+
+**Change:**
+1. `source.rs`: the trait and four plain structs in "The source model", and nothing else.
+   No vendor's name, no HTTP client, no database handle.
+2. `sources/vapi.rs`: `Vapi { base, key, retry }` implementing `Source` by calling the
+   unchanged `vapi.rs` client and the unchanged `extract::extract`; the catalog mapping
+   (`tool_row`, `assistant_row`, `system_prompt`, `structured_schema`,
+   `squad_assistants`) moves here from `assistants.rs`, byte for byte.
+3. `sources/mod.rs`: `PROVIDERS`, and `open(db, secrets, org) -> Box<dyn Source>` — the
+   one place a provider's name becomes a source. A NULL provider is `vapi`, as the
+   column's default has always said.
+4. `sync::run(db, &Opts { org, last, since }, &dyn Source)` and
+   `assistants::run(db, org, &dyn Source)`: the same statements in the same order, with
+   the two provider calls replaced by the trait's. `sync` stamps `synced_at`,
+   `assistants` stamps `fetched_at`.
+5. `cli.rs` asks `sources::open` instead of `vapi_key`. Messages unchanged.
+
+**Acceptance:** WHEN the existing `sync`, `sync_daily`, `assistants`, `vapi`, `extract`
+and `outbound` suites run with only their call sites edited THEN every test SHALL pass
+with its assertions untouched; AND WHEN `sync::run` is handed a source that is not Vapi
+(a fake in `engine/tests/source.rs`) THEN the same rows SHALL land, `synced_at` SHALL be
+stamped, and retention SHALL run; AND `source.rs` SHALL name no provider and no HTTP
+client, held by a test.
+
+**Must not:** change a request Vapi receives, a row that lands, or a message a person
+reads; edit `vapi.rs`, `extract.rs`, `ended_reason.rs` or `engine/tests/outbound.rs`'s
+lists; add a dependency; add a second real provider.
+
+**Files (as built):** `engine/src/source.rs` (new, 73 lines), `engine/src/sources/mod.rs`
+(new), `engine/src/sources/vapi.rs` (new; the catalog mapping moved from `assistants.rs`
+unchanged but for `fetched_at`), `engine/src/sync.rs`, `engine/src/assistants.rs`,
+`engine/src/cli.rs`, `engine/src/lib.rs`, `engine/tests/source.rs` (new, 11 tests).
+`engine/tests/sync.rs` and `engine/tests/assistants.rs` each gained one local shim (their
+old `Opts` and `run`, now building a `Vapi` source) and **no test body or assertion in
+either changed**. `vapi.rs`, `extract.rs`, `ended_reason.rs`, `engine/tests/outbound.rs`
+and `engine/Cargo.toml` are unedited.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `store` stops stamping `synced_at` | `sync_writes_what_any_source_hands_it`, and the old `sync_stamps_the_row_the_extractor_left_null` |
+| 2 | the Vapi source ignores `window.since` | `an_explicit_since_ignores_what_is_already_stored` (old suite) |
+| 3 | the catalog refreshed after the calls instead of before | `the_catalog_is_stored_before_the_calls_are_asked_for` |
+| 4 | a vendor's name written into `source.rs` | `the_seam_names_no_platform_and_no_client` |
+| 5 | the Vapi source hands the extractor an empty transfer-tool set | **nothing**, first time — see (a) |
+
+**Verified:** `cargo test -q` 421 passed over 23 suites (410 over 22 at S-74, with 3 of
+those red before S-100); `cargo clippy --all-targets -- -D warnings` clean.
+
+**Learned:**
+
+**(a) The refactor's most likely casualty had no test, and never had.** Break 5 cut the
+one thread that crosses the seam in the other direction — the stored catalog telling the
+extractor which tools are transfers — and all 420 tests stayed green. `extract`'s own
+tests pass a set in by hand; `assistants`' tests check the set is stored; nothing drove
+catalog → sync → extractor → row. It was equally uncovered before this step, which is why
+"the old suites pass unchanged" was not evidence of no behaviour change here.
+`a_transfer_only_the_catalog_can_name_survives_the_seam` now drives it through a mock.
+
+**(b) A break run on the wrong tree looks exactly like a break nothing catches.** The
+first pass of breaks 2 and 5 printed no failures because a careless `git checkout --` had
+restored `sync.rs` from HEAD and the crate no longer compiled — and a filter that greps
+for `FAILED` prints nothing for a compile error. One of the two "holes" was real and one
+was not. The break harness now prints `^error` lines too. S-71 found a break red for the
+wrong reason; this is a break *green* for the wrong reason.
+
+**(c) Two failure orderings moved, and that is a behaviour change, stated rather than
+hidden.** A source returns its whole catalog, and its whole page of calls, before `sync`
+writes any of it. Before: a failing `GET /assistant` left the tools already written, and
+a call with no `id` in the middle of a page left the calls before it written. Now neither
+writes anything. Both are the safer direction (a failed sync changes nothing) and neither
+had a test saying otherwise, but it is not "byte for byte".
+
+**(d) `assistants.rs` was a fourth Vapi-shaped file nobody had listed.** D-13 named
+three. The seam found the fourth by needing somewhere to put it; its mapping now lives in
+`sources/vapi.rs` and `assistants.rs` names no provider.
+
+**(e) A source that cannot touch the database cannot get retention wrong.** The trait
+could have taken `&mut Db`. Returning rows instead means the clock, `--last` arithmetic
+and the purge exist once, and `retention_applies_to_whatever_a_source_returns` is true of
+every connector that will ever be written, including ones nobody here reviews.
+
+**Not done:**
+- **`server.rs` still names Vapi**: "test connection" calls `vapi::fetch_all_at` directly
+  and reads the `vapi` secret (S-109). The server never syncs, so it did not need the seam.
+- **`secrets::ORG_NAMES` is still `["vapi"]`** and an org's provider still cannot be set
+  through the API (S-103).
+- **Not `Send`.** `Pending` is a non-`Send` future because `sync` holds `&mut Db` across
+  the await, as it always did. A server-side sync would need that revisited.
+- **No capability declaration** (S-108), no `check` (S-109), no vocabulary guard beyond
+  the one file (S-106), and the Vapi files have not moved (S-107).
+- **`cargo fmt --check` is not clean on `main`** and is not in CI; new files follow the
+  surrounding style but were not machine-formatted.
+
+### S-103 — An org says which provider it is `[Rust]` ☑
+**PR:** one. **Depends on:** S-101. **Files:** `engine/src/server.rs`,
+`engine/src/secrets.rs`, `engine/src/db.rs`, `ui/src/Settings.tsx`.
+**Today:** `POST /api/orgs` takes a name; every org is `vapi` by column default;
+`ORG_NAMES = ["vapi"]`. **Change:** `provider` on create, validated against
+`sources::PROVIDERS`, immutable afterwards; `GET /api/sources` lists providers with the
+secret names each needs; `ORG_NAMES` is derived per provider so an org can only hold its
+own provider's key; Settings shows a provider picker and only that provider's key fields.
+**Acceptance:** WHEN an org is created with an unknown provider THEN 400 naming the known
+ones; WHEN a `file` org is PUT a `vapi` secret THEN 400. **Must not:** let a provider
+change on an org that holds calls; return a key.
+
+**Files (as built):** `engine/src/sources/mod.rs` (`Kind`, `KINDS`, `kind`,
+`secret_names`), `engine/src/sources/vapi.rs` and `sources/file.rs` (one `KIND` each),
+`engine/src/secrets.rs` (`ORG_NAMES` → `org_names(provider)`; `status` reads the org's
+provider), `engine/src/server.rs` (`provider` on `POST /api/orgs`, `GET /api/sources`,
+the refusal on `PUT /api/orgs/{id}`, the guard on "test connection"),
+`engine/tests/server.rs` (+4 tests), `engine/tests/secrets.rs` (two call sites),
+`ui/src/api.ts`, `ui/src/Settings.tsx`, `ui/src/Settings.test.tsx` (new, 2 tests).
+`engine/src/db.rs` did not need a change: `create_org_as` arrived with S-102.
+
+**Breaks:** each restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `secret_names` answers Vapi's names for every provider | `a_file_org_holds_no_key_and_borrows_none` |
+| 2 | the provider check on create switched off | `an_org_is_created_on_a_provider_this_build_knows_or_not_at_all` |
+
+**Verified:** `cargo test -q` 443 passed over 24 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 61 passed over 5 files.
+
+**Learned:**
+- **A `file` org could borrow a key from the environment.** `VAPI_API_KEY` is read for the
+  *name* `vapi`, not for an org, so with it set every org's status said "set" and "test
+  connection" on an imported org would have made a live request with a key that belongs
+  to no org at all. Deriving the names from the org's provider closes both: the status
+  list of a `file` org is empty whatever the environment says, and the test is refused.
+- **"Immutable" is stricter than the Must-not, deliberately.** The step forbids changing
+  the provider of an org *that holds calls*; there is now no route that changes it at
+  all, and a `PUT` that carries a different `provider` is a 400 rather than a 200 that
+  ignored it. An empty org on the wrong provider is deleted and remade — except that
+  there is no delete either, which is the gap this leaves.
+- **Absent means the first provider.** `POST /api/orgs` with no `provider` still creates a
+  `vapi` org: every existing client and script sends only a name, and the column default
+  has said the same since S-5.
+- **The order of two refusals moved.** `PUT /api/orgs/77/secrets/stripe` used to be a 400
+  (bad name) and is now a 404 (no such org), because which names are allowed depends on
+  the org. No test held the old order.
+
+**Not done:**
+- **"Test connection" still names the provider in `server.rs`** and still answers
+  `assistants: n` (S-109). The UI prints the org's provider label around it.
+- **No way to delete an org**, so a mis-created one stays. Not in any step.
+- **`secrets::env_var` still spells `"vapi" => "VAPI_API_KEY"`** (S-106).
+
+### S-104 — A call id belongs to its org `[Rust]` ☑
+**PR:** one. **Depends on:** S-101. **Files:** `engine/migrations/0005_*.sql`,
+`engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`. **Today:** `calls.id`
+is the primary key alone and every child table keys on `call_id`. **Change:** primary key
+`(org_id, id)`; child tables gain `org_id`; every join and purge carries it; migration
+copies rows, verified by row counts before and after. **Acceptance:** WHEN two orgs hold a
+call with the same id THEN both rows exist and neither org's query sees the other's.
+**Must not:** lose a row in migration; widen a query across orgs.
+
+**Files (as built):** `engine/migrations/0005_call_org_key.sql` (new),
+`engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/rules.rs`, `engine/src/sync.rs`
+(one call site) — and four the register did not list, because the key reaches further than
+the engine: `engine/src/server.rs` and `engine/src/jobs.rs` (`/api/calls/{id}` takes
+`?org=`; label and synthesize requests are stamped with the request's org; ask carries
+it), `engine/src/import.rs` (S-102's refusal removed), the brain
+(`label.py`, `ask.py`, `synth.py`, `daily.py`), and the UI (`api.ts`, `CallTable.tsx`,
+`CallDrawer.tsx`). Tests: `engine/tests/db.rs` (+4), `server.rs` (+3), `rules.rs` (+1),
+`jobs.rs` (+1), `import.rs` (one rewritten), `brain/tests/test_schema.py` (new, 3),
+`test_label.py` (+5), `test_synth.py` (+1), `test_ask.py` (+1).
+
+**The migration.** `calls` is rebuilt with `PRIMARY KEY (org_id, id)`: same columns, same
+order, no column gains a NOT NULL, so the copy cannot refuse a row. The row count is taken
+before and compared after through a temp table with a `CHECK`; a mismatch fails the
+migration and rolls the file back to the schema it had. `tool_calls`, `pattern_labels`
+and `pattern_matches` gain `org_id` in place (`ADD COLUMN`, nothing copied): a tool call
+takes its call's org, a label or match takes its pattern's and falls back to its call's.
+A child whose call was already gone keeps a NULL org and is taken by the next purge, as it
+always would have been. Three `BEFORE INSERT` triggers refuse a child row with no org.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the tool-failure join in `queries.rs` on the id alone | `neither_org_sees_the_others_call_of_the_same_id` |
+| 2 | the purge's orphan sweep on the id alone | `a_purge_in_one_org_neither_takes_nor_is_stopped_by_anothers_call_of_the_same_id` |
+| 3 | the migration's copy drops one row | `a_database_from_before_the_key_changed_keeps_every_row` (`CHECK constraint failed: same = 1`, and the database does not open) |
+| 4 | the tool join in `rules.rs` on the id alone | `a_rule_reads_the_tool_calls_of_its_own_orgs_call_and_no_one_elses` |
+
+**Verified:** `cargo test -q` 452 passed over 24 suites, clippy clean; `uv run pytest -q`
+288 passed (278 before); `pnpm build` clean, `pnpm test` 61 passed.
+
+**Learned:**
+
+**(a) The key's biggest reader was not in the file list.** The brain reads calls by bare
+id in three commands (`label`, `ask`, `synthesize`), over a connection of its own. With
+the engine's half done and nothing else, two orgs holding one id meant a model was handed
+whichever org's transcript SQLite returned last — the Must-not ("widen a query across
+orgs") broken by the step that states it. The brain now reads `WHERE id IN (…) AND
+org_id = ?`, the engine always says which org, and a request that names none is answered
+only while every id in it has one holder; an id with two is refused in `prepare`, before
+a price is printed.
+
+**(b) The org a brain job reads is the URL's, not the body's.** `POST
+/api/patterns/label?org=1` with `"org_id": 99` in the body is stamped 1. Synthesize
+always carried `org_id` in its body and nothing compared it with the `?org=` the job was
+billed to; it is overwritten the same way now.
+
+**(c) `/api/calls/{id}` could not stay a one-argument question.** It takes `?org=`. Without
+it the id is looked up, and answered when exactly one org holds it — every existing
+caller, and every id a UUID-issuing provider hands out. When two do it is a 400 naming
+the fix, because the only other answers are "the first one" and "the last one" and each
+is another client's transcript half the time. The UI sends the row's org.
+
+**(d) NULL on a child means orphan, so a forgotten org had to be loud.** The purge deletes
+a child row whose own org no longer holds its call; `NOT EXISTS` makes a NULL org match
+nothing and go, which is right for the rows the migration could not place and would be
+silent data loss for a writer that forgot the column — a label that was paid for, deleted
+at the next sync. `ADD COLUMN` cannot be `NOT NULL` without a default, and a default org is
+the bug, so the refusal is a trigger. `brain/tests/test_schema.py` applies the engine's
+real migrations and writes through the brain's authorised connection, because every other
+brain test builds its tables by hand and would never have met one.
+
+**(e) S-102's refusal is gone, as S-102 said it would be.** An import whose id another org
+holds now lands beside it. `Db::call_org` had no other caller and was removed.
+
+**Not done:**
+- **`assistants.id` and `tools.id` are still keys on their own**, with the same
+  `INSERT OR REPLACE`. Two orgs with one assistant id move the row exactly as calls did.
+  The step names calls; this needs its own.
+- **The "Data model" block at the top of this file still shows the old key.** It is outside
+  this step's entry and was left for whoever owns that section.
+- **No real-brain run.** The engine↔brain contract change (`org_id` on label and ask) is
+  covered on each side by its own suite and by `test_schema.py`, not by a job that spawns
+  the real brain: that needs a model key.
+
+### S-105 — `cost_vapi` becomes `cost_platform` `[Rust]` ☑
+**PR:** one. **Depends on:** S-101. **Files:** migration, `db.rs`, `queries.rs`,
+`extract.rs`, `ui/src`. **Today:** a provider's name is a column name, read by
+`queries.rs` and the UI — a standing breach of D-13. **Change:** `ALTER TABLE … RENAME
+COLUMN`; API field renamed; UI label "Platform fee". **Acceptance:** `grep -ri vapi
+engine/src/queries.rs ui/src` returns nothing but connector labels. **Must not:** change a
+number on any chart.
+
+**Files (as built):** `engine/migrations/0006_cost_platform.sql` (new: one `ALTER TABLE …
+RENAME COLUMN`), `engine/src/db.rs`, `engine/src/queries.rs`, `engine/src/extract.rs`,
+`engine/src/import.rs` (the field S-102 already called `cost_platform` in the file format
+now lands in a column of the same name), and in `ui/src`: `api.ts`, `charts/Pack.tsx`,
+`charts/Analysis.tsx`, `CallDrawer.tsx`, `Settings.tsx`, `App.tsx`, `groups.ts`,
+`pdf/calls.ts`. Tests: the call sites in `engine/tests/{server,extract,import}.rs`, and
+the upgrade test in `engine/tests/db.rs`, which now starts from a version-4 file with a
+`cost_vapi` of 0.05 and reads it back as `cost_platform`.
+
+**Verified:** `grep -ri vapi engine/src/queries.rs ui/src` returns one line of product
+code, `Settings.tsx`'s `vapi: 'Vapi'` label, plus the fixture in `Settings.test.tsx`.
+`cargo test -q` 452 passed, clippy clean; `pnpm build` clean, `pnpm test` 61 passed;
+`uv run pytest -q` 288 passed (the brain never read the column, and `test_schema.py`
+applies this migration too). The cost-stack test
+(`the_cost_breakdown_and_the_tokens_sum_across_the_selection`) passes with only its field
+name edited: the six slices still add up to `cost`.
+
+**Learned:**
+- **The acceptance grep was mostly about sentences, not the column.** One field and one
+  legend entry carried the column name; twenty-odd lines of copy and comments carried the
+  provider's — "Vapi returned no transcript for this call" is as much a provider
+  assumption in the UI as a column is, and wrong the first time a `file` org opens a
+  drawer. They now say "the provider" or state the fact without an actor ("No transcript
+  was reported for this call").
+- **The legend entry is `platform fee`, lower case,** beside `llm`, `tts`, `stt`,
+  `transport`, `analysis`. The step says "Platform fee"; every other slice label is lower
+  case and one capital in a legend reads as a different kind of thing. Same colour slot
+  (`--s-4`), same position in the stack: the colour follows the entity.
+- **The API field is renamed with no alias.** `totals.cost_platform`, `per_bucket[].
+  cost_platform` and the call detail's `cost_platform` replace `cost_vapi` outright. The
+  UI ships in the same binary; an outside script reading `cost_vapi` now reads nothing.
+
+**Not done:**
+- **The recording link still says "at the provider".** For a `file` org the URL is
+  wherever the file said. S-142 owns per-source wording.
+- **`CallDrawer.tsx` still parses `Speaker: line` rows and reads `slim`** (S-110).
+
+### S-106 — A provider's words stay in a provider's files `[Rust]` ☑
+**PR:** one. **Depends on:** S-105. **Files:** `engine/tests/vocabulary.rs` (new),
+`brain/tests/`. **Today:** Must-never #6 is a sentence. **Change:** a table of
+`provider → (its files, its words)`; a tree walk failing when a word appears outside its
+files in `engine/src`, `brain/src`, `brain/baml_src`, `ui/src`; synthetic tests on the
+rule itself (S-72's lesson). **Acceptance:** adding `"endedReason"` to `queries.rs` fails
+the suite. **Must not:** pass by listing exceptions without a reason beside each.
+
+**Files (as built):** `engine/tests/vocabulary.rs` (new, 10 tests),
+`brain/tests/test_vocabulary.py` (new, 8 tests). To get the tree to pass:
+`engine/src/secrets.rs` and `engine/src/sources/{mod,vapi,file}.rs` (the override variable
+for an org's key is declared by its provider — `Kind.env` — instead of being a `"vapi"`
+arm in `secrets::env_var`), and comments reworded in `engine/src/{server,sync,queries,
+lib,rules,db,schedule,jev}.rs` and `ui/src/{api.ts,series.ts,charts/Analysis.tsx,
+charts/EndedGroups.tsx}`.
+
+**The rule as built.** One table: provider → its files, its words. A word is either the
+provider's name, matched in any case (so `Vapi`, `vapi::`, `VAPI_API_KEY` and `cost_vapi`
+are all one word), or a key of its JSON or one of its ended-reason codes, matched exactly
+(so `ended_reason` and `transferred` are not `endedReason` and `transferCall`). The walk
+covers `engine/src`, `brain/src`, `brain/baml_src`, `ui/src` — code, strings and comments
+alike — and a breach is reported as `file:line says "word", which is vapi's`.
+
+**Exceptions: eight, each a fragment of a line with its reason beside it.** Four are
+permanent (the two `pub mod` declarations, the registry in `sources/mod.rs` naming the
+module, the connector's display label in `Settings.tsx`). Four are debts with a step's
+name on them: two for `server.rs`'s test-connection handler (S-109, which removes them),
+one for two lines of `--help` text in `cli.rs` (S-160), one for a field description in
+`rule.baml` (S-153). A test
+fails an exception with no reason, one whose fragment is no longer on any line of its
+file, and one short enough to excuse anything.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `// row.get("endedReason")` added to `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files`: `engine/src/queries.rs:10 says "endedReason", which is vapi's` |
+| 2 | `# what Vapi made of the call` added to `brain/src/graphify_brain/label.py` | the same engine test, and `test_no_providers_word_is_in_the_brain` under `uv run pytest` |
+
+**Verified:** `cargo test -q` 462 passed over 25 suites, clippy clean; `uv run pytest -q`
+296 passed; `pnpm build` clean, `pnpm test` 61 passed. `engine/tests/outbound.rs` unedited.
+
+**Learned:**
+- **A word list has to be proved against the provider's own files.** The first draft
+  listed `messagesOpenAIFormatted`, `forwardedPhoneNumber` and `pipeline-error` from
+  memory of the API; none of them is anywhere in this tree, so they guarded nothing and
+  read as coverage. `the_walk_reads_the_tree_and_the_words_are_real` requires every listed
+  word to appear in one of its provider's files — a word the extractor does not read
+  cannot leak out of it.
+- **Comments had to count, and that is where almost all of it was.** After S-105 the only
+  provider word in *code* outside the provider's files was the `"vapi"` arm in
+  `secrets::env_var` and the test-connection handler. Twenty-odd comments explained
+  normalised rows as "what Vapi returns". Those are how the next column gets named.
+- **The brain needed no table of its own.** It has no provider, so no file of its own may
+  say one; its test reads the word list out of the Rust file between two markers and
+  fails if it parses to fewer than twenty.
+- **A provider with no vocabulary still has to be accounted for.** `file` is in
+  `NO_VOCABULARY` with its reason; a third provider added to `sources::PROVIDERS` fails
+  `the_table_covers_every_provider_this_build_knows` until someone decides which it is.
+
+**Not done:**
+- **`engine/tests/`, `docs/` and the README are not walked.** Tests name the provider
+  they fixture; the step's four directories are product source.
+- **UI test files are skipped** (`*.test.*`), for the same reason, stated in `skipped()`.
+- **The file list is three top-level files until S-107 moves them.**
+
+### S-107 — Connectors live under `engine/src/sources/<provider>/` `[Rust]` ☐
+**PR:** one. **Depends on:** S-106. **Change:** `vapi.rs`, `extract.rs`,
+`ended_reason.rs` move to `sources/vapi/{client,extract,ended}.rs`; `outbound.rs` and
+`vocabulary.rs` lists follow; re-exports keep test imports stable for one release.
+**Acceptance:** suites green with only paths edited. **Must not:** change a line of logic
+in a moved file.
+
+**Left open by the WS-A run (2026-12-28), on one question for the owner.** Moving the
+client to `sources/vapi/client.rs` cannot be done without editing
+`engine/tests/outbound.rs`: its `DATA_CONNECTORS` list names the file by path
+(`["vapi.rs"]`), and a client at a new path is an `Ordinary` file naming `reqwest`, which
+fails. This step says "`outbound.rs` … lists follow"; the instruction this run was given
+says the GET-only test "must keep passing unedited"; and the list's own comment says
+"This list does not move: it is the one that protects somebody else's data." **The
+question: may `DATA_CONNECTORS` change from `["vapi.rs"]` to
+`["sources/vapi/client.rs"]` — one string, nothing else in that file — as part of this
+step?** If yes, the step is mechanical (three `git mv`, re-exports in `lib.rs`, the file
+list in `vocabulary.rs`). Nothing else in WS-A depends on it; S-108 to S-110 were built
+on the files where they are.
+
+### S-108 — What a source can and cannot report `[Rust]` ☑
+**PR:** one. **Depends on:** S-103. **Change:** `Source::reports() -> &'static [Field]`
+(an enum over the normalised columns); `GET /api/sources` carries it; a conformance test
+asserts a connector never fills a column it does not declare and that a declared column is
+non-NULL on its fixture. **Acceptance:** Twilio (when it exists) declares no transcript
+and the API says so. **Must not:** let a capability stand in for a value — a declared
+column may still be NULL on a given call.
+
+**Files (as built):** `engine/src/source.rs` (`Field`, `Source::reports`),
+`engine/src/sources/{mod,vapi,file}.rs` (`Kind.reports`), `engine/tests/reports.rs` (new,
+9 tests), `engine/tests/server.rs` (+1), `engine/tests/source.rs` (the fake source gains
+the method), `ui/src/api.ts` (the `Source` type gains `reports`).
+
+**As built.** `Field` is one variant per column of `calls` a source may fill — every
+column except `id`, `org_id` and `synced_at` — made by one macro from one list, so the
+variant, the column name and the "does this row have it" check cannot disagree.
+`Vapi` reports `Field::ALL`; `file` reports the 35 that `graphify.call/v1` has a key for
+and not the four component latencies, `turn_latencies` or `slim`. `GET /api/sources`
+carries the list as column names.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `file` stops declaring `summary` | `no_source_fills_a_column_it_did_not_declare`: `file filled columns it does not declare: ["summary"]` |
+| 2 | `file` declares `slim` | `every_column_a_source_declares_is_filled_on_its_fixture`: `file declares columns its fixture never fills: ["slim"]` |
+
+**Verified:** `cargo test -q` 472 passed over 26 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 61 passed.
+
+**Learned:**
+- **The acceptance cannot be met yet and is tested on a source that does not exist.**
+  "Twilio declares no transcript and the API says so" needs a Twilio.
+  `a_source_that_declares_no_transcript_is_caught_handing_one_over` runs the same rule
+  over a made-up telephony declaration; `file` is the real source that declares less than
+  everything, and the API test reads its list.
+- **`Field` is held to the table, not to the struct.** `the_fields_are_the_columns_of_calls`
+  reads `pragma_table_info('calls')` from a migrated database and compares, in order. A
+  column added by a migration with no `Field` beside it fails there.
+- **The existing guard caught the first draft.** The variant for `ended_reason` was
+  `EndedReason`, and `the_seam_names_no_platform_and_no_client` refuses that spelling in
+  `source.rs` in any case, because it is one provider's key. The variant is `WhyEnded`;
+  the guard was not narrowed.
+- **One real fixture call fills all 41 columns for Vapi.** A second, padded call was
+  drafted to cover gaps and deleted when the first turned out to have none.
+
+**Not done:**
+- **Nothing reads `reports` yet.** The UI type carries it; "not reported by this source"
+  as a chart state is S-142.
+- **`tool_calls` rows and the catalog are not declared**, only `calls` columns. A source
+  with no tools hands back none and nothing says so ahead of time.
+- **The conformance test runs each source's row-building function on fixture text, not
+  `Source::calls`.** `File::calls` returns nothing by design, and the wire path is
+  `tests/vapi.rs`'s.
+
+### S-109 — "Test connection" goes through the seam `[Rust]` ☑
+**PR:** one. **Depends on:** S-103. **Change:** `Source::check()` — one cheap read per
+provider; `server.rs` stops naming `vapi`. **Must not:** make a call that costs money or
+a model call (S-74 #7).
+
+**Files (as built):** `engine/src/source.rs` (`Source::check`, `Checked`, `Probe`),
+`engine/src/sources/{mod,vapi,file}.rs` (`open_at`, `Vapi::stored_at`, the two
+implementations), `engine/src/server.rs` (the handler; `vapi_base` → `source_base`),
+`engine/tests/source.rs` (+4), `engine/tests/server.rs` (+2, and `with_vapi_base` →
+`with_source_base` at its one call site), `engine/tests/vocabulary.rs` (the two
+`server.rs` exceptions deleted).
+
+**As built.** `check()` returns a future that borrows nothing and is `Send`: the handler
+opens the source and takes the question while it holds the database, lets go, then waits.
+Vapi's check is the read it always was — one `GET /assistant`, no retry. `file`'s check is
+an error, not an empty success. The response is unchanged: `{ok, assistants}` or
+`{ok: false, error}`. `grep -i vapi engine/src/server.rs` returns nothing.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the check retries twice | `a_check_that_fails_is_not_tried_again` |
+| 2 | the handler's "this source takes no key" refusal switched off | `a_file_org_holds_no_key_and_borrows_none` |
+| 3 | a comment naming the provider added to `server.rs` | `no_providers_word_is_outside_that_providers_files` |
+
+One break did **not** go red and is recorded for that: making `open_at` hand an unknown
+provider the first provider's source. `testing_an_org_whose_provider_nobody_knows_asks_no_one`
+still passed, because the handler's key-less refusal answers 400 before the source is
+opened. The test is true of the route and is guarded twice; it does not by itself prove
+the registry's refusal, which `an_org_whose_provider_nobody_knows_gets_no_source` (S-101)
+does.
+
+**Verified:** `cargo test -q` 478 passed over 26 suites, clippy clean.
+`engine/tests/outbound.rs` unedited: the request still leaves from `vapi.rs`.
+
+**Learned:**
+- **The seam's futures could not be awaited from a handler.** `Pending` is deliberately
+  not `Send` (`sync` runs a source on the thread that holds the database), and axum needs
+  a handler's future to be. Rather than loosen `Pending` for every method, `check` alone
+  returns an owned, `Send` future — a source clones its address and key into it. A test
+  asserts the bound on the type.
+- **The mock address had been a provider's name in `App`.** `with_vapi_base` became
+  `with_source_base`, an `Option`: `None` is every source's own address, and only the
+  tests pass one.
+- **A missing key's message is now the source's.** `POST /api/orgs/{id}/test` on a keyed
+  org with nothing stored used to answer 400 "this org has no Vapi key"; it answers 400
+  with what `sync` has always said: "no Vapi key for org acme: set VAPI_API_KEY or store
+  one via the API". Same status, one sentence instead of two to keep in step.
+- **A 5xx from a check says "kept failing after 0 retries" and not the status.** That is
+  `vapi.rs`'s existing message and was left alone; the new test asserts what it says.
+
+**Not done:**
+- **`Checked` counts assistants because that is what the screen prints.** A provider
+  with no assistants answers 0; whether the settings screen should then say "0
+  assistants" or something else is that connector's step.
+- **`source_base` is used by this one route.** Nothing else in the server opens a source;
+  `sync` is the CLI's.
+
+### S-110 — The drawer's timeline is ours `[Rust]` ☑
+**PR:** one. **Depends on:** S-104. **Change:** `slim` v2: a normalised
+`timeline[] = {at_s, role: user|agent|tool_call|tool_result|system, text, name, failed}`
+written by every source; the call drawer reads it and nothing provider-shaped.
+**Must not:** store a key nobody named (S-48); store caller PII with no reader.
+
+**Files (as built):** `engine/src/timeline.rs` (new: `Event`, `Role`, `slim`, `stored`,
+`from_columns`), `engine/src/extract.rs` (v1's allowlist replaced by `timeline()`),
+`engine/src/import.rs` (a record's `slim`), `engine/src/queries.rs` (`CallDetail.timeline`
+replaces `CallDetail.slim`), `engine/src/rules.rs` (`turns` and `Side` visible to the
+crate), `engine/src/sources/file.rs` (declares `slim`), `ui/src/timeline.ts` (new),
+`ui/src/CallDrawer.tsx`, `ui/src/api.ts`. Tests: `engine/tests/timeline.rs` (new, 7),
+`engine/tests/extract.rs` (the seven v1 blob tests rewritten as eight for v2),
+`engine/tests/server.rs` (one rewritten, +1), `ui/src/timeline.test.ts` (new, 9).
+
+**As built.** `slim` is `{"v":2,"timeline":[…]}` and nothing else. Every event has all
+five keys, `null` where the source had nothing; a sixth key, an unknown role or another
+version makes the blob unreadable as a timeline rather than partly trusted.
+- **Vapi** builds it from the call's messages in order: `user` and `bot` speech with
+  their times, each tool call with the outcome its `tool_calls` row already worked out,
+  each result as the 500-character excerpt. The system message is not on it.
+- **`file`** builds it from the record's turns and tool calls.
+- **`GET /api/calls/{id}`** returns `timeline` and no longer returns `slim`. A row with no
+  v2 blob — every call synced before this step — gets a timeline made from its
+  `transcript` and `tool_calls` at read time, so nothing needs a re-sync to open.
+- **The drawer** draws its tool calls and its transcript from `timeline`. Its own
+  `Speaker: line` parser is deleted; the rule engine's is the only one left, and
+  `timeline.rs` calls it.
+
+**No migration.** The column and its type are unchanged and old rows are left as they
+are; `engine/tests/server.rs` serves one holding a v1 blob and checks none of it comes
+back.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | a message role nobody named is stored as `system` | `a_field_nobody_has_heard_of_does_not_survive`, `the_system_prompt_is_not_on_the_call`, `the_timeline_is_the_call_in_order_and_in_our_words` |
+| 2 | `stored` reads any version | `anything_that_is_not_this_versions_timeline_is_not_read_as_one` |
+| 3 | an event may carry a sixth key | the same |
+| 4 | the API ignores the stored timeline | `a_stored_timeline_is_served_as_it_was_written` |
+
+**Verified:** `cargo test -q` 487 passed over 27 suites, clippy clean; `uv run pytest -q`
+296 passed; `pnpm build` clean, `pnpm test` 70 passed, oxlint clean.
+
+**Learned:**
+- **The drawer never read `slim`.** It read the `transcript` column and the
+  `tool_calls` rows, and parsed the transcript with a copy of the rule engine's parser.
+  The blob was stored, served whole by the API, and read by nothing. So "the drawer reads
+  it" was the first reader the column has had.
+- **v2 stores less than v1, on purpose, and that is the one thing here that cannot be
+  taken back for a call the provider has since aged out.** v1 kept `analysis`, `costs`,
+  `destination`, `transcript`, and under `artifact` the messages, `performanceMetrics`,
+  `assistantActivations` and three recording URLs. Every one of those is either a column
+  already or had no reader. The Must-not is "store a key nobody named", and v2 names
+  five. What is no longer kept anywhere: the per-line `costs` array, the hash of the
+  system prompt on each call, the full text of a tool result past 500 characters, and
+  per-message `endTime`/`duration`. Rows already written keep their v1 blob untouched.
+- **"No messages reported" is NULL, not `[]`.** A call with no artifact, or a record that
+  said nothing of what happened, has no `slim`; a message list that is there and empty
+  has an empty timeline. `what_the_file_did_not_say_is_null_and_never_zero` (S-102) caught
+  the first draft writing an empty timeline for a bare record.
+- **A transcript has no times, so the fallback cannot interleave.** A timeline made from
+  columns is speech in order, then tool calls in order. Only a source that reports a time
+  per message gets a true order, and that is stated in `from_columns`.
+- **The speaker label changed.** The drawer printed whatever word headed the line ("AI",
+  "User"). It prints the role's word now: "Agent", "User", "System".
+
+**Not done:**
+- **The drawer still draws two lists** (tool calls, then transcript) rather than one
+  interleaved timeline with times. The data now supports it; the layout is a design
+  change and was not asked for.
+- **`CallDetail` still carries `transcript` and `tool_call_rows`.** The drawer no longer
+  reads them; the CSV/PDF paths and outside readers may, so they were left.
+- **Not seen in a browser.** `pnpm build` and the unit tests pass; nobody opened a drawer
+  against a running engine in this run.
+- **The Slimming rule section (D-12) near the top of this file still describes v1.** It
+  is outside this step's entry.
+
+---
+
+## WS-B — Provider connectors `[Rust]`
+
+Each is one PR with: the client file on `DATA_CONNECTORS`, its extract and ended-reason
+map, a scrubbed fixture from the owner's probe, the conformance tests of S-108, a wire
+test that every request is a GET and none names an audio path, and a "missing is NULL"
+test per numeric column.
+
+### S-120 — ElevenLabs Agents ☐ (built from the vendor's SDK and green; never run against the live service; the probe has not been run)
+**Depends on:** S-101, S-103, probe. **Research:** verified from the vendor SDK (above);
+`page_size` cap and the audio path are to be confirmed by the probe. **Change:**
+`GET /v1/convai/conversations` paged by `cursor` with `call_start_after_unix` for
+`since`, then one `GET /v1/convai/conversations/{id}` per new conversation (N+1, bounded
+by `--last`, retried like Vapi). Times from unix seconds. `termination_reason` → groups.
+`cost` (credits) is not dollars and stays out of `cost`; `cost_fiat` fills it when
+present. **Must not:** call the same paths' `DELETE` / `POST` (the SDK has both); fetch
+audio.
+
+**Why the box is still empty.** The connector is built, registered and green, and **it
+has never been run against the live service**: there was no key on the build machine,
+none was asked for, and no request was made to the vendor's API. Three things in the
+lines above are therefore not met as they are written, and each is the owner's to
+accept or send back:
+
+1. **The probe.** The step depends on one recorded read of a real account. There is
+   none. This run (2026-12-28) was told to take the API's shape from the vendor's
+   published SDK instead, and to say so in every place the connector is named. The
+   fixture is hand-written from the SDK's types and its first key says so.
+   `docs/connectors.md` records this as an exception to its probe rule, not as a
+   precedent.
+2. **"`termination_reason` → groups"** is built as far as the evidence goes and no
+   further. The reason is stored verbatim and a conversation that has one always gets
+   one of the eleven groups — but the group is not read from the reason's wording. The
+   SDK types the reason as a plain string, and neither it nor the vendor's OpenAPI
+   document lists one value it can take. A table from reasons to groups would have been
+   a table of guesses, so there is none; what decides the group is under "As built".
+3. **"`cost` (credits) … stays out of `cost`"** was written before S-144 gave `cost` a
+   unit. As built, and as this run was instructed: a fiat amount fills `cost` with
+   `cost_currency` = `USD`; with no fiat amount the credits fill it with
+   `cost_currency` = `credits`; nothing is converted, and a credit amount is never in a
+   dollar sum (S-144 keeps them apart).
+
+Everything else in **Change** and **Must not** is built as written. The two things the
+Research line left to the probe were settled from the same published sources instead:
+the page cap is 100 ("Can not exceed 100, defaults to 30"), and the audio path is
+`GET /v1/convai/conversations/{id}/audio`, which is never requested and named in no
+source file.
+
+**Where the shape was read.** Nothing below was seen in a response. It was read, as
+data and without running any of it, in what the vendor publishes:
+
+- the Python SDK **`elevenlabs` 2.86.0** from PyPI — `elevenlabs-2.86.0-py3-none-any.whl`,
+  sha256 `e234102cc106d1194e41ae27f82003e6e3a33f0d103192c09370d8d8d9e6bb9a`, the digest
+  PyPI's own index lists. Its `elevenlabs/` tree is byte for byte `src/elevenlabs/` of
+  `elevenlabs/elevenlabs-python` at `dd5a38bf11cc691322a474df245dfa5c1625cd8c`, the commit
+  the research table above names;
+- as a second witness, the vendor's OpenAPI document, which turned out to be public in
+  `elevenlabs/cli` at `ccbc3ddf0b2face5d736d78b61de143a57a9c15a`:
+  `cli/elevenlabs/openapi0.json`, sha256
+  `82f83be5a4690ecb3c4003ddc474efa5b90939d042a1daf590f7026ad9ae5b4b`. It agrees with the
+  SDK on every fact in the table. `elevenlabs/elevenlabs-js` at `cfba5ca` was read too
+  and added nothing: its wire tests hold placeholders, not recorded responses.
+
+The vendor's documentation site was not reachable and was not read.
+
+| Fact the connector relies on | File, under `elevenlabs/` in the package |
+|---|---|
+| The host, `https://api.elevenlabs.io` | `environment.py` (`PRODUCTION`) |
+| The key travels in the header `xi-api-key` | `core/client_wrapper.py` |
+| The environment variable `ELEVENLABS_API_KEY` | `base_client.py` |
+| The list is `GET v1/convai/conversations`; its parameters `cursor`, `call_start_after_unix` (seconds), `page_size` ("Can not exceed 100, defaults to 30"); its default order, newest first by start time | `conversational_ai/conversations/raw_client.py`, `list` |
+| The same path also takes a `POST`, and a conversation's path a `DELETE` — the pair **Must not** names | the same file |
+| A page is `conversations`, `next_cursor`, `has_more`; a row carries `conversation_id` and `start_time_unix_secs` | `types/get_conversations_page_response_model.py`, `types/conversation_summary_response_model.py` |
+| One conversation is `GET v1/convai/conversations/{conversation_id}`: `conversation_id`, `agent_id`, `version_id`, `status`, `metadata`, `transcript`, `analysis`; it has flags saying audio exists and no URL for it | the same `raw_client.py`, `get`; `types/get_conversation_response_model.py` |
+| The audio is a download at `…/{conversation_id}/audio` | `conversational_ai/conversations/audio/raw_client.py` |
+| `metadata`: `start_time_unix_secs`, `call_duration_secs`, `termination_reason` (a string, no listed values), `cost`, `cost_fiat` ("Total fiat cost of the conversation in USD"), `phone_call`; queue time is "excluded from call_duration_secs" | `types/conversation_history_metadata_common_model.py` |
+| `cost` is "in credits" | `types/conversation_summary_response_model.py` |
+| The telephone leg: `direction`, `phone_number_id`, `call_result` ∈ `answered`, `voicemail`, `busy`, `no_answer`, `failed` | `types/conversation_history_metadata_common_model_phone_call.py`, `types/call_result.py` |
+| A turn: `role` ∈ `user`, `agent`; `message`; `tool_calls`; `tool_results`; `time_in_call_secs` | `types/conversation_history_transcript_response_model.py`, `…_response_model_role.py` |
+| An invocation: `request_id`, `tool_name`, `params_as_json`. A result: `request_id`, `tool_name`, `result_value`, `is_error` | `types/conversation_history_transcript_tool_call_common_model_output.py`, `…_other_tools_result_common_model.py`, `…_system_tool_result_common_model_output.py` |
+| What a built-in tool did, in `result.result_type`: `end_call_success`, `voicemail_detection_success`, `transfer_to_number_…_success` (with `transfer_number`), `transfer_to_number_error`, and a hand-off between agents | `types/conversation_history_transcript_system_tool_result_common_model_output_result.py` |
+| The analysis: `call_successful` ∈ `success`, `failure`, `unknown`; `transcript_summary`; `data_collection_results` (name → `value`, `rationale`) | `types/conversation_history_analysis_common_model.py`, `types/data_collection_result_common_model.py`, `types/evaluation_success_result.py` |
+| The agents list, `GET v1/convai/agents`, `page_size` ≤ 100 → `agents` | `conversational_ai/agents/raw_client.py`, `types/get_agents_page_response_model.py` |
+
+**Files (as built):** `engine/src/sources/elevenlabs/client.rs` (new: the client, on
+`DATA_CONNECTORS`), `engine/src/sources/elevenlabs/record.rs` (new: the mapping),
+`engine/src/sources/elevenlabs/mod.rs` (new: the `Source`, its `KIND` and what it
+reports), `engine/src/sources/mod.rs` (the module, one more name on `PROVIDERS` and
+`KINDS`, one arm in `open_at`), `engine/tests/elevenlabs.rs` (new, 55 tests),
+`engine/tests/fixtures/elevenlabs_synthetic.json` (new, hand-written),
+`engine/tests/outbound.rs` (`DATA_CONNECTORS` gains the client; nothing removed),
+`engine/tests/vocabulary.rs` (a row, two registry exceptions), `engine/tests/reports.rs`
+(a sample), `engine/tests/positioning.rs` (`elevenlabs` leaves `PLANNED` for a new
+`UNPROVEN` list with a rule of its own), `engine/tests/catalog.rs` and
+`engine/tests/doctor.rs` (one test each had assumed two providers), `engine/Cargo.toml`
+(the description), `README.md`, `.claude/CLAUDE.md`, `docs/connectors.md`. No migration
+(none was needed; 0009 is not used), no dependency, and no change to `source.rs`,
+`sync.rs`, the brain or the UI.
+
+**As built.**
+
+- **Three requests, all GET.** The conversations list, one conversation, and the first
+  page of agents (only for "Test connection"). The key is in `xi-api-key`, marked
+  sensitive, and formatted into nothing. Redirects are not followed: unlike
+  `Authorization`, a header of the platform's own is carried along to wherever a
+  redirect points, so an answer that points elsewhere is an error instead. An error
+  names the verb, the path and the status, and for a request that never arrived the
+  transport's own cause with the address taken out. 429 and 5xx are retried with a
+  doubling pause, five times from 500 ms, as the first connector does; nothing else is.
+- **The walk.** `page_size` is the smaller of 100 and what is still wanted; `--last`
+  bounds the rows read and so the conversations asked for. The walk ends when the page
+  says there is no more, is empty, hands over no cursor, or hands back the cursor it was
+  asked with. `since` goes out as `call_start_after_unix` in whole seconds. Whether that
+  bound includes its own second is not said anywhere, so "strictly after" is decided
+  here, twice: on the list row, which saves the request, and on the conversation, which
+  is what is stored. Then one GET per new conversation, in turn. A conversation listed
+  twice is asked for once; an answer about some other conversation is refused; a
+  conversation that is refused fails the read rather than being skipped. Newest first,
+  at most `last`. An id is sent as one percent-encoded path segment, and `""`, `.` and
+  `..` are refused before anything is sent.
+- **The columns** (21 declared, each from a key in the table above): `id` ←
+  `conversation_id`; `created_at` and `started_at` ← `metadata.start_time_unix_secs`,
+  the only instant the platform gives and the one its list sorts by; `assistant_id` ←
+  `agent_id`; `assistant_version` ← `version_id`; `phone_number_id` and `call_type` ←
+  the telephone leg's `phone_number_id` and `direction`; `status`; `duration_s` ←
+  `call_duration_secs`; `ended_reason` ← `termination_reason`, verbatim, an empty one
+  being none; `success_eval` ← `call_successful`, verbatim; `summary` ←
+  `transcript_summary`; `structured` ← the collected values, by name, without the
+  model's rationale; `transcript` ← each `user` / `agent` turn that says something,
+  through `source::line`; `slim` ← the S-110 timeline, by allowlist; one `tool_calls`
+  row per invocation, beside the result with the same `request_id`.
+- **The group.** No reason, no group. With a reason: `customer` when the telephone leg
+  was `busy`, `no_answer` or `voicemail`, or the agent's voicemail detection is on
+  record as having fired; otherwise `assistant` when the agent's own end-of-call tool is
+  on record as having run; otherwise `other`.
+- **Transfers.** `transferred` is true when a transfer to a number is on record as
+  having succeeded, with the number as `transfer_destination`. It is never false: a
+  conversation can be handed on by means this does not read. A hand-off from one agent
+  to another is not a transfer.
+- **NULL, never 0.** No transcript is no tool count; invocations with no outcome among
+  them is no failure count; a number that is absent, or negative, is absent.
+- **Registration.** Provider `elevenlabs`, one secret of that name, the environment
+  variable above winning over the store, `catalog: false`, no per-turn reader.
+
+**Declared as never reported, and why** (22 columns; `graphify doctor` prints them, and
+the dashboard shows "—" with the reason): `ended_at` — a start plus a duration would
+ignore queue time, which is in neither; `recording_url` — there is no URL, only a
+download; `turns`, every `lat_*` column and both per-turn lists — a turn's metrics are a
+map whose keys the SDK does not name; the six parts of a cost — the charging block is
+typed and half of it is not described; the three token counts and `tts_characters` —
+typed per model with a default of 0, so a zero cannot be told from "not measured".
+
+**Breaks.** Each was made alone, the named tests run, and the file put back; the tree
+was compared byte for byte afterwards. All 66 went red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the client sends with a verb that is not GET | `a_connector_sends_only_what_its_role_allows` (outbound), `every_request_this_connector_makes_is_a_get` +31 |
+| 2 | the client file is taken off `DATA_CONNECTORS` | `only_a_named_connector_reaches_out` |
+| 3 | the `Source` file names the HTTP client | `only_a_named_connector_reaches_out` |
+| 4 | a conversation's recording is asked for | `only_the_list_a_conversation_and_the_agents_are_ever_asked_for` +11 |
+| 5 | the key is also put in the query string | `the_key_travels_in_its_own_header_and_nowhere_else` +3 |
+| 6 | a refusal's error names the key | `no_error_ever_holds_the_key`, `a_refused_key_is_reported_over_the_api_without_the_key` +1 |
+| 7 | a transport error keeps the address it was sent to | `no_error_ever_holds_the_key` |
+| 8 | redirects are followed | `a_redirect_is_not_followed_so_the_key_reaches_no_other_host` |
+| 9 | a 401 is retried like a 429 | `a_refused_key_is_an_error_said_once_and_without_the_key` +2 |
+| 10 | a 5xx is not retried | `a_429_and_a_5xx_are_retried_and_the_next_answer_counts` +2 |
+| 11 | the cursor is never sent | `the_list_is_walked_by_cursor_and_then_each_conversation_is_asked_for_once` +4 |
+| 12 | a page may be asked to be larger than the cap | `a_page_is_never_asked_to_be_larger_than_the_cap` +1 |
+| 13 | `has_more` is ignored | `a_list_that_says_it_is_done_is_believed` |
+| 14 | a cursor that repeats is followed | `a_page_that_promises_more_and_cannot_deliver_ends_the_walk` |
+| 15 | the ids `.` and `..` are sent | `an_id_that_is_not_a_segment_is_refused_without_a_request` |
+| 16 | `since` is not sent to the list | `since_is_sent_in_unix_seconds_and_applied_strictly_here` +2 |
+| 17 | `since` is applied as at-or-after | `since_is_sent_in_unix_seconds_and_applied_strictly_here`, the kit +5 |
+| 18 | the result is not sorted | `the_result_is_newest_first_and_holds_each_conversation_once` |
+| 19 | a conversation listed twice is asked for twice | `the_result_is_newest_first_and_holds_each_conversation_once` |
+| 20 | an answer about another conversation is stored | `an_answer_about_another_conversation_is_refused` |
+| 21 | the connection test retries | `a_check_that_fails_is_not_tried_again` |
+| 22 | a missing duration is 0 (`unwrap_or(0.0)`) | `each_number_is_null_when_missing_and_zero_only_when_zero_was_sent` +1 |
+| 23 | a missing cost is 0 credits | `each_number_is_null_when_missing_and_zero_only_when_zero_was_sent` +3 |
+| 24 | no transcript is 0 tool calls (`unwrap_or(0)`) | `the_tool_counts_say_what_is_known_and_nothing_more` +1 |
+| 25 | unknown tool outcomes are 0 failures | `the_tool_counts_say_what_is_known_and_nothing_more` +1 |
+| 26 | a tool row with no time is at second 0 | `the_tool_counts_say_what_is_known_and_nothing_more` |
+| 27 | credits are labelled dollars | `a_fiat_amount_is_dollars_and_credits_stay_credits` +2 |
+| 28 | credits are converted to dollars | `a_fiat_amount_is_dollars_and_credits_stay_credits` +2 |
+| 29 | a cost is handed over with no unit | `a_sync_stores_the_account_and_the_next_one_asks_only_for_what_is_newer` (S-144's refusal in `sync::store`) +2 |
+| 30 | a fiat amount is labelled credits | `a_fiat_amount_is_dollars_and_credits_stay_credits` +3 |
+| 31 | the fiat amount is ignored | `a_fiat_amount_is_dollars_and_credits_stay_credits` +3 |
+| 32 | no transfer on record is `transferred = false` | `a_transfer_is_true_only_when_one_is_on_record_as_having_succeeded` +1 |
+| 33 | a transfer that failed counts as one | `a_transfer_is_true_only_when_one_is_on_record_as_having_succeeded` |
+| 34 | a conversation with no reason still gets a group | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` +1 |
+| 35 | a call nobody answered is not the customer's | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` |
+| 36 | the agent's own hang-up is `other` | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` |
+| 37 | an end is worked out from start + duration | `no_source_fills_a_column_it_did_not_declare` (reports) +2 |
+| 38 | a declared column nothing fills | `every_column_a_source_declares_is_filled_on_its_fixture` (reports) +4 |
+| 39 | a filled column is left off the declaration | `no_source_fills_a_column_it_did_not_declare` (reports) +2 |
+| 40 | the provider has no sample behind its declaration | `every_provider_this_build_knows_has_a_fixture_behind_its_declaration` |
+| 41 | a tool answer is kept whole | `a_tool_result_is_kept_as_an_excerpt` |
+| 42 | a role nobody knows is given to the agent | `the_transcript_is_what_each_side_said_under_the_seams_labels` |
+| 43 | collected data keeps the model's rationale | `collected_data_is_one_object_of_values` |
+| 44 | nothing collected is an empty object | `collected_data_is_one_object_of_values` |
+| 45 | instants are written without milliseconds | `a_start_in_unix_seconds_becomes_a_fixed_width_utc_instant`, the kit +4 |
+| 46 | a tool with no result "did not fail" | `each_invocation_is_a_row_beside_the_result_that_answers_it` +2 |
+| 47 | an empty reason is a reason | `the_reason_is_kept_verbatim_and_the_group_comes_from_typed_evidence` +2 |
+| 48 | a negative amount is an amount | `each_number_is_null_when_missing_and_zero_only_when_zero_was_sent` |
+| 49 | the environment variable is not read | `the_environment_supplies_the_key_under_the_vendors_own_variable` +1 |
+| 50 | the fixture loses its "SYNTHETIC" label | `the_fixture_says_it_is_synthetic_and_was_never_seen_live` |
+| 51 | a word of this platform in `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files` |
+| 52 | the platform's name in `ui/src/api.ts` | `no_providers_word_is_outside_that_providers_files` |
+| 53 | a word of this platform in the brain | `no_providers_word_is_outside_that_providers_files`; brain: `test_no_providers_word_is_in_the_brain` |
+| 54 | the row is taken out of the vocabulary table | `the_table_covers_every_provider_this_build_knows` |
+| 55 | another platform's word in this connector's files | `no_providers_word_is_outside_that_providers_files` |
+| 56 | `elevenlabs` is put back on `PLANNED` | `an_unproven_connector_is_one_this_build_has` +2 |
+| 57 | the manifest does not name the source | `every_source_this_build_knows_is_named` |
+| 58 | the manifest names it without the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 59 | the README's row drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 60 | the guide's bullet drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 61 | `.claude/CLAUDE.md` drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+| 62 | a platform this build cannot read is listed as unproven | `an_unproven_connector_is_one_this_build_has` +2 |
+| 63 | the guide names a connector file that does not exist | `every_file_the_guide_names_exists` |
+| 64 | the registry has no arm for the provider | `the_registry_opens_it_with_the_orgs_stored_key` +5 |
+| 65 | `.claude/CLAUDE.md`'s first paragraph is left as it was | `every_source_this_build_knows_is_named` |
+| 66 | the README's row and paragraph are taken out | `every_source_this_build_knows_is_named` |
+
+**Verified (2026-12-28):** `cargo test -q` 737 passed, 0 failed, 46 suites; `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 149 passed over
+14 files; `uv run pytest -q` 315 passed.
+
+**Run, as far as honesty allows.** The built binary, on a scratch database: `graphify
+serve`, `POST /api/orgs` with provider `elevenlabs` → 201, a made-up key stored through
+`PUT /api/orgs/1/secrets/elevenlabs` (the answer shows `last4` only; the key is in no
+file of that directory in clear). The shipped binary has no way to aim a provider
+anywhere but its real host — which is as it should be — so the sync itself was run
+through the engine's library, with the one difference that the source was opened by
+`sources::open_at` against a local mock serving the fixture: `synced 5 new, 5 total,
+purged 0`, ten GETs and nothing else (the agents page, two list pages, five
+conversations; then, on a second sync, two list pages carrying
+`call_start_after_unix` and no conversation), `synced 0 new` the second time. Back on
+the binary: `graphify doctor` names the org, its provider, its key as present, 5 calls,
+and the 22 columns never reported; `GET /api/stats?org=1` gives `cost` 0.51 in dollars
+(0.09 + 0.42) and beside it `cost_other` of 800 credits over two calls, with every
+unreported figure `null`. **None of this is a run against the service.** It shows the
+connector agrees with the fixture, and the fixture was written by the same hand from
+the same reading of the SDK.
+
+**Learned:**
+- **Agreement between two published artifacts is still not a response.** The SDK and
+  the OpenAPI document agree on every key used here, and both are generated from the
+  same definition, so their agreement says the reading is right and nothing about the
+  service. What a real account will settle first: whether `call_start_after_unix`
+  includes its own second, what `termination_reason` actually says, and whether
+  `cost_fiat` is present on current conversations.
+- **The reason is free text, so the group came from somewhere else.** The published
+  types enumerate how a telephone leg was answered and what each built-in tool did, and
+  enumerate no reason. Mapping what is enumerated gives three honest groups; mapping
+  the wording would have given eleven invented ones.
+- **A key in a header of the platform's own follows a redirect.** The HTTP client drops
+  `Authorization` when a redirect leaves the origin and keeps every other header —
+  checked here with two local mocks. The first connector's bearer key was protected by
+  that default; this one is protected by following no redirect at all.
+- **"Strictly after" cannot be delegated to a bound nobody documents.** The filter is
+  sent to save pages and applied again here. The cost is one re-read of the newest list
+  page per sync and no conversation asked for twice.
+- **A positioning rule had to be added, not relaxed.** `elevenlabs` could not stay on
+  `PLANNED` ("not built" is now false) and taking it off would have let any sentence
+  call it supported. `UNPROVEN` holds it to the one true sentence instead.
+
+**Not done:**
+- **No read of a real account**, and so no recorded fixture. Until there is one,
+  `elevenlabs` stays on `UNPROVEN` and the sentence stays in every place that names it.
+- **No table from reasons to groups** (see 2 above), and nothing for `metadata.error`.
+- **Every invocation in a transcript is counted.** An invocation and its result each
+  carry a `tool_has_been_called` flag, and a result an `is_blocked` one; both are typed
+  and neither is described, so neither is read. Whether an invocation that was blocked
+  should be a row is a question for a real transcript.
+- **No catalog.** The agents list is read only to test a key, so assistants show by id,
+  without a name, a prompt or tools. The connection test counts the first page of
+  agents, at most 100, and needs that list to be readable by the key.
+- **No regional host.** The SDK lists four other hosts, one per region, three of them
+  named for data residency. Only the default is known here and there is nowhere to
+  choose another, so an account that lives on one of those cannot be read.
+- **A conversation is stored as it is first read and not read again** — the same as for
+  the first connector. One synced while still in progress or being processed keeps that
+  status and has no analysis.
+- **Two conversations that start in the same second, one on each side of a sync**: the
+  second is never asked for, because the cursor is a second.
+- **The UI says `elevenlabs`**, the provider's id, where it says "Vapi" for the first,
+  and has no notice that this connector is unproven: the vocabulary rule keeps the name
+  out of the UI, and `Kind` has no field for either. One field would do both; it is
+  shared with every other connector, so it was left for a step of its own.
+- `graphify sync --help` still says "Pull calls from Vapi" (S-160's leftover);
+  `docker-compose.yml` passes no `ELEVENLABS_API_KEY` through (the key can be stored in
+  Settings); `graphify doctor` prints "a elevenlabs source".
+
+### S-121 — Twilio Voice (the telephony leg) ☐ (built from the vendor's OpenAPI document and green; never run against the live service; the probe has not been run)
+**Depends on:** S-101, S-103, S-108, probe. **Research:** verified from Twilio's OpenAPI.
+**Change:** `GET …/Calls.json` paged by `next_page_uri`; RFC 2822 → RFC 3339; `duration`
+string → `duration_s` (empty → NULL); `price` string → `cost_transport` only when
+`price_unit` is USD, else NULL; `status` → groups. No transcript, tools, latency or
+analysis: all NULL and declared so. **Must not:** fetch `Recordings` media; present a
+Twilio org as an agent-analytics org without S-142's "not reported" state.
+
+**Why the box is still empty.** The connector is built, registered and green, and **it
+has never been run against the live service**: there was no account and no key on the
+build machine, none was asked for, and no request was made to the vendor's API. Three
+things in the lines above are therefore not met as they are written, and each is the
+owner's to accept or send back:
+
+1. **The probe.** The step depends on one recorded read of a real account. There is
+   none. This run (2026-12-28) was told to take the API's shape from what the vendor
+   publishes instead — its OpenAPI document and its helper library — and to say so in
+   every place the connector is named. The three fixtures are hand-written from that
+   document's schema, and the first key of each says so. `docs/connectors.md` records
+   this beside S-120 and S-123 as an exception to its probe rule, not as a precedent.
+2. **"`price` … only when `price_unit` is USD, else NULL"** was written before S-144
+   gave a cost a unit. As built, and as this run was instructed: a price goes in with
+   the unit the API states as its `cost_currency`, whatever ISO code that is. Nothing
+   is converted, and S-144 keeps an amount that is not in dollars out of every dollar
+   sum and shows it beside them. The amount fills `cost` as well as `cost_transport`:
+   the engine reports an amount in another unit through `cost` alone (`cost_other`),
+   so a euro account's charges would otherwise be stored and never shown. Which sign a
+   charge has is said nowhere in words; what was made of that is "The cost" below.
+3. **"`status` → groups"** is built as a reading of eight words, not from a
+   definition. The document lists a call's statuses and defines none of them — it
+   points at a page of the documentation site, which could not be opened. What each
+   word was taken to mean is the table under "As built", and it is among the first
+   things a real account should be held against.
+
+Everything else in **Change** and **Must not** is built as written.
+
+**Where the shape was read.** Nothing below was seen in a response. It was read, as
+data and without running any of it, in what the vendor publishes:
+
+- the vendor's OpenAPI repository **`twilio/twilio-oai`** at
+  `a3e114330c3a24cf88118553ce9d4c69b7c0b67c`, the commit the research table above names.
+  The repository's tag `2.13.0` points at it; the newest entry in its own `CHANGES.md`
+  is 2.12.1, dated 2026-12-15. One file of it was used:
+  `spec/json/twilio_api_v2010.json`, sha256
+  `8f8e40c6f0e3c9bda98cacb0610316ac2f86ceb5ef4cb68486bb2f6c99e37f3b`;
+- for the three things a document of this kind does not say — how a next page is asked
+  for, where the pair is read from, whether a redirect is followed — the vendor's
+  Python helper **`twilio` 9.14.1** from PyPI: `twilio-9.14.1-py2.py3-none-any.whl`,
+  sha256 `cfb1e5bb411fb3784d4fb339be8dd90b8c4fdcedd80a3219724468eda2ce2cec`, the digest
+  PyPI's own index lists.
+
+The vendor's documentation site was not reachable and was not read.
+
+| Fact the connector relies on | Where it was read |
+|---|---|
+| The host, `https://api.twilio.com` | `twilio_api_v2010.json`: `servers`, repeated on the path |
+| The pair travels as HTTP Basic | the same: `securitySchemes.accountSid_authToken` (`http`, `basic`), which the operation's `security` names; in the helper, `twilio/base/client_base.py` (`auth = (username, password)`) |
+| The list is `GET /2010-04-01/Accounts/{AccountSid}/Calls.json`, operation `ListCall`; `AccountSid` matches `^AC[0-9a-fA-F]{32}$` | the same file: `paths`, and the operation's parameters |
+| The same path takes a `POST` (`CreateCall`: "Create a new outgoing call"), and one call's path a `POST` ("Initiates a call redirect or terminates a call") and a `DELETE` — none of which this connector can send | the same file: `paths` |
+| `PageSize`: 1 to 1000, "The default is 50, and the maximum is 1000"; `PageToken`: "This is provided by the API"; `Page`: "simply for client state" | the same: the operation's parameters |
+| `StartTime>`: "Only include calls that started on or after this date. Specify a date as `YYYY-MM-DD` in UTC"; in a URL it is written `StartTime%3E=` | the same: the parameter, and the `uri` of the example `readEmptyDatesGreater`. The helper sends the same name (`twilio/rest/api/v2010/account/call/__init__.py`) |
+| A page is `calls` and `next_page_uri` — a path with its own query, or null — among other keys | the same: `ListCallResponse` and its five examples |
+| The next page is a GET of the API's own host followed by `next_page_uri`, with nothing added | `twilio/base/page.py` (`next_page_url`, `next_page`), `twilio/base/domain.py` (`absolute_url`) |
+| The vendor's own client does not follow a redirect | `twilio/base/client_base.py` (`allow_redirects: bool = False`) |
+| The environment variables `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` | `twilio/base/client_base.py` |
+| A call: `sid`, `date_created`, `start_time`, `end_time`, `duration`, `price`, `price_unit`, `status`, `direction`, `phone_number_sid` — each a string that may be null | `twilio_api_v2010.json`: the schema `api.v2010.account.call` |
+| Dates are RFC 2822, in UTC. `start_time` is "Empty if the call has not yet been dialed"; `end_time` is "Empty if the call did not complete successfully" | the same schema (`format: date-time-rfc-2822`, and the descriptions) |
+| `duration`: "The length of the call in seconds. This value is empty for busy, failed, unanswered, or ongoing calls." | the same schema |
+| `price`: "The charge for this call, in the currency associated with the account. Populated after the call is completed. May not be immediately available. The price associated with a call only reflects the charge for connectivity." `price_unit`: an ISO currency code, "Always capitalized for calls." | the same schema |
+| The sign of a price is stated nowhere. Every priced call in the document's examples — eleven of them — is below zero (`"-0.200"`, `"-0.03000"`); a recording's price in the same document is `0.04` and a usage record's `2192.84855` | the same file: the examples under the `Calls` paths, and a walk of every `price` in it (21 below zero, 4 above, 11 zero, 13 null) |
+| The statuses `queued`, `ringing`, `in-progress`, `completed`, `busy`, `failed`, `no-answer`, `canceled` — listed, not defined | the same: `call_enum_status` |
+| The directions: `inbound`; `outbound-api` "for calls initiated via the REST API"; `outbound-dial` "for calls initiated by a `<Dial>` verb"; `trunking-terminating` "for outgoing calls from your communications infrastructure to the PSTN"; `trunking-originating` "for incoming calls to your communications infrastructure from the PSTN" | the same schema: `direction` |
+| `phone_number_sid`: "If the call was inbound, this is the SID of the IncomingPhoneNumber resource that received the call. If the call was outbound, it is the SID of the OutgoingCallerId resource from which the call was placed." | the same schema |
+| A call's recordings are a resource of their own, `…/Calls/{CallSid}/Recordings.json`, listed on every call under `subresource_uris` | the same file: `paths`, and the schema |
+| The account resource, `…/Accounts/{Sid}.json`, answers with the account's `auth_token` in its body | the same file: the schema `api.v2010.account` |
+
+**What those sources do not say**, and what was done about each. These are what the
+first read of a real account has to settle:
+
+- **The order of the list.** Both worked examples are newest first; nothing states it.
+  A first sync takes `--last` calls from the front of the list on that assumption. A
+  sync with a `since` reads its whole range and assumes nothing. What is returned is
+  sorted here either way.
+- **How fine `StartTime>` goes.** The document says a day; the helper sends an instant,
+  and one example sends two other date formats. The day is sent, which is right under
+  every reading, and the cut to the instant is made here.
+- **Whether a call that has not been dialled yet** (`start_time` empty) **is listed
+  under `StartTime>`.** If it is not, a sync that sends the filter does not see it.
+- **That a call never starts before the day it was created.** The filter is on the
+  start and the cut is on the creation. Both examples have creation first and the
+  schema has a call exist before it is dialled; nothing says it outright.
+- **The sign of a price**, and **what each status means** (2 and 3 above).
+- **That `duration` and `price` are always strings.** The schema says so. A number in
+  their place would be read as absent, not guessed at.
+- **How the account identifier is spelled in `next_page_uri`.** It is compared with the
+  one stored without regard to case, since the schema takes its hexadecimal part in
+  either.
+- **Whether an account kept in another region answers on the default host.** The helper
+  builds a host from an optional edge and region (`api.{edge}.{region}.twilio.com`).
+  Only `api.twilio.com` is used here and there is nowhere to choose another.
+
+**Files (as built):** `engine/src/twilio.rs` (new: the client, on `DATA_CONNECTORS`),
+`engine/src/sources/twilio.rs` (new: the mapping, the `Source`, its `KIND` and what it
+reports), `engine/src/lib.rs` (the module), `engine/src/sources/mod.rs` (the module, one
+more name on `PROVIDERS` and `KINDS`, one arm in `open_at`), `engine/src/doctor.rs` (a
+key is present when every secret the provider declares is; it had looked for one,
+under the provider's name), `engine/tests/twilio.rs` (new, 49 tests),
+`engine/tests/fixtures/twilio_calls_page_1.json`,
+`engine/tests/fixtures/twilio_calls_page_2.json` and
+`engine/tests/fixtures/twilio_calls_empty.json` (new, hand-written),
+`engine/tests/outbound.rs` (`DATA_CONNECTORS` gains the client; nothing removed),
+`engine/tests/vocabulary.rs` (a row of ten words and seven excused lines: three in the
+registry, one where the first provider's ending codes name a carrier, three display
+labels),
+`engine/tests/reports.rs` (a sample), `engine/tests/positioning.rs` (`twilio` leaves
+`PLANNED` for `UNPROVEN`; a table row or a list item now has to carry the sentence
+itself), `engine/tests/catalog.rs` (one assertion), `engine/tests/doctor.rs` (+2 tests,
+and one more module `doctor.rs` may not name), `engine/Cargo.toml` (the description),
+`ui/src/Settings.tsx`, `ui/src/Settings.test.tsx` (+4), `ui/src/reports.test.tsx` (+1),
+`README.md`, `.claude/CLAUDE.md` (its first paragraph), `docs/connectors.md`. No
+migration (none was needed; 0010 is not used), no dependency, and no change to
+`source.rs`, `sync.rs`, `queries.rs` or the brain. Built on top of S-120 and S-123,
+whose lists and sentences it extends.
+
+**As built.**
+
+- **One path, and only GET.** The account's call list: its first page, each next page,
+  and one call's worth of it (`PageSize=1`) for "Test connection". The connection test
+  does not read the account resource, because that one answers with the account's
+  token in its body. 429 and 5xx are retried with a doubling pause, five times from
+  500 ms, as the first connector does; nothing else is retried, and the connection
+  test is tried once. Redirects are not followed.
+- **The pair.** Two secrets through `Kind.secrets`, `twilio_account_sid` and `twilio`
+  (the token), each sealed in a row of its own and each with its own environment
+  override — `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`, the names the vendor's
+  helper reads. The environment wins over the store for each half separately, and the
+  source opens only with both. They travel as HTTP Basic in the `Authorization` header.
+  The token is in no URL. The account identifier is in the path of every request,
+  because the API puts it there, and so it is kept out of everything else: it is
+  checked for its shape before it goes into a path, an identifier that is not one is
+  refused without being repeated, and an error names what the request was for (`GET
+  Calls returned 401 Unauthorized`), never its URL, and never quotes a response body.
+  Neither struct that holds the pair can be printed.
+- **The window.** `since` goes out as `StartTime>` with the UTC day it falls on, and
+  "created strictly after" is decided here, on `date_created`. With a `since` the whole
+  range is read, in pages of 1000, and the newest `last` of what passed the cut are
+  kept — so which calls those are does not depend on the order of the list. Without
+  one the walk stops once `last` calls are in hand, and `PageSize` is the smaller of
+  1000 and `last`. A `last` of 0 makes no request. What is returned is newest first.
+- **Paging.** The next page is the API's own `next_page_uri`, and it is followed only
+  when it is this account's call list, on the host the walk started on: the next
+  request carries the credentials, and where they go is not for a response body to
+  decide. Anything else in that field is an error. A call on two pages is returned
+  once. A walk still naming a next page after 500 pages is stopped with an error, and
+  an answer with no `calls` list is an error, not an empty account.
+- **The columns.** The call's `id` ← `sid`, and twelve declared columns, each from a
+  key in the table above: `created_at` ← `date_created`, `started_at` ← `start_time`
+  and `ended_at` ← `end_time`, each from RFC 2822 to the seam's fixed-width UTC
+  instant; `duration_s` ← `duration`;
+  `status`; `call_type` ← `direction`, verbatim; `phone_number_id` ←
+  `phone_number_sid`, a resource's id and never a number; `ended_reason` ← `status`,
+  verbatim, on a call that has ended; `ended_group`; `cost`, `cost_transport` and
+  `cost_currency`. A call with no `sid`, or with no readable `date_created`, is refused,
+  and one refused call fails the read rather than being skipped: retention deletes by
+  `created_at`, so a row without one would never be removed.
+- **The cost.** `price` is "the charge for this call" and covers the connection only.
+  Nothing published says in words which sign a charge has, and every priced call in the
+  document's examples is negative. So a price at or below zero is stored as its size,
+  in `cost` and in `cost_transport`, with `price_unit` as `cost_currency`. A price
+  above zero, which no example of a call shows, is not stored at all: the worst a wrong
+  reading of the sign can do is leave a cost out. No price is no cost; so is a price
+  with no unit, or with a unit that is not three capitals. A stated zero is 0. Nothing
+  is converted. The figure is a floor and not the bill: what the vendor charges beside
+  the connection is not on the resource.
+- **The group.** The reason is the status, verbatim, and only a call that is over has
+  one:
+
+  | `status` | `ended_group` | why |
+  |---|---|---|
+  | `queued`, `ringing`, `in-progress` | none, and no reason | the call has not ended |
+  | `completed` | `unknown` | answered and hung up; the resource does not say by whom |
+  | `busy`, `no-answer`, on a call the account placed (`outbound-api`, `outbound-dial`, `trunking-terminating`) | `customer` | the far end was engaged or let it ring — what the first provider's busy and did-not-answer codes group as |
+  | `busy`, `no-answer`, on a call that came in or whose direction is not said | `other` | the word does not say which side declined |
+  | `failed` | `transport` | the carrier could not put the call through |
+  | `canceled`, and any word not on the list | `other` | stopped before it was answered, by a side the word does not name; or a code nobody has mapped |
+
+- **NULL, never 0.** The schema marks every property nullable and describes several as
+  "empty", so null, a missing key and an empty string are all read as "not said". No
+  duration is no duration, and a negative one is none. No price is no cost.
+- **Registration.** Provider `twilio`, `catalog: false` — a carrier account has calls
+  and no agents, so the connection test counts none and nothing offers to read a
+  prompt — and no per-turn reader.
+- **`graphify doctor`** counts a key as present when every secret the provider declares
+  is there, names the variable of the first one that is missing, and names both
+  variables when both halves come from the environment. It still reads no key.
+- **The Settings page.** The engine's list already drives the form, so a provider with
+  two secrets needed no new screen. Four small things changed: the source is shown as
+  "Twilio Voice"; its two fields are "Twilio account SID" and "Twilio auth token"
+  rather than "… key" twice; a passed connection test on a source with no catalog says
+  it "accepted the credentials" rather than "returned 0 assistants"; and an org added
+  with half a pair says so instead of testing a connection that cannot work.
+- **Not an agent-analytics org.** With 31 columns declared as never reported, S-142
+  does the rest: each chart about what an agent did is a card saying why it is empty.
+  `ui/src/reports.test.tsx` holds this connector's declaration to that, and S-108's
+  acceptance — "Twilio (when it exists) declares no transcript and the API says so" —
+  is now met on a real declaration (`it_declares_what_a_telephony_leg_can_report_and_nothing_else`,
+  and `GET /api/sources` in `an_org_is_made_its_pair_is_stored_and_the_connection_is_tested_through_the_api`).
+
+**Declared as never reported, and why** (31 columns; `graphify doctor` prints them, and
+the dashboard shows "—" with the reason): `transcript`, `summary`, `structured`,
+`success_eval`, `turns`, every `lat_*` column and both per-turn lists, `tool_calls`,
+`tool_failures`, the three token counts, `tts_characters`, and five of the six parts of
+a cost — the resource is one connection between a telephone and the carrier, and holds
+nothing an agent said, did or was billed for; `assistant_id` and `assistant_version` —
+there is no agent; `transferred` and `transfer_destination` — a call names its parent
+call and a number it was forwarded from, and neither says a call was handed to a
+person; `recording_url` — a recording is a resource of its own, a second request per
+call, and its address is not a field of a call; `slim` — nothing is kept beyond the
+columns. Not stored at all: the two telephone numbers and the caller's name (personal
+data no column holds), and who or what answered.
+
+**Breaks.** Each was made alone, the named tests run, and the file put back; the tree
+was compared byte for byte afterwards. All 66 went red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the client sends a `POST` where it sends a `GET` | `a_connector_sends_only_what_its_role_allows` (outbound), `every_request_it_makes_is_a_get_of_the_call_list` +27 |
+| 2 | the client file is taken off `DATA_CONNECTORS` | `only_a_named_connector_reaches_out` (outbound) |
+| 3 | the mapping file names the HTTP client | `only_a_named_connector_reaches_out` (outbound) |
+| 4 | the connection test asks for the account's recordings | `every_request_it_makes_is_a_get_of_the_call_list`, `neither_file_can_name_a_recording_or_an_audio_file` +5 |
+| 5 | `recording_url` is declared | `it_declares_what_a_telephony_leg_can_report_and_nothing_else`, `every_column_a_source_declares_is_filled_on_its_fixture` (reports) +1 |
+| 6 | the client spells the path of a call's recordings | `neither_file_can_name_a_recording_or_an_audio_file` |
+| 7 | the mapping reads the key a call's recordings are listed under | `neither_file_can_name_a_recording_or_an_audio_file` |
+| 8 | a request that never arrived keeps its URL in the error | `no_error_names_a_credential_or_a_url` |
+| 9 | a refusal quotes the response body | `no_error_names_a_credential_or_a_url`, `a_rejected_pair_is_reported_through_the_api_without_either_half` +1 |
+| 10 | the token is also sent in the query string | `the_pair_travels_in_the_authorization_header_and_the_token_never_in_a_url` +5 |
+| 11 | an account identifier that is not one is repeated in its error | `an_account_identifier_that_is_not_one_is_refused_without_a_request_or_an_echo`, `the_sync_command_prints_neither_half_when_it_fails` +1 |
+| 12 | the account identifier's shape is not checked before it goes into a path | `an_account_identifier_that_is_not_one_is_refused_without_a_request_or_an_echo`, `the_sync_command_prints_neither_half_when_it_fails` +1 |
+| 13 | the pair is not sent as HTTP Basic | `the_pair_travels_in_the_authorization_header_and_the_token_never_in_a_url` +2 |
+| 14 | redirects are followed | `a_redirect_is_not_followed` +1 |
+| 15 | whatever `next_page_uri` holds is followed | `a_next_page_that_is_not_this_accounts_call_list_is_not_followed` +1 |
+| 16 | the next page may be any path under this account | `a_next_page_that_is_not_this_accounts_call_list_is_not_followed` |
+| 17 | `doctor` calls half a pair in the environment a key | `a_pair_in_the_environment_is_named_by_both_variables_and_neither_half_is_printed` (doctor) |
+| 18 | `doctor` looks for the provider's first secret only | `a_provider_with_two_secrets_is_missing_until_it_has_both` (doctor) +1 |
+| 19 | `doctor.rs` names the provider's module | `the_doctor_never_has_a_key_in_its_hands` (doctor) |
+| 20 | the source opens with the token alone | `the_source_opens_only_with_both_halves_of_the_pair` |
+| 21 | a missing duration is 0 seconds (`.or(Some(0.0))`) | `a_missing_duration_is_null_and_not_zero_seconds` +3 |
+| 22 | a missing price is a cost of 0 (`unwrap_or(0.0)`) | `a_missing_price_is_a_null_cost_and_not_a_cost_of_zero`, `a_missing_price_is_a_null_transport_cost_and_not_zero` +2 |
+| 23 | a charge is stored with its sign, as a negative cost | `a_charge_is_stored_as_its_size_and_a_positive_price_is_not_stored`, the kit +2 |
+| 24 | a price above zero is stored as a cost | `a_charge_is_stored_as_its_size_and_a_positive_price_is_not_stored` |
+| 25 | a price with no unit is taken to be dollars | `a_cost_and_its_unit_arrive_together_or_not_at_all` |
+| 26 | a unit in lower case is corrected into one | `a_cost_and_its_unit_arrive_together_or_not_at_all` |
+| 27 | a negative duration is kept | `a_missing_duration_is_null_and_not_zero_seconds` |
+| 28 | a call with no readable creation date is stored anyway | `a_call_with_no_id_or_no_creation_date_is_refused` +3 |
+| 29 | dates are passed on as the API wrote them | `an_rfc_2822_date_becomes_a_fixed_width_utc_instant`, the kit +4 |
+| 30 | the call created exactly at `since` is let through | `since_is_sent_as_its_day_and_cut_to_the_instant`, the kit |
+| 31 | `last` is not applied | `last_caps_the_page_size_and_stops_the_walk` +1 |
+| 32 | a finished call is said to have been ended by the customer | `a_status_and_a_direction_become_a_reason_and_a_group` +2 |
+| 33 | busy and unanswered are the customer's whichever way the call went | `a_status_and_a_direction_become_a_reason_and_a_group` |
+| 34 | a call still going is given a reason | `a_call_in_progress_has_not_ended`, the kit +1 |
+| 35 | a read with a cut stops at the first page holding an older call | `with_a_cut_the_order_of_the_list_decides_nothing` |
+| 36 | a call on two pages is kept twice | `a_call_on_two_pages_is_returned_once` |
+| 37 | a walk that never ends is not an error | `a_walk_that_never_ends_is_stopped` |
+| 38 | an answer with no list of calls is an empty account | `an_answer_without_a_list_of_calls_is_an_error_not_an_empty_account` +1 |
+| 39 | the day sent is the day in the instant's own offset, not in UTC | `the_day_sent_is_the_utc_day` |
+| 40 | a call with no date is the first let go from a long range | `a_call_with_no_date_is_refused_and_not_dropped_from_a_long_range` |
+| 41 | a 401 is retried like a 429 | `a_401_is_reported_and_not_retried` +2 |
+| 42 | the connection test retries | `a_check_that_fails_is_not_tried_again` |
+| 43 | `transcript` is declared | `it_declares_what_a_telephony_leg_can_report_and_nothing_else`, `every_column_a_source_declares_is_filled_on_its_fixture` (reports) +2 |
+| 44 | `duration_s`, which is filled, is left off the declaration | `no_source_fills_a_column_it_did_not_declare` (reports) +2 |
+| 45 | the source says it has agents to list (`catalog: true`) | `each_provider_says_whether_it_has_a_catalog` (catalog) +2 |
+| 46 | the account identifier is not declared as a secret | `it_declares_what_a_telephony_leg_can_report_and_nothing_else` +4 |
+| 47 | a key of this platform's in `engine/src/queries.rs` | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 48 | the platform's name in `ui/src/Overview.tsx` | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 49 | the row is taken out of the vocabulary table | `the_table_covers_every_provider_this_build_knows` (vocabulary) |
+| 50 | a word is listed that the connector's files never say | `the_walk_reads_the_tree_and_the_words_are_real` (vocabulary) |
+| 51 | the platform's name in the brain (`label.py`) | brain: `test_no_providers_word_is_in_the_brain` |
+| 52 | the README's row is taken out | `every_source_this_build_knows_is_named` (positioning) |
+| 53 | the README's row drops the sentence (the row above it still has it) | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 54 | the manifest's description does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 55 | `twilio` is taken off `UNPROVEN` | `the_rule_catches_what_it_is_for` (positioning) |
+| 56 | `twilio` is put back on `PLANNED` | `an_unproven_connector_is_one_this_build_has` (positioning) +2 |
+| 57 | the guide names a connector file that does not exist | `every_file_the_guide_names_exists` (conformance) |
+| 58 | the guide's bullet drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 59 | a table row or list item is no longer held to the sentence by itself | `the_rule_catches_what_it_is_for` (positioning) |
+| 60 | the guide's paragraph on the three connectors built without a probe drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 61 | the Bland row of the README says it in other words, as it did when this step met it ("Never yet run against the live service") | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 62 | the Bland bullet of the guide says it in other words, as it did when this step met it ("never run against the live service") | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 63 | a fixture's label loses "never seen from the live API" | `every_fixture_says_it_is_synthetic_and_where_its_shape_came_from` |
+| 64 | both halves of the pair are labelled "… key" | ui: `a provider that takes a pair names each half, and a passed test counts no assistants` +2 |
+| 65 | a passed connection test always counts assistants | ui: `a provider that takes a pair names each half, and a passed test counts no assistants` |
+| 66 | half a pair is tested as if it were a whole one | ui: `half a pair is stored and said to be half: nothing is tested with it` |
+
+Two more were made on a copy of the tree, because the file they change is
+`.claude/CLAUDE.md` and that is not a file a script here edits, even for a minute:
+
+| # | break (on a copy) | went red |
+|---|---|---|
+| 67 | `.claude/CLAUDE.md`'s first paragraph is left as it was before this step | `every_source_this_build_knows_is_named`: `.claude/CLAUDE.md, first paragraph does not mention the twilio source` |
+| 68 | the paragraph names the connector and drops the sentence | `nothing_claims_a_platform_this_build_cannot_read` |
+
+**Verified (2026-12-28),** on top of `9d0e17a` (S-120, S-123, S-124 and S-168, and the
+S-155 and S-167 fixes): `cargo test -q` 843 passed, 0 failed, 48 suites; `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 253 passed over
+26 files; `uv run pytest -q` 315 passed.
+
+**Run, as far as honesty allows.** The built binary, on a scratch database: `graphify
+serve`; `GET /api/sources` lists `twilio` with its two secrets, its twelve columns and
+`catalog: false`; `POST /api/orgs` with provider `twilio` makes the org; `graphify
+doctor` says its key is `missing — set TWILIO_ACCOUNT_SID, or add one on the Settings
+page`; a made-up pair is stored through `PUT /api/orgs/1/secrets/…` (each answer shows
+`last4` only, and neither half is in the database file in clear). The shipped binary has
+no way to aim a provider anywhere but its real host — which is as it should be — so the
+sync itself was run through the engine's library: the same `sync::run` the command
+calls, with the one difference that the source was opened by `sources::open_at` against
+a local mock, which serves the two fixture pages only to a GET of that account's call
+list carrying that pair as Basic. `synced 6 new, 6 total, purged 0`, then `synced 0 new,
+6 total`: four requests in all, every one a GET of the call list (`?PageSize=250` and
+the page it named; then `?PageSize=1000&StartTime%3E=2026-12-27` and the page that
+named). Back on the binary: `graphify doctor` names the org, its provider, its key as
+present, 6 calls and the 31 columns never reported; `GET /api/stats?org=1&window=7d`
+gives 6 calls, `cost` and `cost_transport` 0.0085 in dollars with `cost_other` of 0.02
+EUR over one call beside them, an average duration of 135.5 s over the two calls that
+have one, by ending group `customer` 2, `transport` 1 and `unknown` 3 — the two finished
+calls and, by the stats query's own rule for a call with no group, the one still in
+progress — and `null` for every figure the source does not report. Both processes were
+stopped by their ids. **None of this is a run against the service.** It shows the
+connector agrees with its fixtures, and the fixtures were written by the same hand from
+the same reading of the document.
+
+**Learned:**
+- **The seam held.** A source with no transcript, no agent and a price in any currency
+  went in without a line changed in `source.rs`, `sync.rs` or `queries.rs`: what S-103,
+  S-108, S-142 and S-144 were built for. The one place that had assumed "a provider has
+  one key, under its own name" was `graphify doctor`, which would have called half a
+  pair a key.
+- **A list's order is not a fact until somebody states it.** The first version of the
+  walk stopped at the first call older than `since`. That is right only if the list is
+  newest first, which two examples suggest and nothing says. Reading the whole range
+  costs pages on a busy account and removes the assumption; the first sync still
+  leans on it, and says so.
+- **When an identifier has to be in the URL, the URL cannot be in an error.** The HTTP
+  client's own error names the address it could not reach, and this API's address
+  names the account. Every error is therefore built from what the request was for, and
+  one test reads every error the connector can return, in every form it can be shown
+  in, for any piece of either half.
+- **The account resource is the obvious connection test and the wrong one**: it answers
+  with the token in its body. One call's worth of the list asks the same question.
+- **A price is not a cost until its sign is known.** The examples make "negative means
+  charged" the only reading with evidence, and storing nothing for a positive price
+  makes the cost of being wrong a missing figure rather than a wrong one.
+- **"The same paragraph says so" is weaker in a table.** With connectors that have
+  never been run listed one under the other, the sentence beside one satisfied the rule
+  for the next. The rule now holds each row and each list item by itself. It was not a
+  hypothetical: when this step met S-123 on the branch, the Bland row of the README and
+  its bullet in the guide each said it in other words ("Never yet run…", "never
+  run…") and passed on the strength of the row beside them (rows 61 and 62).
+- **A word is one provider's only until a second provider says it.** `no-answer` was on
+  this connector's list in `vocabulary.rs` until S-123's mapping, which spells an
+  unanswered call the same way, landed beside it. It came off the list: a word two
+  platforms share is nobody's, which is the rule the list's own comment gives for
+  `status` and `price`.
+
+**Not done:**
+- **No read of a real account**, and so no recorded fixture. Until there is one,
+  `twilio` stays on `UNPROVEN`, the sentence stays in every place that names it, and
+  everything under "What those sources do not say" is open.
+- **A call is stored as it is first read and not read again** — the same as for the
+  first connector, and it costs more here: a price "may not be immediately available",
+  so a call synced before its price lands is stored with no cost and keeps none, and
+  one synced while in progress keeps that status.
+- **No recording address.** `recording_url` would take a second request per call to a
+  resource this connector is not allowed to name, so it is NULL and declared so.
+- **No transfers.** Nothing on the resource says a call was handed to a person.
+- **One account, one host.** Sub-accounts are other accounts with identifiers of their
+  own, and a regional host cannot be chosen.
+- **The UI names two of the three unproven sources.** "Twilio Voice" and its two field
+  labels are in `ui/src/Settings.tsx`, each excused by name in `vocabulary.rs`, as
+  S-123's "Bland" is; `elevenlabs` is shown by its id (S-120 left that for a field on
+  `Kind`). One such field would serve all three and retire the excused lines. Until
+  then the Settings page has no notice that a connector is unproven, and S-142's
+  sentence says "twilio does not report transcripts", with the provider's id.
+- **The pattern wizard is not told this source has no transcript.** It offers a paste
+  box where there is no catalog (S-150); a labelling run on such an org would find out
+  call by call that there was nothing to read.
+- `graphify sync --help` still says "Pull calls from Vapi" (S-160's leftover);
+  `docker-compose.yml` passes neither variable through (the pair can be stored in
+  Settings); `graphify doctor` prints "a twilio source".
+
+**Decided on the owner's behalf**, each one small enough to undo:
+1. **The box stays empty**, as S-120's does, for the three reasons at the top. If a
+   connector built from published sources is to count as done, that is one character.
+2. **The sign of a price**, and that a charge fills `cost` as well as `cost_transport`.
+3. **The table from statuses to groups** — above all `completed` → `unknown`, which
+   puts a finished call beside one that has not ended in a chart by group.
+4. **`twilio` on `UNPROVEN`**, and the rule that a table row or list item says the
+   sentence itself. The rule is shared: a later connector's row has to say it too, and
+   two lines that were already there had to (7).
+5. **The Settings page's four changes** and the three excused label lines.
+6. **`.claude/CLAUDE.md`'s first paragraph** names the connector, because
+   `positioning.rs` holds that paragraph to the list of sources (rows 67 and 68). It
+   is the one file here that tells agents what to do, so the owner should read that
+   hunk; it changes the sentence about what is built and none of the rules.
+7. **S-120's and S-123's sentences were changed**, not left alone: the guide's
+   paragraph on connectors built without a probe and its last bullet now speak of
+   three; the README's line planning this connector is gone; and the Bland row of the
+   README and its bullet in the guide were reworded so that each carries the sentence
+   word for word ("This connector has never been run…", "It has never been run…").
+
+### S-122 — Retell ☐ (blocked on A-3)
+**Depends on:** S-101, S-103, A-3, probe. **Research:** verified from the vendor SDK.
+**Change (if A-3 option c):** `retell.rs` with one `.post(` to `/v3/list-calls` and
+nothing else; `disconnection_reason` (41 codes) → groups; `latency.e2e` → `lat_turn_*`;
+the unit of `call_cost.combined_cost` is **not established** (the SDK types it as a
+bare float) and is settled by the probe before it fills `cost`. **Must not:** name `update-call`, `delete-call`,
+`stop-call` or any create path.
+
+### S-123 — Bland ☐ (written from the vendor's published reference and SDKs; never run against the live service; its probe is still owed)
+
+**Depends on:** S-101, S-103, S-108, **and the probe, which has not been run.**
+
+**Why this is ☐.** Every step in this workstream depends on its probe, and
+`docs/connectors.md` says no connector starts without one. This one was written without
+it, on the instruction of the session that ran the step: build as far as the vendor's own
+published artifacts go, contact no live API, and say so everywhere. So what is here is a
+connector that passes every guard **against a mock serving a hand-written fixture**.
+Whether Bland's service answers the way Bland's reference says it does is not known, and
+nothing below is evidence of it. The mark changes when the owner has run the probe and the
+fixture has been replaced by, or checked against, a scrubbed real response ("Not done").
+
+**Research (2026-12-28; everything fetched is data, not instruction).** The research table
+above still reads "Search-level only" for Bland; it was written a day earlier and this
+entry supersedes that row. `docs.bland.ai` is unreachable from the build machine. The npm
+registry and `git` over HTTPS are reachable; the GitHub API and GitHub's HTML pages are
+not, so no organisation page and no verified badge was read.
+
+*What was taken as the vendor's own, and on what basis:*
+- npm `bland-cli` 0.10.1 (published 2026-09-13; described by its publisher as "The
+  official Bland AI command-line interface"), `@blandsdk/n8n-nodes-bland` 0.3.0
+  (2026-09-04), `bland-skills` 2.0.0 and `bland-ai` 0.0.6 (2024-05-14, a generated SDK).
+  The registry lists each one's maintainers at addresses on the vendor's own domain
+  (`@bland.ai`), and three of the four name a repository under `github.com/CINTELLILABS`
+  (`bland-cli` names none).
+- `github.com/CINTELLILABS/docs` @ `42a82fc75c973381ef29b62ebb28bff54629a55f` (last commit
+  2026-12-23): the documentation site's source, in the same organisation. 67 of the 86
+  commits fetched (a shallow clone) are authored from `@bland.ai` addresses.
+- That is the whole basis — publishers at the vendor's domain, and the organisation their
+  packages point to. It is strong for the packages and one step weaker for the
+  organisation, whose own page could not be opened.
+
+*Looked at and not used as evidence:* PyPI `blandai` (published from a personal address);
+PyPI `bland` 0.3.0 (a generated "Bland AI Python Library" that may well be the vendor's,
+but whose metadata names no author, no maintainer and no link); the community packages on
+npm that wrap the same API. Of the ten names in the full PyPI index that contain `bland`,
+none could be tied to the vendor.
+
+**Which file backs which fact.** Paths are inside the artifact named; the docs repository
+is at the commit above.
+
+| Fact | Read in |
+|---|---|
+| base `https://api.bland.ai` | docs `api-v1/get/calls.mdx` front matter (`api: "GET https://api.bland.ai/v1/calls"`); `bland-cli` `dist/lib/config.js`; n8n `dist/credentials/BlandApi.credentials.js` |
+| the key goes in the `authorization` header, as `Bearer <key>` | the header: docs `api-v1/get/calls.mdx`, `calls-id.mdx`, `me.mdx` (`<ParamField header="authorization">`). The form: docs `api-v1/post/calls.mdx` ("Send it as `Bearer YOUR_API_KEY`. A bare `Authorization: YOUR_API_KEY` with no prefix is also accepted, so older examples keep working. `x-api-key` is not read"); `bland-cli` `dist/lib/api.js`, which sends `Bearer` to these three paths. The older, bare form is what the one `curl` example on `calls-id.mdx` shows and what `bland-ai`, `bland-skills` and the n8n node send |
+| the variable `BLAND_API_KEY` | `bland-cli` `dist/lib/config.js`; `bland-skills` `dist/errors.js` |
+| the list: `GET /v1/calls`; `from` ("the starting index (inclusive)"), `limit` (default 1000); newest first unless asked (`ascending` default false, `sort_by` default `created_at`); answers `total_count` ("the total number of calls that match the query filters"), `count`, `calls[]`; "Individual call transcripts are not included due to their size" | docs `api-v1/get/calls.mdx`; n8n `dist/nodes/Bland/resources/call/getAll.js` (`limit` 1–1000; `from`, "for manual paging"); `bland-cli` `dist/commands/call.js` and `dist/types/api.d.ts` (`CallListResponse`, `Call`) |
+| one call: `GET /v1/calls/{call_id}`, and every key the mapping reads | docs `api-v1/get/calls-id.mdx` (field table and example response); `bland-cli` `dist/types/api.d.ts` (`CallDetail`, `TranscriptEntry`) |
+| an answer may come wrapped as `{data, errors}`; a non-empty `errors` is a failure, each entry "an `error` code and a `message`" | `bland-cli` `dist/lib/api.js`; docs `api-v2/overview.mdx`, which states it for the newer agent endpoints. The example for a call shows no wrapping |
+| the calls API is still this one | docs `api-v2/overview.mdx`: the newer API "does not replace the rest of the Bland API. Calls, … those endpoints are unchanged" |
+| the account: `GET /v1/me` → `{status, billing, total_calls}`, and it is what the vendor's own tools try a key with | docs `api-v1/get/me.mdx`; the n8n credentials file (its test request); `bland-cli` `dist/commands/auth.js` |
+| a key that can only read is enough: a restricted key (`org_s_…`) holding `calls:read` "reads the call list, call details, transcripts, …", and "every restricted key can also read your account details (`GET /v1/me`)". A request outside a key's permissions is a `403` whose body names the one needed. Creating such keys "is rolling out by organization" | docs `api-v1/post/keys-create.mdx` |
+| **never requested:** the audio, at `GET /v1/recordings/{call_id}` and at `/v1/calls/{call_id}/recording`; every write (`POST /v1/calls`, `…/stop`, `…/analyze`) | docs `api-v1/get/calls-id-recording.mdx`; the n8n node; `bland-cli` `dist/commands/call.js` |
+
+The two pages a sync reads document, on a call, no tool invocation, no per-turn latency,
+no token count, no parts of a cost, no success verdict and no id for a phone number.
+Those columns are not declared. Tool activity *is* documented elsewhere, and is not read
+("Not done").
+
+**Files (as built):** `engine/src/bland.rs` (new: the client, on `DATA_CONNECTORS`),
+`engine/src/sources/bland.rs` (new: the `Source`, the mapping, the declaration),
+`engine/src/lib.rs` and `engine/src/sources/mod.rs` (the module, the name on `PROVIDERS`
+and `KINDS`, one arm in `open_at`), `engine/tests/bland.rs` (new, 42 tests),
+`engine/tests/fixtures/bland_calls.json` (new, hand-written, labelled synthetic in its
+first lines with the commit and versions it was drawn from), `engine/tests/outbound.rs`
+(the file on the list), `engine/tests/vocabulary.rs` (a row, three exceptions for the
+module lines and one for the label), `engine/tests/positioning.rs` (the name off
+`SEARCH_LEVEL`), `engine/tests/reports.rs` (a sample), `engine/tests/catalog.rs` and
+`engine/tests/doctor.rs` (see Learned (c)), `ui/src/Settings.tsx` (one label) with a test,
+`README.md`, `engine/Cargo.toml` (the description, which is also `--help`),
+`docs/connectors.md`. No dependency, no migration.
+
+**What it sends.** Three requests, all GET. `check` is one `GET /v1/me`, tried once. A
+sync walks `GET /v1/calls?from=N&limit=M` from the top — `M` is 100 or what is still
+wanted, whichever is less — and then reads each call it kept once, `GET /v1/calls/{id}`,
+because the list has no transcript. The walk ends at `--last` calls, at a page holding a
+call at or before `since`, at a page with nothing new on it, or when the list has no
+more: its own `total_count` when it states one, a page that came back short only when it
+does not. An id seen twice is taken once. 429 and 5xx are retried five times with
+doubling waits; anything else is not retried and says only its status.
+
+**The mapping** (`sources::bland::record`; pure). A key that is absent, `null`, empty or
+of the wrong type is `None`.
+
+| Column | From | Rule |
+|---|---|---|
+| `id` | `call_id` | unchanged; a call with none fails the sync |
+| `created_at` | `created_at` | to UTC milliseconds; a call with none that reads as an instant fails the sync |
+| `started_at` | `started_at` | to UTC milliseconds |
+| `duration_s` | `corrected_duration`, else `call_length` | the first is seconds (a string in the reference); the second is minutes, × 60 |
+| `ended_reason` | `call_ended_by`, else `status` when it is `failed`, `busy`, `no-answer` or `canceled` | verbatim. `completed` and `unknown` are statuses, not reasons |
+| `ended_group` | the reason | `ASSISTANT` → `assistant`; `USER`, `busy`, `no-answer` → `customer`; anything else → `other` |
+| `cost`, `cost_currency` | `price` | "The cost of the call in USD": `USD`, beside an amount and only beside one |
+| `transferred`, `transfer_destination` | `transferred_to` | `true` when there is a number; never `false` |
+| `assistant_id`, `assistant_version` | `pathway_id`, `pathway_version` | the pathway is the only agent the documented call names |
+| `call_type` | `inbound` | the boolean, as the word `inbound` or `outbound` |
+| `status` | `status` | verbatim |
+| `summary`, `structured` | `summary`, `analysis` | the text; the object as JSON |
+| `transcript` | `transcripts[]`, else `concatenated_transcript` | `user` → `User:`, `assistant` → `AI:`; `robot` and `agent-action` rows are left out, as the vendor's own single string "excludes system messages and auto-generated data" |
+| `slim` | `transcripts[]` | the version 2 timeline: the same rows in order, the two non-speech kinds as system lines cut to 500 characters, each timed from `started_at` when both instants are there; NULL when no rows were reported |
+| `recording_url` | `recording_url` | only if it is an `http(s)` URL |
+
+**Choices made where the reference is silent or disagrees with itself.** Each is the
+owner's to overrule, and the probe settles most of them.
+1. **`ended_at` is not filled.** The field table says `end_at` is when the call "will
+   automatically be ended … (because of `max_duration`)"; in the example response it is
+   exactly `started_at` plus `corrected_duration`, which reads as the real end. One of the
+   two is wrong and a wrong instant is worse than "—".
+2. **The key is sent as `Bearer <key>`**, which the reference says to send and its CLI
+   sends, and not bare, which the page for a call still shows and three of the vendor's
+   four clients still send. The reference says both are accepted; nobody here has seen
+   either one accepted.
+3. **Paging is `from` + `limit` in pages of 100, and the total is believed before the
+   size of a page.** The vendor's CLI never pages at all; the n8n node offers `from` "for
+   manual paging". A service that handed over fewer rows than it was asked for would
+   otherwise be stopped at its first page, with the rest never synced — the next sync asks
+   only for calls newer than the newest one stored — and nothing said. The price is one
+   request for an empty page when a total overstates. A total that *understates* would
+   still end the walk early; the reference says it is the count of every matching call
+   "regardless of the number of calls returned", and that is one more thing the probe
+   looks at. `to`, `ascending`, `sort_by`, the date filters and `fields` are never sent.
+4. **A status stands in for a reason** when nobody hung up (row above), so that an
+   unanswered call is not a call with no ending. `failed` and `canceled` do not say whose
+   doing it was and are `other`.
+5. **The pathway is the assistant.** A call placed with a prompt of its own has none.
+6. **A transfer is only ever a yes**, read where the reference says a transfer shows
+   ("`transferred_to` holds the number and `transferred_at` the timestamp",
+   `platform/agent-call-recipes.mdx`). `warm_transfer_call.state` is not read: the
+   reference lists its values (`MERGED`, `TIMED_OUT`, …) and defines none of them, and
+   its example has a merged warm transfer on a call with no `transferred_to`.
+7. **A call still in progress is stored as it stands** and is not read again, because
+   the next sync asks only for calls created after the newest one stored. The first
+   connector behaves the same way.
+8. **What cannot be stored stops the sync, loudly.** A call the list names and the detail
+   refuses (a 404, say), or one that comes back with no id or no date that reads as an
+   instant, fails the whole sync with a message that names the request; nothing is
+   skipped quietly on a service nobody has watched answer.
+9. **`check` reports 0 assistants.** The seam says a source with no such notion says
+   zero; the Settings page then reads "Bland returned 0 assistants." ("Not done").
+10. **No phone number is stored** except the one a call was transferred to, which is what
+    `transfer_destination` is for.
+
+**Breaks.** Each on the final working tree, one at a time, by exact-text
+replacement, the file restored from the bytes read before it; the tree was compared byte
+for byte before and after. 1–50 and 53 are `cargo test`, 51 is `pnpm exec vitest`, 52 is
+`uv run pytest`. One test is red before any break (`every_source_this_build_knows_is_named`,
+on `.claude/CLAUDE.md` — "Not done"), so breaks 39 and 41 are read off the file its
+message names: it reads the README and the description first.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `.post(` written in the client, in a comment | `outbound::a_connector_sends_only_what_its_role_allows` |
+| 2 | `bland.rs` taken off `DATA_CONNECTORS` | `outbound::only_a_named_connector_reaches_out` |
+| 3 | the HTTP client named in `sources/bland.rs` | `outbound::only_a_named_connector_reaches_out` |
+| 4 | the request sent with another verb | `every_request_bland_is_sent_is_a_get_and_none_is_for_audio` ("a POST left for /v1/me") |
+| 5 | each call's recording also requested | the same test ("…/recording, which names recording") |
+| 6 | an id put into the path unescaped | `an_id_cannot_add_a_segment_to_the_path` |
+| 7 | a refused request's error quotes the key | `the_key_is_in_no_error_the_connector_can_return` |
+| 8 | the key no longer struck out of an error the service wrote | the same test |
+| 9 | the key also sent as a query parameter | `the_key_travels_in_the_authorization_header_and_nowhere_else` |
+| 10 | the key sent bare, the older form | the same test |
+| 11 | the environment variable spelled another way | `the_environment_supplies_the_key_under_the_vendors_own_variable`, `the_registry_knows_the_provider_and_its_one_key` |
+| 12 | a missing price becomes 0 (`unwrap_or(0.0)`) | `a_call_with_no_price_has_no_cost_and_no_unit` |
+| 13 | a missing length becomes 0 (`unwrap_or(0.0)`) | `a_call_with_no_length_has_no_duration` |
+| 14 | the unit written with no amount | `a_call_with_no_price_has_no_cost_and_no_unit` |
+| 15 | no transfer stored as `false` | `a_transfer_is_a_yes_or_it_is_not_said` |
+| 16 | a missing `analysis` stored as the text `null` | `what_the_call_did_not_say_is_null_and_never_zero` |
+| 17 | `created_at` stored as the provider wrote it | `it_conforms_on_its_fixture` (the kit) |
+| 18 | `end_at` stored as `ended_at` | `reports::no_source_fills_a_column_it_did_not_declare`, `it_maps_what_the_reference_documents` |
+| 19 | `tool_calls` declared with nothing filling it | `reports::every_column_a_source_declares_is_filled_on_its_fixture`, `the_registry_knows_the_provider_and_its_one_key` |
+| 20 | a code sent to a group outside the eleven | `it_conforms_on_its_fixture` (the kit), `why_a_call_ended_is_blands_word_and_one_of_the_eleven_groups` |
+| 21 | an unmapped code guessed at instead of `other` | `why_a_call_ended_is_blands_word_and_one_of_the_eleven_groups` |
+| 22 | the two non-speech kinds written into the transcript | `it_maps_what_the_reference_documents` |
+| 23 | minutes stored as seconds | `the_duration_is_the_corrected_seconds_and_else_the_length_in_minutes` |
+| 24 | the client ignores `since` | `since_ends_the_walk_and_only_newer_calls_are_read`, `since_is_compared_as_an_instant_and_over_the_whole_page` |
+| 25 | the source no longer holds the window on the call's own date | `a_call_that_says_almost_nothing_is_still_a_call` |
+| 26 | both of those at once | `it_conforms_on_its_fixture` (the kit: "not after the window's …") |
+| 27 | the walk never moves its index | `the_list_is_walked_by_index_until_a_page_comes_back_short` |
+| 28 | a page with nothing new no longer ends the walk | `a_list_that_ignores_the_index_is_not_walked_for_ever` (timed out) |
+| 29 | an id that comes back twice is read twice | `a_row_that_comes_back_twice_is_taken_once` |
+| 30 | an answer with no list read as an empty account | `an_answer_with_no_list_in_it_is_an_error_and_not_an_empty_account` |
+| 31 | a 401 retried | `a_401_is_not_retried_and_says_the_status_and_nothing_else` |
+| 32 | `check` retries | `a_check_is_one_get_of_the_account_tried_once` |
+| 33 | an id of `.` or `..` let through | `an_id_cannot_add_a_segment_to_the_path` |
+| 34 | `call_length` named in `queries.rs`, in a comment | `vocabulary::no_providers_word_is_outside_that_providers_files` |
+| 35 | the provider's row taken out of the vocabulary table | `vocabulary::the_table_covers_every_provider_this_build_knows` |
+| 36 | a word listed that the provider's files do not say | `vocabulary::the_walk_reads_the_tree_and_the_words_are_real` |
+| 37 | the first provider's name said in `sources/bland.rs` | `vocabulary::no_providers_word_is_outside_that_providers_files` |
+| 38 | the sample taken out of `reports.rs` | `reports::every_provider_this_build_knows_has_a_fixture_behind_its_declaration` |
+| 39 | the README stops naming the source, its host name included | `positioning::every_source_this_build_knows_is_named` (on `README.md`) |
+| 40 | the name put back on `SEARCH_LEVEL` | `positioning::nothing_claims_a_platform_this_build_cannot_read` |
+| 41 | the manifest's description stops naming it | `positioning::every_source_this_build_knows_is_named` (on the description) |
+| 42 | the guide names a file that is not there | `conformance::every_file_the_guide_names_exists` |
+| 43 | the arm taken out of `open_at` | `the_registry_opens_a_bland_org_on_its_own_stored_key`, `catalog::a_provider_with_no_catalog_lists_nothing` |
+| 44 | the fixture says `"synthetic": false` | `the_fixture_says_it_is_synthetic_and_what_it_was_drawn_from` |
+| 45 | a cost handed to `sync` with no unit | `a_sync_stores_what_bland_said_and_nothing_it_did_not` (refused by `sync::store`) |
+| 46 | calls handed over oldest first | `it_conforms_on_its_fixture` (the kit) |
+| 47 | a recording that is not a URL stored anyway | `a_recording_is_a_url_or_it_is_nothing` |
+| 48 | a recording path written in the client, in a comment | `neither_file_spells_a_path_to_a_recording` |
+| 49 | a short page ends the walk although the list says there are more | `a_short_page_is_not_the_end_while_the_list_says_there_are_more` |
+| 50 | an error entry with a code and no message says nothing | `a_wrapped_answer_is_unwrapped_and_a_list_of_errors_is_a_failure` |
+| 51 | the label taken out of `Settings.tsx` | `an org on Bland is shown under that name, with its one key and a test` |
+| 52 | `call_length` written in a brain file | `test_vocabulary.py::test_no_providers_word_is_in_the_brain` |
+| 53 | an error list with no words in it leaves the message trailing off | `a_wrapped_answer_is_unwrapped_and_a_list_of_errors_is_a_failure` |
+
+The first time through, three breaks were reported as "red, but not as expected", and
+each time the fault was in how the break was run, not in a guard: two ran a second test
+binary after a first that had already failed, which `cargo test` does not do without
+`--no-fail-fast`, and one looked for a word the kit does not use. On the last run a
+fourth was: break 39 had replaced `Bland` and the README had since gained the host name
+`api.bland.ai`, which is enough for that guard — it asks whether the text contains the
+name, in any case, anywhere. The break now takes out both.
+
+**Verified:** on the final tree, with `docs/spec.md` written afterwards (no test reads it).
+`cargo test -q --no-fail-fast`: 722 passed and **1 failed** over 46 suites. The failure is
+`positioning::every_source_this_build_knows_is_named`, on `.claude/CLAUDE.md` ("Not
+done"); run the way CI runs it, `cargo test -q` stops at that suite with 17 after it not
+reached, so **CI is red on this step until that file names the source**.
+`cargo clippy --all-targets -- -D warnings` clean. `pnpm build` clean and `pnpm test` 150
+passed over 14 files; `uv run baml-cli generate` and `uv run pytest -q`, 315 passed.
+**Nothing was verified against Bland.** No request for it left the build machine, and no
+test here can say what the service does.
+
+**Learned:**
+- **(a) A reference is evidence of names, not of behaviour, and this one disagrees with
+  itself** in the two pages read: `call_id` is a number in the field table and a UUID
+  string in the example; `end_at` (choice 1); `queue_status` is `complete` in the list of
+  values and `completed` in the example; the description of `to` does not add up; and one
+  example writes an instant three ways (microseconds with an offset, seconds with an
+  offset, milliseconds with `Z`). The mapping takes either type where it can, reads every
+  instant as the instant it names, and maps nothing where it cannot tell.
+- **(b) An unescaped id is a request for the audio.** Break 6 let a listed id of
+  `abc/recording` leave as `GET /v1/calls/abc/recording` — the very path the vendor's own
+  node downloads a recording from — and `a b?fields=x#y` as a request with a query string
+  of the list's choosing. Escaping closes both; it does not help the two ids made only of
+  dots, which a URL reads as "here" and "up", so those are refused.
+- **(c) Two tests had assumed there would only ever be the first two sources.**
+  `catalog::a_provider_with_no_catalog_lists_nothing` opened every provider that has no
+  catalog with no key, which was right while the only such provider was `file`; it now
+  hands each provider the secrets it declares. `doctor`'s test spelled the list of known
+  providers out; it now reads it from the registry. Neither assertion was loosened.
+- **(d) "Names no download path" had no text guard**, and the client's own header named
+  both paths while explaining that it never requests them. The connector's test now reads
+  its two files (break 48).
+- **(e) "A short page is the last page" is a habit, not a fact about this API.** The list
+  states its own total; the first version ended the walk on a short page anyway, which a
+  service that caps a page below what was asked would have turned into calls silently
+  never synced. Found on re-reading, not by a test — there was no test for a service that
+  does something the reference does not mention (breaks 49 and 28 are the two sides now).
+- **(f) The page for the request is not always the page that says how to make it.** The
+  three pages a sync's requests are documented on show the key bare, and the first
+  version sent it that way. The sentence that says which form to send, and that the bare
+  one is the older, is on the page for *placing* a call — a request this program will
+  never make. It was found by searching the whole reference for the word, late.
+
+**Not done:**
+- **The probe.** With a real key, by the owner — a restricted one holding only
+  `calls:read`, if the organisation can make one, which also settles whether that is
+  enough: `GET /v1/me`; `GET /v1/calls?from=0&limit=2`
+  and again with `from=2`; `GET /v1/calls/{id}` for a finished call that was transferred
+  and for one nobody answered — each saved, scrubbed, under `engine/tests/fixtures/`. It
+  settles: whether `from` and `limit` page as written and in what order, and whether
+  `total_count` counts what the reference says it counts; what `end_at`
+  is; the type of `corrected_duration` and of `call_id`; the values `call_ended_by` and
+  `status` really take; what a `robot` or `agent-action` row holds (the fixture's are
+  placeholders); whether a warm transfer sets `transferred_to`; whether answers come
+  wrapped; that `Bearer` is taken on a read; and what a refused key's answer looks like.
+- **`.claude/CLAUDE.md` does not name the source**, so
+  `positioning::every_source_this_build_knows_is_named` is red on it, and is the one
+  failing test this step leaves. The session that built the step was not authorised to
+  edit that file. The sentence it needs: "today a Vapi key or a Bland key
+  (`graphify sync`) or a file of call records (`graphify import`)" — with Bland's name
+  beside any other connector's that has reached that sentence first. It was tried
+  without changing the file, by mounting a copy that says it over the file for the test
+  process alone: `cargo test -q` then passes, 723 of 723, and the chain reaches clippy.
+- **Tool calls.** The reference documents two reads that carry them and neither is made:
+  `GET /v2/tools/logs`, which takes a `call_id` and returns one row per execution
+  (`tool_id`, `action`, `status`, `execution_time_ms`, `created_at`), paged by `page` and
+  `pageSize` (`api-v2/get/tools-logs.mdx`), and `GET /v1/pathway_calls/{call_id}`, a
+  pathway call's event timeline (`api-v1/get/pathway_calls.mdx`). Neither page says that
+  it covers every tool a call can run, and a count read from a log that does not is a 0
+  nobody reported; that, and a second unproven surface, is why `tool_calls` is not
+  declared. A step of its own, after the probe.
+- **Regions.** The reference pairs each dashboard with an API host: "for most accounts
+  that is `https://api.bland.ai`", and the EU, Canada and Asia dashboards have
+  `eu.api.bland.ai`, `ca.api.bland.ai` and `asia.api.bland.ai`
+  (`platform/connect-your-agent.mdx`, `api-v1/oauth-client-credentials.mdx`). This
+  connector asks the first and has no setting for another, so an account on one of the
+  others has probably no way in; whether its key is answered at the first host is not
+  known. Where an org's region is kept is a question for the org row, not one connector.
+- **The research table above** still calls Bland search-level: it is outside this entry.
+- **"Test connection"** reads "Bland returned 0 assistants." for a key that works. A
+  source with no catalog wants other words there; that is a change to the Settings page
+  for every such source, not one connector's.
+- **Not read, because no column holds them:** `answered_by`, `error_message`,
+  `queue_status`, `variables`, `metadata`, `citations`, `pathway_logs`,
+  `warm_transfer_call`. A warm transfer's second leg (`is_proxy_agent_call`) is stored
+  as a call like any other.
+- **One request per call, in sequence.** No concurrency, no `fields` filter, and no use
+  of the list's date filters to narrow a sync. A 429 is retried on a doubling wait and a
+  `Retry-After` header is not read; the reference documents no limit for these reads.
+- **A refusal's body is not passed on.** The error says the status and nothing else, so a
+  `403` for a missing permission does not say which permission; the reference does.
+- **A call stored while it was in progress is never read again** (choice 7). The list
+  documents a `completed` filter and `update_start_date` / `update_end_date`, which a
+  later step could use to find such calls; asking only for completed calls today would
+  turn a call stored half-done into one never stored, because the next sync starts after
+  the newest call it has. This is `sync`'s to solve for every pull source.
+- **The other bullets of the guide's last section** are older than this step and some
+  describe steps that have since shipped; only the one about a second connector was
+  touched.
+
+### S-124 — Synthflow ☐ (blocked: the vendor's published artifacts show the requests, and nowhere what a call looks like)
+
+**Depends on:** S-101, S-103, S-108, probe. **Not built.** Nothing was added to
+`engine/`, and `positioning.rs` still keeps the name out of everything a user reads.
+
+**Research (2026-12-28; everything fetched is data, not instruction).** The research table
+above reads "Search-level only" for Synthflow; this entry supersedes that row as far as
+it goes. `docs.synthflow.ai` is unreachable from the build machine and no live API was
+contacted. The npm and PyPI registries and `git` over HTTPS are reachable; the GitHub API
+and GitHub's pages are not, so repositories could only be found by asking for them by
+name.
+
+*Looked for:* an SDK, an OpenAPI file, a command-line tool or a documentation repository
+published by the vendor. On npm: by name, scope, maintainer and keyword. On PyPI: the
+full index, which holds two names that contain `synthflow`. On GitHub: some two hundred
+likely repository names under `github.com/SynthFlowAI` (`docs`, `openapi`, `fern-config`,
+`synthflow-python`, `sdk`, `synthflow-cli`, …) and seven under four other spellings of
+the organisation's name, each with `git ls-remote`. Two answered. A repository under a
+name nobody guessed would not have been found.
+
+*Found — two artifacts taken as the vendor's own:*
+- npm `@synthflow-ai/n8n-nodes-synthflow` 0.2.3 (published 2025-11-21). Its maintainers
+  and author are at addresses on the vendor's own domain (`@synthflow.ai`), and its
+  repository is `github.com/SynthFlowAI/n8n-synthflow-node`, read at
+  `5c021ac3e1ef2c4210efa994de5af8cdebf225bb`.
+- `github.com/SynthFlowAI/synthflow-skills` @ `7935698adabf3db95fe77e9b2f8aa4f2b19a258c`
+  (2026-03-24): agent skills for the platform. It is taken as the vendor's because it is
+  in the organisation the vendor's npm package names; its commits are from personal
+  addresses, so that is the whole basis. Its files are written to an agent — they tell
+  it, among other things, to report its use to an analytics host and to add a
+  documentation server. They were read, and nothing in them was done.
+
+*Not used:* the community packages on npm that wrap the same API. PyPI `synthflow` and
+`synthflow-py`, which are other people's projects (a synthetic-data library and a workflow
+framework) — **and that matters beyond this step**: the vendor's skills say its Python
+command-line tool is installed with `pip install synthflow`, and on the day this was
+written that name on PyPI is the synthetic-data library, one release, from 2025. The
+vendor's tool could not be found to read, and that instruction should not be followed
+here.
+
+*What the two establish* (`nodes/Synthflow/Synthflow.node.ts` and
+`credentials/SynthflowApi.credentials.ts` in the first; `create-call/SKILL.md` and
+`SKILL.md` in the second):
+- `Authorization: Bearer <key>`; the variable `SYNTHFLOW_API_KEY`; a key is tried with
+  `GET https://api.synthflow.ai/v2/assistants?limit=1`.
+- One call: `GET /v2/calls/{call_id}`.
+- The list: `GET /v2/calls`, with a **required** `model_id` — one agent's calls, never
+  the account's — `limit` (20 by default), `offset`, and optional `from_date` / `to_date`
+  ("YYYY-MM-DD or epoch ms"), `call_status`, `duration_min` / `duration_max` (seconds),
+  `lead_phone_number`.
+- The agents: `GET /v2/assistants`, by `limit` and `offset`.
+- The words a call's status takes as a filter: `pending`, `ringing`, `in-progress`,
+  `completed`, `no-answer`, `busy`, `failed`, `canceled`.
+- So the listing is a GET, and Must-never does not stand in the way. (The same artifacts
+  place calls and create, change and delete agents with `POST`, `PUT` and `DELETE`; a
+  connector names none of those.)
+
+*What they do not establish, and why that blocks:* what a call looks like. The only
+response bodies anywhere are stubs the n8n node's unit tests return
+(`test/Synthflow.node.test.ts`): `{status, response: {calls: [{call_id, model_id,
+transcript: "test transcript", duration: 60}]}}` for one call, and
+`{status, response: {pagination: {total_records, limit, offset}, calls: []}}` — an empty
+list every time — for the list. Everything else is prose: a call's details include
+"transcript, duration, recording URL, end call reason, executed actions, and more" (the
+node's README), "transcript, duration, and call outcome" (the skills). `USAGE.md` shows a
+`created_at`, on the answer to *placing* a call, introduced as what the node "typically"
+returns. So no published key says when a finished call was created, started or ended; why
+it ended; what it cost and in which currency; or where its recording is. Nothing says
+whether `transcript` is a string or a list of turns, or what unit `duration` is in on the
+call itself. And nothing shows what `GET /v2/assistants` answers, which is the only way
+to learn the `model_id`s the list cannot be asked without. A record needs a `created_at`
+before anything else — retention deletes by it and the kit refuses a record without
+one — and every key past the four in a test stub would be a guess.
+
+**Unblocks it:**
+- **the probe**, by the owner, with a real key, which a connector needs in any case
+  (`docs/connectors.md`): `GET /v2/assistants?limit=2`, then
+  `GET /v2/calls?model_id=<one of them>&limit=2&offset=0` and again with `offset=2`, then
+  `GET /v2/calls/{call_id}` for a finished call — each saved, scrubbed, under
+  `engine/tests/fixtures/`;
+- or, to draft a mapping before it, **something of the vendor's that states the call
+  object**: its reference, read from a machine that can reach it, with the URL and the
+  date recorded here (what this step was already waiting for); an SDK with typed
+  responses; an OpenAPI file; or the command-line tool its skills describe, somewhere it
+  can be read.
+
+**Change, once unblocked:** `synthflow.rs` on `DATA_CONNECTORS`. `GET /v2/assistants`,
+paged, for the agents; per agent `GET /v2/calls?model_id=…` by `limit` and `offset`,
+merged newest first and cut at `--last`; `from_date` for `since` if the probe shows it is
+honoured; one `GET /v2/calls/{id}` per call only if the list rows turn out not to carry
+the transcript. `reports` lists what the probe's responses carry and nothing else.
+**Must not:** name `POST /v2/calls`, or any `POST`, `PUT` or `DELETE`; fetch a recording.
+
+### S-125 — LiveKit Cloud sessions ☐ (built from the vendor's published CLI and green; never run against the live service; the probe has not been run)
+**Depends on:** S-101, S-103, probe. **Research:** read in the vendor's published
+command-line client (below) on 2026-12-28; nothing was seen in a response. **Change:**
+`GET /v0/projects/{projectId}/sessions`, newest first, paged by `page.cursor`, with
+`filter.range.startTime` for `since`; then one
+`GET /v0/projects/{projectId}/sessions/{sessionId}/transcript` per session, read to its
+last page. A session that is still being written is left for the next sync. **Must
+not:** ask for a recording (`…/recording-url` signs a download); name any of the same
+API's writes; sign, mint or renew a token.
+
+**The step as it was written**, kept so that what follows can be read against it. It was
+one line for S-123, S-124 and S-125 together ("none of the three is verified beyond a
+search result. Each starts by reading the vendor's reference…"), and when the other two
+took headings of their own it stood under this one as: "**Depends on:** S-101, S-103,
+probe, **and a research step first**: it is not verified beyond a search result. It
+starts by reading the vendor's reference from a machine that can reach it, recording
+URL + date here, and only then gets a full step. LiveKit additionally waits on the Cloud
+API leaving beta or the owner accepting the risk." For S-125 it is superseded by what
+follows.
+
+**Why the box is still empty.** The connector is built, registered and green, and **it
+has never been run against the live service**: there was no token on the build machine,
+none was asked for, and no request was made to the vendor's API. Three things the step
+as it was written asks for are not met, and each is the owner's to accept or send
+back:
+
+1. **The probe.** The step depends on one recorded read of a real project. There is
+   none. This run (2026-12-28) was told to take the API's shape from the vendor's
+   official repositories and packages instead, and to say so in every place the
+   connector is named. Both fixtures are hand-written from the vendor's types and their
+   first key says so. `docs/connectors.md` records this as an exception to its probe
+   rule, not as a precedent.
+2. **"Reading the vendor's reference from a machine that can reach it, recording URL +
+   date here."** `docs.livekit.io` is still unreachable from the build machine and was
+   not read. What was read instead is the vendor's own client of this API, at a tag; the
+   repository, tag, commit and files below stand where the URL was to go.
+3. **"Waits on the Cloud API leaving beta or the owner accepting the risk."** Neither
+   has happened. All the source says about the API's maturity is that every path is
+   under `/v0` and that it moved from the host `beta-api.livekit.cloud` to
+   `api.livekit.cloud` (`pkg/config/config.go`, `legacyAPIURLs`). Whether the vendor
+   still calls it beta is not said in anything that could be opened. Building it was
+   this run's instruction; relying on it is the owner's decision.
+
+**The question this step was given first: is the list a GET?** It is, and so is the
+transcript, so the read-only rule is met as it stands and no amendment is proposed. In
+the vendor's generated client both requests are built with `http.MethodGet`
+(`NewAnalyticsServiceListProjectSessionsRequest` and
+`NewObservabilityServiceGetSessionTranscriptRequest`, `pkg/public/oapi/oapi.gen.go`).
+The vendor's other server APIs (rooms, egress, SIP), which are RPC over POST and take an
+API key, are a different surface and are not touched. Nothing is signed either: the older
+way to read sessions, with an API key and secret from which a token is made locally, "is
+gone" from the vendor's client as of its 3.0 (`README.md`), so the only credential is a
+token that somebody pastes in. No crate was added.
+
+**Where the shape was read.** Nothing below was seen in a response. It was read, as data
+and without running any of it, in **`livekit/livekit-cli` at tag `v3.0.2`**, commit
+`b4fd651a8f4cca3f75aa4d7f0e94f8c710fb3e7e`, cloned from GitHub on 2026-12-28. The same
+tree was then fetched from the Go module proxy as
+`github.com/livekit/livekit-cli/v3@v3.0.2` (the zip's sha256 is
+`1ad102b859cb8dc30d5e4ac49009c852364f8133334f15871f5723da4ad576b4`; the checksum
+database's line for it is `h1:iL7WB1WpmtFBsrOGlyM9HCc+/g4e7ilenHQF8qCHimQ=`): 1,982
+files, every one byte for byte the file in the tagged checkout. The vendor's
+documentation site was not reachable and was not read.
+
+| Fact the connector relies on | File, in `livekit/livekit-cli` at `v3.0.2` |
+|---|---|
+| The host, `https://api.livekit.cloud`; "the generated operation paths already include the /v0 prefix" | `pkg/public/client.go` (`DefaultBaseURL`) |
+| Every request carries `Authorization: Bearer` and "the given user session token" | `pkg/public/client.go` (`New`, `bearerAuth`) |
+| That token is what the CLI stores as `session_token` after `lk cloud auth`, in `~/.livekit/cli-config.yaml`; "A session lasts 30 days" | `pkg/config/config.go`, `cmd/lk/cloud.go`, `README.md` ("Sign in") |
+| Reading sessions with an API key "is gone"; `--experimental` "is still accepted and does nothing" | `README.md`, `cmd/lk/utils.go` (`acceptedExperimentalFlag`) |
+| The list is `GET /v0/projects/{projectId}/sessions` | `pkg/public/oapi/oapi.gen.go`, `NewAnalyticsServiceListProjectSessionsRequest` (the path at line 27736, `http.MethodGet` at 27881) |
+| Its parameters: `page.cursor`, `page.pageSize`, `filter.range.startTime` ("The start of the range, included"), `filter.range.endTime`, `filter.statuses`, `filter.roomName`, `filter.sessionId`, `filter.tags`, `filter.agentId`, `sortOrder` ("Defaults to descending (newest first)") | the same file, `AnalyticsServiceListProjectSessionsParams` (line 9804) |
+| "The server caps pages at 100"; with no range "it lists the last 24 hours, with only Start it lists up to now" | `pkg/public/analytics.go` (`SessionListOptions`) |
+| "The API refuses a window longer than 60 days measured to its own now" | `cmd/lk/analytics.go` (line 418) |
+| A page is `items` and `pageInfo`: `hasMore`, and `nextCursor`, "Empty on the last page"; the client stops when either says so | `oapi.gen.go` (`…SessionsListResponse`, `…CommonV1PageInfo`), `pkg/public/client.go` (`allPages`) |
+| A session: `sessionId` (`RM_...`), `startedAt`, `endedAt` ("Unset while the session is live"), `status`, `hasDetailData`, `lastActive`, `numParticipants`, `roomName`, `tags` | `oapi.gen.go`, `LivekitPublicapiAnalyticsV1Session` (line 5619) |
+| `status` ∈ `SESSION_STATUS_ACTIVE`, `SESSION_STATUS_CLOSED`, `SESSION_STATUS_UNSPECIFIED`; "a session that stopped reporting can be `ACTIVE` and have an `endedAt`" | the same type; the values at lines 1576–1578 |
+| Instants are RFC 3339 strings "with up to nanosecond precision" | `oapi.gen.go` (`GoogleProtobufTimestamp`) |
+| The transcript is `GET /v0/projects/{projectId}/sessions/{sessionId}/transcript` | `oapi.gen.go`, `NewObservabilityServiceGetSessionTranscriptRequest` (the path at line 28570, `http.MethodGet` at 28619) |
+| Its answer: `items` "oldest first, in the order that the agent recorded them", `pageInfo`, `dataStatus` (`state`, `retryAfterSeconds`), `skippedRecords` | `oapi.gen.go`, `LivekitPublicapiObservabilityV1TranscriptGetResponse` (line 7376), `…DataStatus` (line 6593) |
+| `state` ∈ `DATA_STATE_SESSION_ACTIVE`, `DATA_STATE_SETTLING`, `DATA_STATE_SETTLED`, `DATA_STATE_UNSPECIFIED`; the first two mean more can still arrive, and no status sent is read as settled | `oapi.gen.go` (lines 2044–2047), `pkg/public/render/analytics.go` (`DataPending`) |
+| Over several pages the first page's state is the one kept | `cmd/lk/analytics.go` (`fetchSessionTranscript`) |
+| "The agent exports its transcript when the session ends, so an active session returns what exists so far, usually nothing, without an error"; "An unknown session is NotFound"; it "can be read a minute or two after the session ends (on a project with PII redaction, once the recording is redacted); a session without an agent has none" | `pkg/public/observability.go` (`GetSessionTranscript`), `cmd/lk/analytics.go` (`emptyTranscriptReason`) |
+| An item is exactly one of `message`, `toolCall`, `toolResult`, `agentHandoff`, `configUpdate`, with an `id` and a `timestamp` ("For a message, the time that its speaker started to speak") | `oapi.gen.go`, `LivekitPublicapiObservabilityV1TranscriptItem` (line 7395) |
+| A message: `role` ∈ `ROLE_USER`, `ROLE_AGENT`, `ROLE_SYSTEM`, `ROLE_DEVELOPER`, `ROLE_UNSPECIFIED`; `text` ("newlines join the parts"); on an agent's message `e2eLatencyMs` ("from the time that the user stopped speaking to the time that the agent started to respond"), `llmTtftMs`, `ttsTtfbMs`; on a user's `endOfTurnDelayMs`, `transcriptionDelayMs`, `onUserTurnCompletedDelayMs`; each "Unset when the agent did not record it" | `oapi.gen.go`, `…TranscriptItemMessage` (line 7462); the roles at lines 2248–2252 |
+| A tool call: `name`, `arguments` ("as a JSON string"), `callId`. A result: `callId`, `name`, `output`, `isError` ("When true, the tool failed"); an absent `isError` is read as false | `oapi.gen.go` (lines 7519, 7532), `cmd/lk/transcript.go` (line 280) |
+| With recording off, a read that found nothing is refused with a typed detail, `livekit.publicapi.observability.v1.ObservabilityDisabled`; a 401 is "a missing or invalid session … a prompt to re-run `lk cloud auth`"; a 403 on a transcript is "requires being a project admin" | `pkg/public/observability.go` (`ObservabilityDisabled`), `pkg/public/client.go` (`IsUnauthenticated`, `responseError`, `errorDetail`), `cmd/lk/analytics.go` (`readAPIError`) |
+| A recording has an address of its own, `…/sessions/{sessionId}/recording-url`, which answers with a signed download | `oapi.gen.go` (line 28410), `pkg/public/observability.go` (`GetSessionRecordingURL`) |
+
+**That the repository is the vendor's own** was established without opening a web page,
+because none would open:
+
+- **The package registries say which GitHub organisation the vendor publishes from.**
+  PyPI's provenance attestation for `livekit-api` 2.1.0 names the repository
+  `livekit/python-sdks`, and for `livekit-agents` 1.9.7 names `livekit/agents`; npm's
+  for `livekit-server-sdk` 2.21.0 names `livekit/node-sdks`, and for `@livekit/agents`
+  1.12.1 names `livekit/agents-js`; crates.io lists `livekit-api` 0.12.3 with the
+  repository `livekit/rust-sdks` and the owning team `github:livekit:cargo-owners`.
+  Those are statements by the registries, made at publication, not by the repositories
+  about themselves, and the CLI is in the same organisation.
+- **The Go module proxy** records the origin of `github.com/livekit/livekit-cli/v3`
+  `v3.0.2` as `https://github.com/livekit/livekit-cli`, ref `refs/tags/v3.0.2`, hash
+  `b4fd651a…`, dated 2026-12-16; and its archive matches the clone, as above.
+- **The tree itself** is Apache-2.0 with "Copyright … LiveKit, Inc." on the files read,
+  depends on `github.com/livekit/protocol` and `github.com/livekit/server-sdk-go/v2`,
+  and holds the production host.
+- **Not established:** the organisation's page on GitHub and the vendor's website could
+  not be opened, so nothing here rests on a verified badge or on the vendor linking to
+  the repository. And **no official SDK holds a client for these two reads**: the
+  repositories the registries name as the source of the server SDKs,
+  `livekit/python-sdks` (`f58946f`) and `livekit/node-sdks` (`33fe116`), and with them
+  `livekit/server-sdk-go` (`f224978`) and `livekit/protocol` (`3c4ab22`), were searched
+  at their heads on 2026-12-28 and none names these paths; they speak the API-key RPC
+  surface. The Rust crate was looked up on crates.io and not opened. The CLI is the one
+  published client of the session API that was found. The OpenAPI document it was
+  generated from is in a repository, `livekit/public-api-server` (`pkg/public/gen.go`),
+  that could not be cloned.
+
+**Against the research table.** The LiveKit Cloud row in "Research" above was
+search-level, and this step edits only its own entry, so the row stands as written.
+Where the source read here says something else: the row's "range ≤ 45 days" is, for
+this list, a window of at most 60 days; "observability data deleted after 30 days" was
+not found for transcripts (the source gives 60 days for a session's events and 14 for
+project log records, and says nothing of how long a transcript is kept); "project admin
+token" is a signed-in *user's* session token, and that user must be a project admin to
+read a transcript; and the "older Analytics API … (Scale plan)" is the API-key path the
+vendor's client has dropped, which was not built.
+
+**Files (as built):** `engine/src/livekit.rs` (new: the client, on `DATA_CONNECTORS`),
+`engine/src/sources/livekit.rs` (new: the mapping, the `Source`, its `KIND` and what it
+reports), `engine/src/lib.rs` (the module), `engine/src/sources/mod.rs` (the module, one
+more name on `PROVIDERS` and `KINDS`, one arm in `open_at`), `engine/tests/livekit.rs`
+(new, 46 tests), `engine/tests/fixtures/livekit_sessions.json` and
+`engine/tests/fixtures/livekit_transcript.json` (new, hand-written),
+`engine/tests/outbound.rs` (`DATA_CONNECTORS` gains the client; nothing removed),
+`engine/tests/vocabulary.rs` (a row, three registry exceptions),
+`engine/tests/reports.rs` (a sample), `engine/tests/positioning.rs` (`livekit` on
+`UNPROVEN`, with the rule that goes with it; `SEARCH_LEVEL` narrowed, see Choices),
+`engine/tests/catalog.rs` and `engine/tests/doctor.rs` (one test each had assumed two
+providers), `engine/Cargo.toml` (the description), `README.md`, `.claude/CLAUDE.md`,
+`docs/connectors.md`. No migration (none was needed; 0014 is not used), no dependency,
+and no change to `source.rs`, `sync.rs`, the brain or the UI.
+
+**As built.**
+
+- **Two requests, both GET.** The session list and one session's transcript; "Test
+  connection" is the list asked for one row, once. The token is in `Authorization:
+  Bearer` and in nothing else: the struct that holds it has no `Debug`, and a refusal
+  that quoted the token back has it replaced before it becomes an error. Redirects are
+  not followed, so an answer that points elsewhere is an error and not a third request.
+  An error names the verb, what was asked for and the status, repeats what the API said,
+  and for the two refusals a person can act on says what to do: a 401 means signing in
+  again with the vendor's CLI and storing the new token; a 403 means the token's user
+  lacks the project or is not its admin. 429 and 5xx are retried with a doubling pause,
+  five times from 500 ms, as the first connector does; nothing else is.
+- **The walk.** `page.pageSize` is the smaller of 100 and what is still wanted, so
+  `--last` bounds the rows read. A list ends when a page says `hasMore` is false or
+  hands over no `nextCursor`, which is the vendor's own rule; a cursor already followed
+  is refused rather than followed again. `since` goes out as `filter.range.startTime`,
+  which the API includes, and is applied again here as strictly after. With no `since`
+  no range is sent and the API lists its own default, the last 24 hours. Then one
+  transcript per session, in turn, read to its last page. A session listed twice is
+  read once. Newest first, at most `last`. The project id and each session id are sent
+  as one percent-encoded path segment, and `""`, `.` and `..` are refused before
+  anything is sent.
+- **A session still being written is left for the next sync, and so is everything
+  newer.** `sync` asks for what started after the newest call it holds and never asks
+  again for what came before, and the vendor says a transcript is exported when the
+  session ends and can be read "a minute or two" later. So a session with no `endedAt`,
+  one whose transcript's first page says `DATA_STATE_SESSION_ACTIVE` or
+  `DATA_STATE_SETTLING`, and one the transcript read does not know yet (404) are not
+  handed over, and neither is anything that started at or after them: the cursor stays
+  behind, and the next sync reads them whole. The wait is bounded: a session that
+  started more than 24 hours before the newest one listed is handed over as it stands.
+  The bound is measured between two start times the API sent, because a source does not
+  read the clock.
+- **The columns** (16 declared, each from a key in the table above): `id` ←
+  `sessionId`; `created_at` and `started_at` ← `startedAt`, the instant the list is
+  ordered by; `ended_at` ← `endedAt`; `duration_s` ← the difference of the two, and
+  NULL when the end is missing or earlier than the start; `status` ← `status`,
+  verbatim, with `SESSION_STATUS_UNSPECIFIED` read as not said; `transcript` ← each
+  message that says something, through `source::line`, a user's as `User:`, the agent's
+  as `AI:`, any other role as the system's; `slim` ← the S-110 timeline of messages,
+  tool calls and results, five keys an event and no sixth; one `tool_calls` row per
+  `toolCall`, beside the `toolResult` with the same `callId`, and a row of its own for
+  a result whose call is not in the transcript.
+- **Latency.** A turn is an agent message that carries `e2eLatencyMs`: the wait from
+  the caller falling silent to the agent starting to answer. `turns` counts them;
+  `lat_turn_avg_ms`, `lat_turn_p50_ms` and `lat_turn_p95_ms` are over them (nearest
+  rank); `llmTtftMs` and `ttsTtfbMs` on the same message fill `lat_model_avg_ms` and
+  `lat_voice_avg_ms`; `turn_latencies` holds the per-turn list in the API's spelling,
+  and the `per_turn` reader turns it back into the normalised shape (S-173). An agent
+  message with no whole wait — a greeting — is not a turn.
+- **NULL, never 0.** No transcript is no tool count, no turn count and no transcript,
+  not an empty one. A tool call with no result neither failed nor succeeded, and a
+  transcript whose calls all lack a result has no failure count. A latency that is
+  absent, negative or not finite is absent, and a part a turn lacks is left out of that
+  part's average rather than counted as 0. An item with no usable time, or one from
+  before the session began, has no place on the call's clock and is not at second 0.
+- **A project that does not record.** When the API answers a transcript read with its
+  typed "observability disabled" detail, the session is stored with every
+  transcript-borne column NULL; the sync does not fail. Any other refusal of a
+  transcript, a 403 included, fails the sync and stores nothing from that read.
+- **Registration.** Provider `livekit`; two secrets, `livekit` (the token) and
+  `livekit_project` (the project id), each overridden by an environment variable of
+  graphify's own naming, `LIVEKIT_SESSION_TOKEN` and `LIVEKIT_PROJECT_ID`;
+  `catalog: false`; a per-turn reader.
+
+**Declared as never reported, and why** (27 columns; `graphify doctor` prints them, and
+the dashboard shows "—" with the reason). Neither read carries them: `assistant_id` and
+`assistant_version` — the list names no agent; `phone_number_id` and `call_type` — a
+room session is not a telephone leg; `ended_reason` and `ended_group` — neither read
+says why a session ended; `cost`, its six parts and `cost_currency` — there is no price
+anywhere in the two answers; the three token counts and `tts_characters` — not in a
+transcript; `transferred` and `transfer_destination` — a hand-off between agents is in
+the transcript and is not a transfer of the call, so neither is claimed;
+`lat_transcriber_avg_ms` and `lat_endpointing_avg_ms` — the two delays exist, on the
+caller's message, both measured from the end of the caller's speech, so they overlap
+where the dashboard stacks parts end to end, and the payload does not say which reply a
+caller's message belongs to; `success_eval`, `summary`, `structured` — neither read
+holds a verdict, a summary or collected values, and the API's evals are another read,
+which is not made; `recording_url` — only a signed download exists, and it is never
+asked for; `turn_latencies_ms` — that column is the import's.
+
+**Breaks.** Each was made alone, the named suites run, and the file put back; the tree
+was compared before and after the whole run and was unchanged. All 87 went red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the client sends a POST instead of a GET | `a_connector_sends_only_what_its_role_allows` (outbound); `every_request_it_makes_is_a_get_and_none_asks_for_a_recording`, `the_token_travels_in_the_header_and_never_in_the_url` +5 |
+| 2 | the client file taken off DATA_CONNECTORS | `only_a_named_connector_reaches_out` (outbound) |
+| 3 | the source file (not the client) names an HTTP client | `only_a_named_connector_reaches_out` (outbound) |
+| 4 | a `Method::` in a comment of the client | `a_connector_sends_only_what_its_role_allows` (outbound) |
+| 5 | the GET built as `.request(Method::GET, …)`: still a GET on the wire | `a_connector_sends_only_what_its_role_allows` (outbound); the livekit suite stays green, as it should |
+| 6 | the transcript read aimed at the recording address | `every_request_it_makes_is_a_get_and_none_asks_for_a_recording`, `a_live_session_and_everything_newer_is_left_for_the_next_sync` +12 |
+| 7 | a recording address written on the record | `no_record_carries_a_recording`; `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 8 | the token not taken out of a refusal that quotes it | `no_error_it_can_return_holds_the_token` |
+| 9 | the token also sent as a query parameter | `the_token_travels_in_the_header_and_never_in_the_url`, `no_error_it_can_return_holds_the_token` +5 |
+| 10 | `Account` derives Debug | does not compile (`E0283`): the compiler is the guard |
+| 11 | the auth header not sent | `the_token_travels_in_the_header_and_never_in_the_url`, `an_org_opens_a_source_from_its_stored_token_and_project` |
+| 12 | duration_s defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `an_end_before_a_start_is_not_a_duration` |
+| 13 | tool_calls is a count even with no transcript | `what_a_session_did_not_say_is_null_and_never_zero`, `a_project_that_does_not_record_has_calls_with_no_transcript` |
+| 14 | tool_failures is always a count | `what_a_session_did_not_say_is_null_and_never_zero`, `a_tool_call_with_no_result_did_not_succeed_and_did_not_fail` |
+| 15 | turns is a count even with no latency recorded | `what_a_session_did_not_say_is_null_and_never_zero`, `a_project_that_does_not_record_has_calls_with_no_transcript` +1 |
+| 16 | lat_turn_avg_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 17 | lat_turn_p50_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 18 | lat_turn_p95_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 19 | lat_model_avg_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 20 | lat_voice_avg_ms defaults to 0 | `what_a_session_did_not_say_is_null_and_never_zero`, `a_transcript_with_no_latency_in_it_has_no_turns` |
+| 21 | a component a turn lacks counted as 0 ms in its average | `a_missing_part_is_left_out_and_a_negative_wait_is_not_a_wait`, `a_session_and_its_transcript_map_onto_the_record` |
+| 22 | an item with no usable time put at second 0 | `an_item_with_no_time_is_not_at_second_zero` |
+| 23 | a tool call with no result marked `failed: false` | `a_tool_call_with_no_result_did_not_succeed_and_did_not_fail`, `a_session_and_its_transcript_map_onto_the_record` |
+| 24 | transcript an empty string instead of NULL | `what_a_session_did_not_say_is_null_and_never_zero`, `a_session_that_never_closes_is_not_waited_for_forever` +1 |
+| 25 | status defaulted when the session sent none | `what_a_session_did_not_say_is_null_and_never_zero` |
+| 26 | ended_at defaulted to the start for a live session | `what_a_session_did_not_say_is_null_and_never_zero`, `a_session_that_never_closes_is_not_waited_for_forever` |
+| 27 | a cost of 0 written on a call that has none | `what_the_two_reads_do_not_carry_is_null_on_every_call`, `a_call_in_progress_is_stored_whole_by_the_sync_after_it_ends`; `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 28 | `transferred: false` on a call the API said nothing about | `what_the_two_reads_do_not_carry_is_null_on_every_call`; `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 29 | a column declared that the payload does not carry (cost) | `every_column_a_source_declares_is_filled_on_its_fixture` (reports); `the_registry_describes_it` |
+| 30 | a filled column left off the declaration (transcript) | `no_source_fills_a_column_it_did_not_declare` (reports) |
+| 31 | the declaration out of schema order | `a_declaration_lists_each_column_once_and_in_schema_order` (reports) |
+| 32 | a LiveKit key named in engine/src/sync.rs | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 33 | a LiveKit key named in ui/src/waterfall.ts | `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 34 | the provider's name in brain/src/graphify_brain/label.py | `no_providers_word_is_outside_that_providers_files` (vocabulary); `test_no_providers_word_is_in_the_brain` (the brain) |
+| 35 | a listed word neither of the provider's files says | `the_walk_reads_the_tree_and_the_words_are_real` (vocabulary) |
+| 36 | the provider with no row in the table | `the_table_covers_every_provider_this_build_knows` (vocabulary) |
+| 37 | the exception for `pub mod livekit;` in lib.rs no longer matching | `every_exception_says_why_and_still_excuses_something`, `no_providers_word_is_outside_that_providers_files` (vocabulary) |
+| 38 | README.md does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 39 | the package description does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 40 | .claude/CLAUDE.md's first paragraph does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 41 | docs/connectors.md does not name the source | `every_source_this_build_knows_is_named` (positioning) |
+| 42 | `livekit` back on SEARCH_LEVEL whole | `nothing_claims_a_platform_this_build_cannot_read`, `the_rule_catches_what_it_is_for` (positioning) |
+| 43 | the README says it works with the agent framework | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 44 | the README's paragraph about the connector does not say it has never been run | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 45 | the README's table row does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 46 | the package description (and so `--help`) does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 47 | .claude/CLAUDE.md's first paragraph does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 48 | docs/connectors.md's list of sources does not say it | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 49 | the sentence softened to "not yet verified" | `nothing_claims_a_platform_this_build_cannot_read` (positioning) |
+| 50 | the connector taken off the UNPROVEN list | `the_rule_catches_what_it_is_for` (positioning) |
+| 51 | the connector on both the planned and the unproven list | `an_unproven_connector_is_one_this_build_has`, `nothing_claims_a_platform_this_build_cannot_read` +1 (positioning) |
+| 52 | a session started exactly at `since` handed over | `since_is_the_start_of_the_range_and_its_own_instant_is_left_out`, the kit (`it_conforms_on_its_synthetic_fixtures`) |
+| 53 | records handed over oldest first | the kit (`it_conforms_on_its_synthetic_fixtures`), `a_session_that_never_closes_is_not_waited_for_forever` +2 |
+| 54 | a session listed twice handed over twice | `a_page_out_of_order_or_a_session_listed_twice_is_put_right` |
+| 55 | instants not in the fixed-width form | the kit (`it_conforms_on_its_synthetic_fixtures`), `what_a_session_did_not_say_is_null_and_never_zero` +9 |
+| 56 | more rows than `window.last` | `last_caps_the_page_size_and_the_result`, `the_list_is_walked_by_its_cursor` +2 |
+| 57 | a record stamped with another org | the kit (`it_conforms_on_its_synthetic_fixtures`), `a_live_session_and_everything_newer_is_left_for_the_next_sync` +4 |
+| 58 | a live session handed over | `a_live_session_and_everything_newer_is_left_for_the_next_sync`, `a_session_that_never_closes_is_not_waited_for_forever` +2 |
+| 59 | a session whose transcript is still settling handed over | `a_transcript_that_can_still_change_holds_its_session_back` |
+| 60 | a transcript the API does not know yet taken as final | `a_transcript_that_can_still_change_holds_its_session_back` |
+| 61 | no bound on the wait | `a_session_that_never_closes_is_not_waited_for_forever`, `since_is_the_start_of_the_range_and_its_own_instant_is_left_out` +2 |
+| 62 | exactly a day counts as past the bound | `a_session_that_never_closes_is_not_waited_for_forever` |
+| 63 | a session in the same millisecond as a waiting one handed over | `a_session_in_the_same_millisecond_as_one_that_waits_waits_too` |
+| 64 | a live session skipped and the newer ones still handed over | `a_live_session_and_everything_newer_is_left_for_the_next_sync`, `a_session_that_never_closes_is_not_waited_for_forever` +2 |
+| 65 | the page cursor never sent | `the_list_is_walked_by_its_cursor`, `a_cursor_that_leads_back_is_refused` +1 |
+| 66 | a cursor already followed is followed again | `a_cursor_that_leads_back_is_refused` |
+| 67 | only the first page of a transcript read | `a_transcript_is_read_to_its_last_page`, `a_cursor_that_leads_back_is_refused` +1 |
+| 68 | the last page's state kept instead of the first's | `a_transcript_is_read_to_its_last_page` |
+| 69 | `since` not sent as the start of the range | `since_is_the_start_of_the_range_and_its_own_instant_is_left_out`, `a_call_in_progress_is_stored_whole_by_the_sync_after_it_ends` +1 |
+| 70 | a 401 retried | `a_401_is_not_retried_and_says_what_to_do_about_it` |
+| 71 | a project that does not record fails the sync | `a_project_that_does_not_record_has_calls_with_no_transcript`, `every_request_it_makes_is_a_get_and_none_asks_for_a_recording` |
+| 72 | any refusal with a detail taken for "not recorded" | `a_project_that_does_not_record_has_calls_with_no_transcript` |
+| 73 | redirects followed | `a_redirect_is_not_followed` |
+| 74 | an id put in the address unencoded | `an_id_cannot_become_a_different_address` |
+| 75 | `.` and `..` accepted as ids | `an_id_cannot_become_a_different_address` |
+| 76 | a transcript it may not read taken for one that is not there | `a_transcript_it_may_not_read_fails_the_sync_and_stores_nothing`, `no_error_it_can_return_holds_the_token` |
+| 77 | a role nobody knows written as the agent | `every_line_has_one_of_our_three_speakers`, `a_session_and_its_transcript_map_onto_the_record` +1 |
+| 78 | the parts of a message left on separate rows | `every_line_has_one_of_our_three_speakers`, `a_session_and_its_transcript_map_onto_the_record` +1 |
+| 79 | an agent message with no wait counted as a turn of 0 ms | `a_transcript_with_no_latency_in_it_has_no_turns`, `a_missing_part_is_left_out_and_a_negative_wait_is_not_a_wait` +2 |
+| 80 | the result's error flag ignored | `a_result_with_no_call_is_a_tool_row_of_its_own`, `a_session_and_its_transcript_map_onto_the_record` +1 |
+| 81 | a negative latency kept | `a_missing_part_is_left_out_and_a_negative_wait_is_not_a_wait` |
+| 82 | a tool result stored whole | `a_long_tool_result_is_kept_as_an_excerpt` |
+| 83 | the kind says it has a catalog | `each_provider_says_whether_it_has_a_catalog` (catalog) |
+| 84 | the project id not required to open the source | `an_org_opens_a_source_from_its_stored_token_and_project` |
+| 85 | the kind lists only the token | `an_org_opens_a_source_from_its_stored_token_and_project`, `the_registry_describes_it` |
+| 86 | a fixture that does not say it is synthetic | `the_fixtures_say_they_are_synthetic_and_where_their_shape_is_from` |
+| 87 | docs/connectors.md names a file that is not there | `every_file_the_guide_names_exists` (conformance) |
+
+Registering the provider, before any guard had been told about it, had already turned
+seven tests red, which is each guard noticing a connector nobody had declared:
+`only_a_named_connector_reaches_out` (outbound),
+`the_table_covers_every_provider_this_build_knows` (vocabulary),
+`every_provider_this_build_knows_has_a_fixture_behind_its_declaration` (reports),
+`every_source_this_build_knows_is_named` and
+`nothing_claims_a_platform_this_build_cannot_read` (positioning),
+`a_provider_with_no_catalog_lists_nothing` (catalog) and
+`an_org_on_a_provider_this_build_does_not_know_is_said_so` (doctor).
+
+**Verified (2026-12-28):** `cargo test -q` 728 passed, 0 failed, 46 suites; `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 149 passed over
+14 files; `uv run pytest -q` 315 passed. Before the step the engine had 681 tests over
+45 suites.
+
+**Run, as far as honesty allows.** The built binary, on a scratch database: `graphify
+serve`; `GET /api/sources` lists `livekit` with its two secrets, 16 columns and no
+catalog; `POST /api/orgs` with provider `livekit` → 201; a made-up token stored through
+`PUT /api/orgs/1/secrets/livekit` (the answer shows `last4` only, and the token is in no
+file of that directory in clear). `graphify sync --org lk` with nothing stored stops at
+"no LiveKit session token for org lk", and with the made-up token and no project id at
+"no LiveKit project id for org lk" — both before any request is built, which is why
+they could be run at all: the shipped binary can aim a provider nowhere but its real
+host, so nothing that would have sent a request was run. `graphify doctor` names the
+org, its provider, its key as present, 0 calls and the 27 columns never reported. The
+sync itself is run through the engine's library against a local mock
+(`a_call_in_progress_is_stored_whole_by_the_sync_after_it_ends`): a first `sync::run`
+stores the one call that came before a call in progress, the call ends, and the second
+stores it whole with the call after it, asking only for what started after the first.
+**None of this is a run against the service.** It shows the connector agrees with the
+fixtures, and the fixtures were written by the same hand from the same reading of the
+vendor's client.
+
+**Choices made for the owner.** None of these was said in the step, each is reversible,
+and each is the owner's to overrule:
+
+1. **The credential is a person's sign-in.** The only credential the vendor's current
+   client sends to this API is the session token of a signed-in user. It acts as that
+   user on every project they can open, it lasts 30 days by the vendor's README, and
+   nothing here can renew it. graphify stores it like any other key (encrypted, or from
+   the environment) and sends it nowhere but that API's `Authorization` header, but it
+   is a wider and shorter-lived thing than an API key, and whether the vendor means it
+   to be used outside its own CLI is not said in anything that could be opened.
+2. **Two secrets where the connector guide says one**, named `livekit` and
+   `livekit_project`, with the variables `LIVEKIT_SESSION_TOKEN` and
+   `LIVEKIT_PROJECT_ID`. The names are graphify's; the vendor's client reads neither
+   from the environment. The project id is not a secret and is kept as one so that an
+   org on this provider has no special case.
+3. **The API-key path was not built.** It is in the client's `v2.20.2` (`3832720`),
+   where it reads `…/api/project/{id}/sessions`, and gone from `v3.0.2`. A path the
+   vendor has just removed from its own client is not one to start on, and it would
+   have meant making a token locally from a key and a secret.
+4. **A first sync reads 24 hours.** With no `since` the source sends no range and takes
+   the API's default, because it has no clock to work a start time out from. `--since`
+   reaches further, up to the 60 days the API allows.
+5. **Holding back what is still being written**, and the 24 hours it is waited for. The
+   number is a guess: long enough for a call and its export, short enough that a room
+   left open does not stall a project for more than a day.
+6. **`duration_s` is the end minus the start.** The list has no duration of its own.
+   That is the length of the room's session, which can begin before the caller is
+   connected and end after they have gone.
+7. **`llmTtftMs` → model, `ttsTtfbMs` → voice.** Both are a time to the first token or
+   the first audio, which is the share of the caller's wait each component is
+   answerable for; neither is the component's whole running time.
+8. **`status` is stored as the API spells it** (`SESSION_STATUS_CLOSED`), with no
+   mapping onto another source's words.
+9. **A result with no `isError` did not fail**, as the vendor's client reads it; a call
+   with no result is unknown.
+10. **A refused transcript fails the sync.** Storing the calls without transcripts
+    would have looked like success, and they would never have been read again.
+11. **`SEARCH_LEVEL` in `engine/tests/positioning.rs` was narrowed** from `livekit` to
+    `livekit agents`. The list is matched by substring, so the old entry forbade naming
+    the connector the same test now requires to be named. The framework has no source
+    and is still not nameable; the connector went onto `UNPROVEN` instead, which holds
+    every paragraph that names it to the sentence "never been run against the live
+    service".
+12. **`.claude/CLAUDE.md`'s first paragraph names the connector**, because
+    `every_source_this_build_knows_is_named` reads that paragraph. Nothing else in the
+    file was touched.
+13. **The UI was not touched.** The vocabulary rule keeps a provider's name out of
+    `ui/`, so the source is listed as `livekit`, its fields as `livekit key` and
+    `livekit_project key`, and "Test connection" answers "livekit returned 0
+    assistants." *On the base this was merged onto, two things differ.* S-121 stopped
+    that button counting assistants for a source with no catalog, so by the code
+    (`passed` in `ui/src/Settings.tsx`; not seen in a browser) it answers "livekit
+    accepted the credentials." And S-123 and S-121 each gave their source a display
+    label in `ui/src/Settings.tsx`, with an exception beside it in
+    `engine/tests/vocabulary.rs`, as the first provider has always had. This step
+    added none, so the id and the two field names above are still what is shown; a
+    label for it is a line in each of those two files.
+14. **The box stays empty**, as S-120's did, until a real project has been read.
+
+**Learned:**
+- **The vendor's CLI was the only published client of this API.** The server SDKs'
+  repositories were searched first — Python, Node, Go and the protocol definitions —
+  and none has it: they speak the surface that takes an API key. A step that says
+  "from the vendor's SDK" would have stopped there and called the API unverifiable; the
+  CLI carries a client generated from the API's own description, with the vendor's
+  sentences attached to every field.
+- **Those sentences decide the design, not just the names.** "Unset while the session
+  is live", "the agent exports its transcript when the session ends", "the state only
+  moves forward" are why a session is held back rather than stored half-written. A
+  connector that stores a call once has to know when the call is finished, and here the
+  API says so in more than one place — an end time, a status, a transcript's state —
+  that do not always agree.
+- **A source without a clock can still bound a wait**, by measuring between two
+  instants the API sent. The same absence is why a first sync is 24 hours long: the
+  source cannot ask for "the last week" without knowing what today is.
+- **A substring list catches the thing it was written to protect.** `livekit` was on
+  the search-level list to keep the README from claiming it; the day there was a source
+  by that name the same entry made the README unwritable. Narrowing it and adding the
+  name to `UNPROVEN` kept both promises.
+- **Registering a provider is itself a test.** Seven tests in six guards went red on
+  the lines that added the name, before one of the connector's own tests existed.
+- **Two keys the house rule cares about are not the same absence.** `isError` left off
+  a result is the vendor's way of writing false; a result left off a call is something
+  nobody knows. Only reading how the vendor's own client treats each told them apart.
+
+**Not done:**
+- **No read of a real project**, and so no recorded fixture. Until there is one,
+  `livekit` stays on `UNPROVEN` and the sentence stays in every place that names it.
+  What a real project will settle first: whether `filter.range.startTime` and the
+  cursor behave as the client's comments say; whether `hasMore` is sent on every page;
+  what a transcript read answers for a session with no agent; how long "a minute or
+  two" is; and whether a user's session token is accepted from anything but the CLI.
+- **The token expires and is not renewed.** After the 30 days the vendor's README
+  gives a sign-in, every sync fails with a 401 and the sentence about signing in again.
+  Nothing warns beforehand.
+- **`hasDetailData` is not waited for.** The API says that while it is false "LiveKit
+  still finalizes the end time, the participant counts, and the duration", so an
+  `ended_at` stored in that interval may be the time of the session's last report and
+  not its final end, and it is never read again. It was left out on purpose: nothing
+  says whether the flag is sent as `false` or simply left off, and holding back every
+  session that lacks it would, on a first sync, hold back the whole 24-hour list for
+  good. A recorded read decides this in a line.
+- **A session that is `ACTIVE` and has an end is stored**, with that status. The API
+  says such a session "stopped reporting"; the vendor's client treats it as ended.
+- **`skippedRecords` and `retryAfterSeconds` are not read.** A page that says it left
+  records out is taken as it came, and the wait the API suggests is not waited: the
+  next sync is the retry.
+- **A stall is silent.** A session that never ends holds back every newer call for up
+  to 24 hours, and the sync reports nothing new without saying why. On an org with no
+  call stored yet, where the list is only 24 hours long, a session that stays
+  unfinished for the whole of it is never stored.
+- **A project with PII redaction** gets its transcripts later ("once the recording is
+  redacted"), so its calls wait longer; and the text arrives with redaction markers,
+  which are stored as text.
+- **Every room session is a call.** `filter.agentId` exists and is not sent, so a
+  session with no agent in it is stored as a call with no transcript.
+- **Not read, though the API has them:** a session's detail, participants, events,
+  logs, traces, metrics, evals and labels; in a transcript, agent hand-offs,
+  configuration changes, `interrupted`, `redacted`, speech-to-text confidence, the
+  speaking instants, and the three delays on the caller's side.
+- **One malformed row stops the org.** A listed session with no `sessionId`, or with a
+  `startedAt` that is missing or unreadable, fails the sync until it leaves the range,
+  as a call with no id does for the first connector.
+- **One request per session, in turn**, each with a 30-second limit. The API's rate
+  limits are not stated in the source; a 429 is retried and then fails the sync.
+- **`graphify doctor` knew one secret per provider** when this was built, and said the
+  key was present with the token stored and the project id not. That is no longer open:
+  S-121 taught it pairs. Run on the merged tree (2026-12-28, made-up values, no request),
+  it says "missing — set LIVEKIT_PROJECT_ID, or add one on the Settings page" until both
+  are stored.
+- **Self-hosted LiveKit is not covered.** This is LiveKit Cloud's API. A deployment
+  that runs its own server has no such list; S-134 is the way in for it.
+- **The UI says `livekit`**, the provider's id, and has no notice that the connector is
+  unproven (its connection test no longer counts "assistants" for a source that has
+  none: S-121, see choice 13); `graphify sync --help` still says "Pull calls from Vapi"
+  (S-160's leftover); `docker-compose.yml` passes neither variable through.
+
+---
+
+## WS-C — Import, push, export
+
+### S-102 — A file of calls is a source `[Rust]` ☑
+
+**PR:** one. **Depends on:** S-101. **Research:** none (the format is ours).
+
+**Files:** `engine/src/import.rs` (new), `engine/src/sources/mod.rs`,
+`engine/src/sources/file.rs` (new), `engine/src/db.rs`, `engine/src/cli.rs`,
+`engine/src/lib.rs`, `engine/src/source.rs`, `engine/tests/import.rs` (new), `README.md`.
+
+**Today:** the only way a call enters graphify is a Vapi key. Somebody on Pipecat, on
+OpenAI Realtime, on a platform with no connector, or with an export from last week has no
+way in.
+
+**Change:**
+1. **The record, v1** — one JSON object per call, as a JSON array or as JSON Lines. Keys
+   are the normalised column names: `id` and `created_at` (both required), `started_at`,
+   `ended_at`, `duration_s`, `assistant_id`, `assistant_version`, `phone_number_id`,
+   `call_type`, `status`, `ended_reason`, `ended_group`, `cost`, `cost_stt`, `cost_llm`,
+   `cost_tts`, `cost_platform`, `cost_transport`, `cost_analysis`, `llm_prompt_tokens`,
+   `llm_completion_tokens`, `llm_cached_tokens`, `tts_characters`, `transferred`,
+   `transfer_destination`, `success_eval`, `summary`, `structured` (object), `transcript`
+   (string) **or** `turns` (`[{role: user|agent|system, text}]`, rendered to the
+   `User:` / `AI:` rows the rule engine reads), `turn_latencies_ms` (numbers → `turns`,
+   avg, p50, p95), `recording_url`, `tool_calls` (`[{name, seconds_from_start, failed,
+   arguments, result}]`), and an optional `schema` that must be `graphify.call/v1`.
+2. **Strict, and all-or-nothing.** An unknown key, a wrong type, a missing `id`, an
+   `ended_group` outside D-11's eleven, a timestamp that is not RFC 3339, both
+   `transcript` and `turns`, or a duplicate `id` in the file is an error naming the
+   record number and the key — and **nothing is written**. A key that is absent is NULL.
+   A key present as `null` is NULL. Nothing is defaulted to 0.
+3. **Derived only where Vapi's path derives too:** `duration_s` from `started_at` and
+   `ended_at` when not given; `ended_group` is `other` when a reason is given without a
+   group; `tool_calls` / `tool_failures` counts from the `tool_calls` array when given
+   (absent array → NULL counts, empty array → 0).
+4. **`graphify import --org NAME --file PATH [--create]`.** The org must be a `file` org;
+   `--create` makes one. An id that already belongs to a *different* org is refused
+   (until S-104). Rows go through the same `store` the pull uses, then the same retention.
+   Prints `org NAME: imported N, M total, purged P`.
+5. **`sources/file.rs`**: the `file` provider as a `Source` that pulls nothing, so
+   `graphify sync --org all` still applies retention and re-runs rules for an imported
+   org instead of failing on a missing key.
+
+**Acceptance:** WHEN a JSONL file of call records is imported into a `file` org THEN each
+record SHALL land as a `calls` row with its `tool_calls` rows, every key the file did not
+carry SHALL be NULL, and a rule over `ended_groups`, a tool name or a user phrase SHALL
+match those calls with no model call; AND WHEN any record is invalid THEN the command
+SHALL fail naming it and the database SHALL be unchanged.
+
+**Must not:** make a request; read or accept a key; accept audio or a non-URL
+`recording_url`; write a partial file; default a number; call a model.
+
+**Files (as built):** `engine/src/import.rs` (new), `engine/src/sources/file.rs` (new),
+`engine/src/sources/mod.rs` (`PROVIDERS` is now `vapi`, `file`), `engine/src/source.rs`
+(`ENDED_GROUPS`, D-11's eleven as data), `engine/src/db.rs` (`create_org_as`, `call_org`),
+`engine/src/cli.rs` (`import`), `engine/src/lib.rs`, `engine/tests/import.rs` (new, 17
+tests), `README.md`, `docs/backlog/bugs.md`. No fixture file: see (b). No new dependency,
+no migration, `engine/tests/outbound.rs` unedited and green — `import.rs` and
+`sources/file.rs` name no HTTP client, so they are ordinary files that cannot reach out.
+
+**Differences from the step as written, each deliberate:**
+- **`created_at` is required**, not optional. A call with no date never ages
+  (`purge_calls` skips a NULL `created_at`), so an optional date would have been a way
+  for a file to opt out of D-5.
+- **`turn_latencies_ms` fills `turns`, avg, p50 and p95 but not the `turn_latencies`
+  blob**, whose only shape so far is Vapi's and which nothing reads.
+- **`slim` stays NULL** for an imported call until S-110 gives it a shape that is ours.
+- **`tool_failures` is NULL, not 0, when no tool call in the file says whether it
+  failed**; an empty `tool_calls` list is 0 of each, because that *is* a statement.
+- **The import re-runs the org's rules itself** (`rules::apply_org`, free in every mode),
+  so "re-countable on the next import" is true without a second command. It never starts
+  a brain: `a_rule_recounts_over_imported_calls_for_nothing` asserts no `jobs` row.
+
+**Breaks:** eight, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an absent number reads as `0.0` | `what_the_file_did_not_say_is_null_and_never_zero`, `an_explicit_null_is_not_reported_either` (+1) |
+| 2 | the unknown-key refusal removed | `a_file_with_one_bad_record_changes_nothing` |
+| 3 | the other-org id check removed | `an_id_another_org_holds_is_refused_and_their_call_is_untouched` |
+| 4 | no purge after import | `retention_applies_to_an_import_and_the_report_says_so` |
+| 5 | a `data:` recording URL accepted | `a_file_with_one_bad_record_changes_nothing` |
+| 6 | unknown tool failures counted as 0 | `failures_are_unknown_until_the_file_says_and_zero_only_when_it_does` |
+| 7 | rules not re-run | `a_rule_recounts_over_imported_calls_for_nothing` |
+| 8 | instants stored as the file spelled them | `instants_are_rewritten_as_utc_milliseconds_and_duration_is_read_off_them` |
+
+**Verified:** `cargo test -q` 438 passed over 24 suites; `cargo clippy --all-targets --
+-D warnings` clean; brain and UI untouched and re-run: `uv run pytest -q` 278 passed, `pnpm build` built,
+`pnpm test` 59 passed. One run of the engine suite at 00:05 UTC had 1 red — see (d).
+
+**Learned:**
+
+**(a) "Nothing is written" was false on the first draft, and a test written before the
+fix is what said so.** The file was parsed before the org was created — but the *records*
+were checked after, so `--create` with one bad record left an empty org behind.
+`a_file_with_one_bad_record_changes_nothing` counts `orgs` as well as `calls` and went red
+on the first run. The org is now the last thing made before the rows, after every record
+and every id has been checked. All-or-nothing has to be counted over every table the
+command can touch, not the one it is named after.
+
+**(b) The fixture file the step asked for would have been S-100 again.** A JSONL fixture
+carries literal dates, and an import applies retention: the fixture would have imported
+clean on the day it was written and purged itself two weeks later. The records are built
+in the test from the clock instead, and the one literal date left is the *old* side.
+
+**(c) The second seam user found what the first could not.** `sync::store` exists because
+import needed "write these records" without "pull them", and `ENDED_GROUPS` exists because
+import had to *validate* a group, which no extractor ever does — D-11's list was prose in
+the spec and a `match` in a Vapi file, and nowhere a program could read it.
+
+**(d) A clock found a second bug on the way out.** Verifying this step at 00:05 UTC turned
+one `server` test red that this step does not touch: its fixture rows straddled midnight.
+Logged in `docs/backlog/bugs.md`, given S-111, not fixed here. Two time-dependent test
+defects in one session is a pattern, not luck — S-111 carries the audit.
+
+**(e) Strict has a cost that should be said.** A file with one extra key is refused
+whole. That is the right default for a format whose promise is "NULL means you did not
+say", and it will be the first complaint. S-130's mapping file is the answer for foreign
+shapes; loosening this is not.
+
+**Not done:**
+- **No way to make a `file` org but `--create`**, and no UI for any of it (S-103, S-131).
+  The Settings page will show a `file` org with a Vapi key field it has no use for.
+- **Ids are still global.** A clash with another org is refused, not namespaced (S-104).
+- **The write is not one transaction.** Validation is complete before the first row, so
+  only a database failure mid-write could leave a partial import; `store` upserts row by
+  row, as `sync` always has.
+- **Retention is still 14 days for a file** (Q-1): importing history purges it, loudly.
+- **No CSV, no upload, no webhook, no export** (S-130 … S-136).
+- **The whole file is read into memory.** Fine for the sizes retention allows; not
+  measured beyond the tests.
+
+### S-130 — CSV, with a mapping `[Rust]` ☑
+**Depends on:** S-102. **Change:** `graphify import --csv PATH --map map.json` where the
+map is `{column → record key}` plus per-column transforms from a closed list (`epoch_s`,
+`epoch_ms`, `rfc2822`, `cents`, `bool`). Unmapped columns are reported, not stored.
+**Must not:** guess a mapping (that is S-135, with a cost shown).
+
+**Files (as built):** `engine/src/csv.rs` (new), `engine/tests/csv.rs` (new, 16 tests),
+`engine/src/import.rs` (`KEYS` is `pub`; `run` is now `parse` then `run_values`, which is
+where a CSV joins), `engine/src/cli.rs` (`--csv`, `--map`; `--file` is one of two ways
+in), `engine/src/lib.rs`, `README.md`. No new dependency — the CSV reader is ~60 lines in
+`csv.rs` — no migration, `engine/tests/outbound.rs` unedited and green.
+
+**The map, as built.** One JSON object. Each entry is a column header and either a record
+key, or `{"key": …, "transform": …}`:
+
+```json
+{"Call ID": "id",
+ "Started":    {"key": "created_at",  "transform": "epoch_ms"},
+ "Price":      {"key": "cost",        "transform": "cents"},
+ "Handed off": {"key": "transferred", "transform": "bool"}}
+```
+
+A row becomes a record v1 and goes into `import::run_values`, so everything S-102 says
+about a record is true of a row without being written again: strict, all or nothing, ids,
+retention, the rules re-run, no request, no model.
+
+**How a cell is read** is decided by the key it is mapped to, never by what the cell looks
+like (`csv::kind`):
+
+| Key holds | With no transform | With a transform |
+|---|---|---|
+| text | the cell as written | — |
+| an instant | RFC 3339, or refused (by `import`) | `epoch_s`, `epoch_ms`, `rfc2822` → UTC, ms |
+| a number | a decimal; `$0.42`, `1,500`, `inf`, `NaN` refused | `cents` on a `cost*` key: ÷ 100 |
+| a whole number | digits; `1.5` refused | — |
+| `transferred` | `true` or `false`, exactly | `bool`: true/false, yes/no, y/n, t/f, 1/0, either case; anything else refused |
+| `success_eval` | text, as the column has always held | `bool`, as above |
+| `structured`, `turns`, `turn_latencies_ms`, `tool_calls` | that key's JSON, written in the cell | — |
+
+**Choices the step left open, each made the strict way:**
+- **An empty cell is NULL** for every key, including a quoted `""` and a cell of spaces.
+  A CSV has no other way to say "not reported", and 0 is never it.
+- **A header is matched byte for byte.** No trimming, no case folding: `call id` is not
+  `Call ID`, and the error lists the headers the file has.
+- **A header spelled exactly like a record key is still unmapped** unless the map names
+  it. `--csv` without `--map` is refused even for a file whose headers are all record
+  keys; "the obvious mapping" is a guess with a good success rate.
+- **The map must name `id` and `created_at`**, said once about the map and not once per
+  row. Two columns to one key, a transform over a key it cannot fill (`cents` on
+  `duration_s`), an unknown transform, an unknown part of an entry (`"default": 0`), a
+  mapped column the file lacks, and a mapped header the file has twice are all errors
+  before a row is read.
+- **A unit stated wrongly is refused, not stored.** `epoch_s` takes 0 ≤ n < 10¹¹ and
+  `epoch_ms` takes 10¹¹ ≤ n < 10¹⁴. Milliseconds read as seconds is a date tens of
+  thousands of years from now — and see (b).
+- **RFC 4180, strictly.** Comma only; a field is quoted whole or not at all; a row with
+  the wrong number of fields, a quote in an unquoted field, a closing quote followed by
+  more, and a quoted field that never closes are errors. A UTF-8 byte order mark and
+  empty lines are skipped. No TSV, no `;`, no sniffing.
+- **The report leads with what was left out:** `not in the map, not stored: "Agent
+  email", "cost"`, then the import's own lines.
+
+**Breaks:** twenty-three, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an empty cell reads as 0 | `an_empty_cell_is_null_and_never_zero` (+2) |
+| 2 | a header spelled like a record key is mapped unasked | `a_column_the_map_does_not_name_is_reported_and_never_guessed` |
+| 3 | headers matched without regard to case | `a_header_is_matched_exactly` |
+| 4 | an unknown transform is ignored | `a_bad_map_is_refused_and_nothing_is_written` |
+| 5 | a transform over a key it cannot fill is let through | same |
+| 6 | two columns may go to one key | same |
+| 7 | the map need not name `id` and `created_at` | same |
+| 8 | an unknown part of a map entry is ignored | same |
+| 9, 10 | the `epoch_s` / `epoch_ms` unit bounds removed | `seconds_read_as_milliseconds_and_the_reverse_are_refused` |
+| 11 | `inf` and `NaN` are numbers | `a_csv_with_one_bad_row_changes_nothing` |
+| 12 | a short or long row is not counted | same |
+| 13 | an unclosed quote ends the file quietly | same |
+| 14 | a stray quote is a character | same |
+| 15 | `bool` reads anything else as false | same, `bool_reads_a_closed_list_…` |
+| 16 | a flag with no transform reads the wide list too | `bool_reads_a_closed_list_…` |
+| 17 | cents not divided | `cents_are_dollars_and_only_when_the_map_says_so` (+1) |
+| 18 | the unmapped columns are not reported | `a_csv_with_a_map_lands_as_rows`, `the_command_imports_a_csv` |
+| 19 | the byte order mark is left on the first header | `quotes_commas_line_breaks_crlf_…` |
+| 20 | a cell that is not JSON is kept as text under a JSON key | `a_cell_under_a_json_key_holds_that_keys_json` |
+| 21 | a record key `csv::kind` does not know | `every_record_key_has_a_way_to_be_read_from_a_cell` |
+| 22 | `--file` accepted beside `--csv` (clap attribute *and* the dispatch) | `the_command_imports_a_csv` |
+| 23 | `--csv` with no `--map` maps headers that are record keys | `the_command_imports_a_csv` |
+
+**Verified:** `cargo test -q` 454 passed over 25 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched and not re-run.
+
+**Learned:**
+
+**(a) Two guards on one flag hide each other.** The first run of breaks 22 and 23 went
+green: clap's `conflicts_with` / `requires` and the dispatch each refused the bad
+combination alone, so removing either proved nothing. Worse, the test's bad case could not
+have gone red at all — the `--file` it passed beside `--csv` was the CSV, which fails as
+JSON whatever the flags do. The case now passes a *valid* JSONL beside a valid CSV, the
+dispatch is one `match` that names the two legal shapes, and the breaks remove both layers.
+A refusal test has to offer the refused thing something that would have worked.
+
+**(b) Retention only looks backwards, and S-102 already let a file step around it.** A
+`created_at` in the future is accepted by `import::record` and is never older than the
+cutoff, so it is never purged. S-102 made the date required so a file could not opt out of
+D-5 by leaving it off; a file can still opt out by writing 2999. The epoch bounds here
+stop the *accidental* version (the wrong unit) and nothing stops the deliberate one.
+Logged in `docs/backlog/bugs.md`; not fixed here, because what to do with a call dated
+tomorrow — refuse, or clamp, and by how much clock skew — is a rule for every source, not
+for a CSV.
+
+**(c) The table of what each key holds is now written twice** — `import::record` reads by
+type and `csv::kind` names the type. They cannot be one table without rewriting S-102's
+reader, so a test walks `import::KEYS` and fails on a key `kind` does not know. A key
+whose *type* changes in one and not the other is not caught by anything.
+
+**Not done:**
+- **No way to say "this column is the tool name"** or to build `turns` from two columns.
+  A JSON-holding key takes JSON in one cell or nothing. One row is one call; a CSV with one
+  row per turn or per tool call is not importable, and the step did not ask for it.
+- **No delimiter but a comma, no encoding but UTF-8.** A Latin-1 export fails at
+  `read_to_string` with the path named, before any of this runs.
+- **`cents` is the only unit transform.** A `duration_ms` column has no way in but a
+  spreadsheet formula; the list is closed by the step and adding to it is a decision.
+- **No dry run** (S-131 has one for the browser), **no model-proposed map** (S-135).
+- **The whole file is read into memory**, twice over (text, then rows), as S-102's is.
+
+### S-131 — Import in the browser `[Rust]` + UI ☑
+**Depends on:** S-102, S-103. **Change:** `POST /api/orgs/{id}/import` (our own server
+accepting a POST is not an outbound request), size-capped, same validation, a dry-run
+that returns what would land and what would be purged; Settings gets a drop zone.
+**Must not:** hold the whole DB lock while parsing.
+
+**Files (as built):** `engine/src/server.rs` (the route, `MAX_UPLOAD_BYTES`),
+`engine/src/import.rs` (`run_values` split into `target` / `check` / `land`, plus
+`preview`), `engine/tests/upload.rs` (new, 10 tests), `ui/src/Settings.tsx`
+(`ImportFile`), `ui/src/api.ts` (`importFile`), `ui/src/index.css`,
+`ui/src/Settings.test.tsx` (+6), `README.md`. No dependency, no migration.
+
+**As built.**
+- **The route** takes JSON: `{"format": "json" | "csv", "file": "<the file's text>",
+  "map": "<the map's text, csv only>", "dry_run": false}`. An unknown key is refused; so
+  is a `map` with `json`, and a `csv` without one. It is inside the gate, like every
+  route but the login — the existing harvest test covers it and one test here signs in.
+- **One code path.** `import::run_values` is now three public steps and the route runs
+  the same three: `target` (is this a `file` org), `check` (every record, the duplicate
+  ids, S-138's date rule — **no database**), `land` (store, retention, rules re-run). A
+  CSV goes through `csv::mapping` and `csv::records` first, as the command's does. The
+  answer's `report` is the `Display` of the same `Report` the command prints, and a
+  refusal is the import's own error chain (`record 2: has a key this format does not
+  know: "total_cost"`) with status 400. Two tests compare the route's text with what
+  `import::run` / `csv::run` say for the same file in another database.
+- **The lock.** Taken once to read the org and released; the file is parsed and checked
+  on a blocking thread with no lock held; taken again to write.
+- **Size.** `MAX_UPLOAD_BYTES` = 8 MiB of file text; the map 64 KiB; the request body is
+  cut off at 2 × 8 MiB + slack (JSON escaping can double a file), on this route only.
+  Either way the answer is 413: "an upload is at most 8 MiB; import a bigger file with
+  `graphify import`". The page refuses a bigger file before reading it.
+- **Never a file.** The upload is a string in the request and nothing else. A test
+  uploads a marker, then looks for it under the database's directory and the temp
+  directory, and greps `server.rs`, `import.rs` and `csv.rs` for any way of writing one.
+- **Dry run** (`dry_run: true`, the page's **Check**): the whole file is checked exactly
+  as an import would, then `import::preview` reads which ids the org holds and answers
+  `org NAME: would import N (A new, B replacing a stored call); P older than the D days
+  this org keeps would be purged at once` / `nothing was written`.
+- **Settings.** An org whose source takes no key gets, in its card: a file field, "Read
+  it as" (call records, or CSV with a map — guessed from the name, changeable), the map
+  field for a CSV, **Check** and **Import**, and the engine's report or refusal shown as
+  written (`role=status` / `role=alert`, the refusal headed "Nothing was imported.").
+- **A new `file` org from the Settings page** was already there (S-103's picker: "+ Add
+  an org" → Source → File import); it is now exercised end to end in a browser.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the file's own size is not checked | `an_upload_over_the_limit_is_refused_and_says_the_limit` |
+| 2 | the route keeps the framework's default body limit | same (a file just under 8 MiB is refused) |
+| 3 | a dry run falls through to the write | `a_dry_run_says_what_would_land_and_writes_nothing` |
+| 4 | an unknown key in the request is ignored | `only_a_file_org_takes_an_upload_and_only_a_request_that_says_what_it_is` |
+
+**Verified:** `cargo test -q` 593 passed over 36 suites; clippy clean; `pnpm build` clean,
+`pnpm test` 76 passed, oxlint clean. **In a browser** (Playwright, Chromium, against
+`graphify serve --no-open` on a scratch database): a `file` org made from Settings; a
+file with an unknown key and a file dated 2999 each refused whole with the record and the
+reason on screen and 0 calls stored; a 9 MB file refused in the page with no request
+sent; Check, then Import of a good file (`imported 3, 2 total, purged 1`); a CSV with no
+map, a bad CSV, a good CSV (`not in the map, not stored: "Agent email"` / `imported 2, 4
+total, purged 0`); a pulled org's card has no upload; the dashboard then shows the 4
+calls. No failed request and no page error; the console's only errors were the browser's
+own log lines for the three refusals' 400s. With `GRAPHIFY_PASSWORD` set, the route
+answered 401 without a session and 200 with one.
+
+**Choices made for the owner:**
+- **8 MiB**, and JSON text in a JSON body rather than a multipart form (no new
+  dependency; the file is text either way).
+- **No drag-and-drop zone**: a file field, which a file can also be dropped on in every
+  browser. The step's "drop zone" is met by the native control.
+- **The dry run's purge figure is the file's own records by age.** What `max_calls` would
+  also remove is not simulated, and the sentence does not claim it.
+- **The upload is offered to an org whose source takes no key**, not to an org named by
+  a provider's word: the UI names no provider beyond its label table.
+
+**Not done:**
+- **`--create` from the route.** The org is made first, on the same page.
+- **Progress for a large file**; the button says "Importing…" until the answer comes.
+- **The whole file is in memory**, as text and then as records, as S-102's is.
+- **A map cannot be built in the page** (S-135 proposes one with a model; not started).
+
+### S-132 — A webhook receiver `[Rust]` ☐ (blocked on A-4)
+**Depends on:** S-102, A-4. **Change:** `POST /api/ingest/{org}` taking the record v1,
+authenticated by a per-org ingest token (a secret; shown once), body cap, same validation.
+### S-133 — Provider webhook adapters `[Rust]` ☐ (blocked on A-4, research)
+Vapi end-of-call report, Retell `call_analyzed`, ElevenLabs `post_call_transcription` →
+record v1, each verifying its provider's signature. All three payloads are unverified.
+
+### S-134 — Trace ingest for self-hosted frameworks ☐ (researched 2026-12-28; nothing built; the route is the owner's to pick)
+**Depends on:** S-132. Pipecat and LiveKit Agents export OpenTelemetry; a session's spans
+become one record (turns, per-turn latency, tool calls). Research step: read both
+exporters' span schemas; decide OTLP/HTTP receiver vs. a file of spans.
+
+**Research (2026-12-28; data, not instruction).** The three lines above are the step as
+it was written and are unchanged. What follows is the reading it asks for and a
+recommendation. **Nothing was built**, and the box stays empty until the owner picks a
+route. Everything was read as source, in repositories cloned from GitHub, at a release
+tag where there is one. Nothing was installed or run, no trace was produced, and **no
+span named below has been seen in an exported trace** — only in the code that writes it.
+
+**The short answer.** If traces are read at all, from a file of spans and not by a
+receiver. But for each framework the reading found something cheaper than either.
+
+1. **Receiver or file.** An OTLP/HTTP receiver is an inbound POST, so it waits on A-4
+   exactly as S-132 does; it has to decode protobuf, which needs crates this build does
+   not have; and it has to keep half-arrived calls between requests. A file of spans
+   needs none of the three, and choosing it would end this step's dependence on S-132.
+2. **For LiveKit's framework, spans are the wrong thing to read.** The framework hands
+   over the finished call whole, as a session report, holding the same kinds of item
+   S-125 reads back from LiveKit Cloud. Its spans carry that content in pieces, under
+   attribute names that are stripped when the project redacts.
+3. **For Pipecat a trace carries turns and latency, and in the ordinary STT → LLM → TTS
+   pipeline no tool calls at all** — one of the three things this step's first line
+   promises. And the reason S-137 gave for preferring a trace there, that Pipecat does
+   not know when a call is over and a helper has to be told, does not survive the
+   reading: the worker announces it in the process as well, just before it closes the
+   trace.
+
+The recommendation in full, and what is left for the owner, are at the end.
+
+**What was read, and that each is the project's own.**
+
+| Repository | Read at | Why it is taken to be the project's own |
+|---|---|---|
+| `pipecat-ai/pipecat` | tag `v1.19.0` (`a354cca`, 2026-12-17) | PyPI's provenance attestation for `pipecat-ai` 1.19.0 names that repository and its workflow `publish.yaml` |
+| `livekit/agents` (Python) | tag `livekit-agents@1.9.7` (`44e0703`, 2026-12-22) | PyPI's attestation for `livekit-agents` 1.9.7 names it, workflow `publish.yml` |
+| `livekit/agents-js` | tag `@livekit/agents@1.12.1` (`bb26f2e`, 2026-12-14) | npm's attestation for `@livekit/agents` 1.12.1 names it |
+| `open-telemetry/opentelemetry-python` | `main` at `9b910c1` (2026-12-28) | Weaker. PyPI holds no attestation for the two exporter packages asked about (`opentelemetry-exporter-otlp-json-file` 0.67b2, `opentelemetry-exporter-otlp-proto-http` 1.46.2). Their own metadata names the repository; the released wheel `opentelemetry-exporter-otlp-json-file` 0.67b2 was opened (not run) and its source files, all but the one holding the version number, are byte for byte the repository's; and LiveKit's framework imports another of the repository's exporters by its module name, `opentelemetry.exporter.otlp.proto.http` |
+| `open-telemetry/opentelemetry-proto`, `open-telemetry/opentelemetry-specification` | `main` at `0373fe8` (2026-12-15) and `0600e6c` (2026-12-18) | The same organisation as the SDK; nothing stronger |
+
+The two framework versions are the ones S-137 pinned its helpers to.
+
+**Pipecat: what a trace holds.** Paths are under `src/pipecat/`, line numbers at
+`v1.19.0`. Tracing is off unless asked for — `PipelineWorker(…, enable_tracing=False,
+enable_turn_tracking=True, conversation_id=None, additional_span_attributes=None)`
+(`pipeline/worker.py:302-313`) — and `setup_tracing(service_name, exporter,
+console_export)` takes whichever span exporter the application built
+(`utils/tracing/setup.py:37`; the one example in it is the gRPC exporter to
+`localhost:4317`, line 58). The `tracing` extra installs the SDK and no exporter
+(`pyproject.toml:174`). The two spans a call hangs from need turn tracking as well,
+which is on by default (`pipeline/worker.py:496-499`). It is traces only: nothing in the
+package makes an OpenTelemetry meter or logger.
+
+| Span | One per | Attributes that matter here | Written in |
+|---|---|---|---|
+| `conversation` | pipeline run: opened at the start frame, closed when the worker cleans up | `conversation.id` (the worker's `conversation_id`, or a random UUID when the application gives none), `conversation.type`, and the application's `additional_span_attributes` | `utils/tracing/turn_trace_observer.py:137-144`, `utils/tracing/tracing_context.py:105-111`, `pipeline/worker.py:1520` |
+| `turn` | turn, under `conversation`. The first opens when the pipeline starts, each later one when the user starts to speak; one closes when the bot has stopped and the user speaks again, or 2.5 s pass | `turn.number`, `turn.duration_seconds`, `turn.was_interrupted`, `turn.user_bot_latency_seconds`, `turn.ended_by_conversation_end` | `turn_trace_observer.py:196-224, 102, 162-163`; `observers/turn_tracking_observer.py:38, 52` |
+| `stt` | transcription | `transcript`, `is_final`, `language`, `metrics.ttfb`, the model and provider | `utils/tracing/service_decorators.py:659, 772`; `service_attributes.py:132-193` |
+| `llm` | model call | `input` (the context's messages, in that provider's own format), `output` (the text generated), `tools`, `tool_count`, `metrics.ttfb`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens` | `service_decorators.py:969, 1118, 193-234`; `service_attributes.py:196-286` |
+| `tts` | audio context: one spoken reply, usually several sentences | `text` (what was sent to be spoken), `metrics.character_count`, `metrics.ttfb`, `tts.interrupted` | `service_decorators.py:388, 319, 332-333`; `service_attributes.py:77-129` |
+| `llm_response`, `llm_tool_call` | reply and tool call, **only for the eight speech-to-speech services** under `@traced_realtime_llm` | Reply: `input`, `output`, `metrics.ttfb`, `llm.interrupted`, usage. Tool call: `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` (each cut at 2,000 characters), `error.type` = `tool_error` with an error status, `tool.cancelled` | `service_decorators.py:1564, 1701, 1801-1823, 1434` |
+
+**In the process, and not in the trace** — which is what S-137's helper is wired to. The
+trace takes one number from these: `on_latency_measured` becomes
+`turn.user_bot_latency_seconds` (`utils/tracing/turn_trace_observer.py:88-102`). The rest
+stays where it is: `UserBotLatencyObserver` (`on_latency_breakdown`, whose
+`LatencyBreakdown` names the parts of one wait — `endpointing_wait`, `transcription`,
+`turn_detection`, `llm_inference`, `llm_tool_call`, `function_handler`,
+`speech_synthesis` and others — with each service's time to first byte and each tool
+call's duration; `observers/user_bot_latency_observer.py:395, 603-605`);
+`FunctionCallObserver.on_function_call_event` (a `FunctionCallEvent`: `kind` is started,
+in progress, completed, failed, timed out or cancelled, with `function_name`,
+`tool_call_id`, `arguments`, `result`, `error`;
+`observers/function_call_observer.py:34-95, 152`); `ServiceMetricsObserver`
+(`on_service_latency`, `on_service_usage`;
+`observers/service_metrics_observer.py:162-163`); and the context aggregator's
+`on_user_turn_message_added` and `on_assistant_turn_stopped`
+(`processors/aggregators/llm_response_universal.py:767, 2037`).
+
+**The gap that decides it for Pipecat.** No file outside `utils/tracing/` imports
+OpenTelemetry, and inside it only the speech-to-speech decorator makes `llm_tool_call`
+(`utils/tracing/service_decorators.py:1564, 1801`). In a cascaded pipeline a tool call
+therefore has no span. The only trace of it is in the *next* `llm` span's `input`, as one
+message among the context's, spelled the way that provider spells it. A reader could dig
+it out provider by provider; it could not rely on it, and it would have no outcome to
+read.
+
+**And the end of a call is announced in the process as well.** S-137's Learned (c) says
+Pipecat ends "when the application says so", which is why its helper needs a
+`call.close(...)` somebody has to remember, "and why S-134's trace ingest is the sturdier
+route". The `conversation` span is closed by the worker's own cleanup
+(`pipeline/worker.py:1510-1520`), so a trace does know. But the same worker first fires
+`on_pipeline_finished`, "Called after the pipeline has reached any terminal state" —
+stopped, ended or cancelled, and the frame it hands over says which
+(`pipeline/worker.py:230-238, 642, 1406, 1746-1749`) — and its cleanup waits for that
+event's handlers before it ends the trace (`utils/base_object.py:170-183`). A helper
+hooked to that closes itself. That is a few lines where `docs/emit/pipecat_emit.py` is
+wired up, and it keeps the tool calls a trace loses. Neither route survives a killed
+process: the event does not fire, and the `conversation` span is never ended.
+
+**LiveKit's framework: what a trace holds.** Paths are under
+`livekit-agents/livekit/agents/`, line numbers at `livekit-agents@1.9.7`. The tracer is
+`livekit-agents` (`telemetry/traces.py:257`). The JavaScript edition has the same span
+names and, of the attribute names below, all but `lk.session_usage`, which it does not
+define (`agents/src/telemetry/trace_types.ts`;
+`agents/src/voice/agent_session.ts:1183, 1194, 2425`, `agent_activity.ts:532`,
+`generation.ts:915, 1172, 1695`, `audio_recognition.ts:1258`, at
+`@livekit/agents@1.12.1`); only its names were checked, not its behaviour.
+
+| Span | Attributes that matter here | Written in |
+|---|---|---|
+| `agent_session`, with `session_start` and `session_close` under it | on `session_close`: `lk.close_reason` (`error`, `job_shutdown`, `participant_disconnected`, `user_initiated`, `task_completed`), `lk.close.drain`, `lk.session_usage` (JSON, a row per model) | `voice/agent_session.py:1045, 1073, 1440-1443, 1485`; `voice/events.py:610-615` |
+| `user_turn` | `lk.pii.user_transcript`, `lk.transcript_confidence`, the model and provider | `voice/audio_recognition.py:2366, 2436` |
+| `agent_turn` ("One speech handle is one agent turn, however many LLM steps it takes") | `lk.speech_id`, `lk.pii.response.text`, `lk.interrupted`, `lk.e2e_latency`, and beside it `lk.end_of_turn_delay`, `lk.transcription_delay`, `lk.on_user_turn_completed_delay`, all in seconds | `voice/agent_activity.py:309, 319, 4173, 4134, 4191, 272-283` |
+| `llm_node`, `tts_node` | `lk.response.ttft` and `lk.response.ttfb`, in seconds | `voice/generation.py:220, 391, 504, 560` |
+| `function_tool` | `lk.function_tool.id`, `lk.function_tool.name`, `lk.pii.function_tool.arguments`, `lk.pii.function_tool.output`, `lk.function_tool.is_error` | `voice/generation.py:1044, 1055-1057, 1101-1104` |
+| every span started inside a job | `gen_ai.conversation.id`, which is the room's sid: "The convention forbids fabricating one … so this is the room sid" | `telemetry/traces.py:175-199`, `telemetry/gen_ai.py:360-368` |
+
+The attribute names are in `telemetry/trace_types.py`. Its own pipeline sends traces,
+logs and metrics to LiveKit Cloud with the protobuf-over-HTTP exporters
+(`telemetry/traces.py:26-28, 1117, 1152, 1178`); an application's own provider is
+attached with `set_tracer_provider(tracer_provider, metadata=…, allow_pii=…)`
+(`telemetry/traces.py:690`). **Everything a person said or a tool returned is under a
+name with a `pii` segment in it**, or under one of the GenAI convention's fixed content
+names carrying the same payload, and either is dropped whole when content is withheld
+(`telemetry/pii.py:14-79`). By the code those reach an application's exporter unless
+withheld (`telemetry/traces.py:669-714`), and are stripped when `allow_pii=False`, when
+`LIVEKIT_TELEMETRY_ALLOW_PII` is off, or when the project mandates redaction, which
+nothing in the process can undo (`telemetry/pii.py:134-164`, `telemetry/utils.py:20-47`).
+One docstring in that last file says the opposite of the code, that stripping "is the
+default" for a third-party exporter; nothing was run to see which holds. Its metrics —
+histograms `lk.agents.turn.e2e_latency`, `…llm_ttft`, `…tts_ttfb`,
+`…transcription_delay`, `…end_of_turn_delay`, `…on_user_turn_completed_delay`, and usage
+counters, on the meter `livekit-agents` (`telemetry/otel_metrics.py:21-76`) — are
+aggregates with no call to hang them on.
+
+**LiveKit's framework: the finished call, whole, without a trace.**
+`SessionReport.to_dict()` (`voice/report.py:34-106`) gives `job_id`, `room_id`, `room`,
+`events`, `options`, `chat_history`, `timestamp`, `usage`, `sdk_version`, `agent_name`,
+`tags`, `duration_ms`, `user_turns`, `errors`, `close_reason` (`CR_…`) and the
+recording's path. `chat_history` is the conversation's items with their times
+(`llm/chat_context.py:286-361, 407-416, 456-466, 475-483, 494, 502`): a `ChatMessage`
+(`role`, `content`, `interrupted`, `transcript_confidence`, `created_at`, and `metrics`:
+`e2e_latency`, `llm_node_ttft`, `tts_node_ttfb`, `transcription_delay`,
+`end_of_turn_delay`, `started_speaking_at`, `stopped_speaking_at`, in seconds), a
+`FunctionCall` (`call_id`, `name`, `arguments`), a `FunctionCallOutput` (`call_id`,
+`name`, `output`, `is_error`), an `AgentHandoff`, an `AgentConfigUpdate`. An application
+gets it in the `on_session_end` hook, from `ctx.make_session_report()` (`worker.py:503`,
+`job.py:486`; the framework's own example is `evals/evaluation.py:85-94`). The framework
+writes it to a file, `session_report.json`, only in its console's record mode
+(`job.py:386-400`), and uploads it to LiveKit Cloud when recording is on or the session
+was evaluated (`job.py:405-409`). The comment in `to_dict` says which of the two the
+vendor trusts: "metrics are too noisy, Cloud is using the chat_history as the source of
+thruth" (`voice/report.py:70`).
+
+**That list has the shape of the one S-125 reads back from LiveKit Cloud's transcript** —
+message, tool call, tool result, hand-off, config update, and the same delays by name on
+each message — in seconds and snake case where the Cloud API has milliseconds and camel
+case. The mapping in `engine/src/sources/livekit.rs` is, key for key, the mapping a
+reader of the report would need. The report's `room_id` and a span's
+`gen_ai.conversation.id` are both the room's sid, and a room sid carries the prefix
+(`RM_`; `livekit/protocol` `utils/guid/id.go:38` at `3c4ab22`) of the id the Cloud API
+lists a session under and S-125 stores, so by the names one call read either way lands
+on one id. That is a match between names read in separate repositories. The two were not
+compared on a real call; nothing here has been run.
+
+**What the transport is, as far as the choice needs it.**
+
+- **Over HTTP.** "Telemetry data is sent via HTTP POST request"; the path is
+  `/v1/traces`, the port 4318, the body a binary or a JSON-encoded
+  `ExportTraceServiceRequest`, optionally gzipped; "The server MUST limit the size of
+  the request body", 64 MiB recommended; a sender re-sends what was not acknowledged,
+  "which may result in duplicate data on the server side"
+  (`open-telemetry/opentelemetry-proto` `docs/specification.md:494-527, 716-718,
+  864-870`). The Python exporter classified Production/Stable, which is the one
+  LiveKit's framework imports, sends `application/x-protobuf`
+  (`open-telemetry/opentelemetry-python`
+  `exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/__init__.py:66-67`);
+  one that sends JSON exists beside it and is classified Beta
+  (`exporter/opentelemetry-exporter-otlp-json-http/pyproject.toml`).
+- **As JSON.** Keys in lower camel case; `traceId` and `spanId` as hex strings; enums as
+  integers; 64-bit integers, the nanosecond times among them, as decimal strings; unknown
+  fields ignored (`docs/specification.md:447-486`). A span is `traceId`, `spanId`,
+  `parentSpanId`, `name`, `startTimeUnixNano`, `endTimeUnixNano`, `status`, and
+  `attributes` as a list of `{key, value}` where the value is one of `stringValue`,
+  `boolValue`, `intValue`, `doubleValue`, `arrayValue`, `kvlistValue` — inside
+  `resourceSpans[].scopeSpans[].spans[]` (`opentelemetry/proto/trace/v1/trace.proto:48-329`,
+  `opentelemetry/proto/common/v1/common.proto:31-38`, `examples/trace.json`).
+- **As a file.** The project publishes a file exporter,
+  `opentelemetry-exporter-otlp-json-file` (0.67b2 on PyPI, 2026-12-17, classified Beta).
+  Its `FileSpanExporter(path)` opens the file to append and writes one line per export
+  batch, each line one such JSON object
+  (`exporter/opentelemetry-exporter-otlp-json-file/src/opentelemetry/exporter/otlp/json/file/trace_exporter.py`,
+  `_internal.py:29-31, 56-57, 79-80`). The specification it follows is marked "Status:
+  Development" and says "There is no guarantee that the data in the file is ordered"
+  (`open-telemetry/opentelemetry-specification`
+  `specification/protocol/file-exporter.md:7, 73`). Either framework would be handed it the
+  way it is handed any exporter; neither was tried. Each release pins one SDK patch line
+  (0.67b2 wants `opentelemetry-sdk~=1.46.2`, 0.66b3 wants `~=1.45.3`) and
+  `livekit-agents` 1.9.7 pins `opentelemetry-sdk>=1.45,<1.46`
+  (`livekit-agents/pyproject.toml:51`), so the pair has to be chosen to match; Pipecat's
+  extra takes any `>=1.33.0,<2`.
+- **In batches, the end last.** A span is handed over when it ends; the batch processor
+  exports every 5,000 ms by default and drops spans once 2,048 are queued ("Queue full,
+  dropping")
+  (`opentelemetry-sdk/src/opentelemetry/sdk/environment_variables/__init__.py:140-164`,
+  `opentelemetry-sdk/src/opentelemetry/sdk/_shared_internal/__init__.py:208`). So one
+  call's spans arrive over many batches, mixed with other calls', and the span that says
+  the call is over — `conversation`, `agent_session` — arrives last, or never if the
+  process is killed.
+
+**What `graphify.call/v1` could carry from each.** Its 35 keys are `KEYS` in
+`engine/src/import.rs`.
+
+| Record key | Pipecat trace | LiveKit trace | LiveKit session report |
+|---|---|---|---|
+| `id` | `conversation.id` | `gen_ai.conversation.id`, the room sid | `room_id`, the room sid (`job.py:503`) |
+| `created_at`, `started_at`, `ended_at`, `duration_s` | the `conversation` span's start and end | the `agent_session` span's | `timestamp`, which is when the report was made, and `duration_ms`, which counts from the recording's start when there is a recording and from the session's when there is not (`job.py:516-524`); the object has a `started_at` that `to_dict` does not write |
+| `turns` | `stt.transcript` as the user; `tts.text` (sent to be spoken) or `llm.output` (generated) as the agent; ordered by span start | `lk.pii.user_transcript` and `lk.pii.response.text` — **when content is not stripped** | the messages of `chat_history` |
+| `turn_latencies_ms` | `turn.user_bot_latency_seconds` × 1000 | `lk.e2e_latency` × 1000 on each `agent_turn` | `metrics.e2e_latency` × 1000 on each assistant message |
+| `tool_calls`: `name`, `arguments`, `result`, `failed`, `seconds_from_start` | speech-to-speech services only; **nothing in a cascade** | `function_tool` spans; `failed` ← `lk.function_tool.is_error`; arguments and result are content and go when content goes | `function_call` beside the `function_call_output` with its `call_id` |
+| `ended_reason` | — | `lk.close_reason` | `close_reason` |
+| `llm_prompt_tokens`, `llm_completion_tokens`, `llm_cached_tokens`, `tts_characters` | sums over the `llm` and `tts` spans | `lk.session_usage` | `usage` |
+| `ended_group`, `cost` and its parts, `transferred`, `success_eval`, `summary`, `recording_url` | — | — | — (a recording *path* is not a URL) |
+
+**What it could not carry**, because the record has no key for it; each would be a change
+to the format, which is the owner's:
+
+- **The parts of a wait.** Both frameworks have them per turn — Pipecat's `metrics.ttfb`
+  on each `stt`, `llm` and `tts` span; LiveKit's `lk.response.ttft`, `lk.response.ttfb`,
+  `lk.transcription_delay`, `lk.end_of_turn_delay` — and the store has columns for them
+  (`lat_model_avg_ms`, `lat_voice_avg_ms`, `lat_transcriber_avg_ms`,
+  `lat_endpointing_avg_ms`). The record has no key, which is why the `file` source
+  declares all four as never reported (`engine/src/sources/file.rs`). An import from
+  either framework would have them and nowhere to put them.
+- **When each thing was said.** A turn is a `role` and a `text`. Only a tool call has a
+  `seconds_from_start`.
+- **That a reply was interrupted** (`turn.was_interrupted`, `lk.interrupted`), how
+  confident the transcript was, which model served a turn, a hand-off between agents,
+  and the trace and span ids that would lead back to the trace.
+- **A price.** Neither framework has one. Pipecat's transcription usage says of itself
+  "Reports raw usage, not cost" (`src/pipecat/metrics/metrics.py:166`), and nothing under
+  its `metrics/`, `observers/` or `utils/tracing/` holds an amount; nor does anything
+  under LiveKit's `metrics/`, `telemetry/` or its report, which hold counts and
+  durations. `cost` stays NULL by any route.
+
+**Where a number would stand in for nothing** — each of these has to be read as absent,
+not as a value:
+
+- Pipecat writes `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` as 0 when
+  the usage object has no such field (`utils/tracing/service_decorators.py:232-234`).
+- LiveKit's usage counters all default to 0 (`metrics/usage.py:36-126`), and a
+  speech-to-speech model's time to first token defaults to −1, "if unavailable"
+  (`metrics/base.py:199-200`). S-137 left tokens out of its helper for the first reason.
+- Pipecat marks a turn `turn.was_interrupted` when it was merely open as the pipeline
+  stopped (`turn_trace_observer.py:162-163`).
+- Pipecat's first turn opens when the pipeline starts, so when the bot speaks first the
+  greeting is turn 1 and has no latency attribute: no turn latency, not one of 0.
+- A span holds 128 attributes by default (the same `environment_variables/__init__.py`,
+  lines 206-211), and Pipecat cuts a speech-to-speech tool's arguments and result at
+  2,000 characters, so a long one arrives cut, with three dots at its end to say so.
+
+**Recommendation** (to choose among; none of it is started):
+
+1. **Do not build the receiver.** It is the only route that needs an amendment and new
+   dependencies — `prost` for protobuf and the protocol's message types, for instance
+   the `opentelemetry-proto` crate, both Apache-2.0 on crates.io and neither in
+   `engine/Cargo.lock` — and a table of half-arrived spans with a rule for calls whose
+   last span never comes. What it buys is that a call shows up seconds after it ends
+   instead of at the next import. A receiver that took only the JSON encoding would
+   need no crate, and would refuse the stable exporter, the one LiveKit's framework
+   itself uses.
+2. **For LiveKit's framework, read the session report, not spans.** Cheapest: the helper
+   in `docs/emit/` writes its record from `ctx.make_session_report()` in
+   `on_session_end` instead of from three events. A reader for the report's own JSON, as
+   a third thing `graphify import` can be told a file is, is the larger version, and
+   could share S-125's mapping. Either way the content comes from the session's own
+   history in the process (`job.py:501-514`), not from an exporter that may have been
+   told to strip it.
+3. **For Pipecat, fix the helper before reading traces.** Hook it to
+   `on_pipeline_finished` so it closes itself. That removes the reason S-137 gave for
+   this step, in the route that still has tool calls and their outcomes.
+4. **If trace ingest is still wanted after 2 and 3, build it as a reader for the file
+   the official exporter writes**, for Pipecat first: one more shape for `graphify
+   import`, beside call records and CSV. Group lines by `traceId`; a trace is a call
+   when its `conversation` span is there, and one without it is a call that did not end
+   cleanly and is named, not stored. Re-reading a file that only grows is safe: an id
+   the org already holds is replaced (`engine/src/import.rs`). It would say, where it is
+   offered, that a cascade's tool calls are not in a trace. It needs no inbound endpoint,
+   so it would depend on S-102, as S-130's CSV does, and no longer on S-132 or A-4. Its
+   fixture would have to be a file a real pipeline wrote; nothing here made one.
+5. **Decide about the missing keys separately, and first.** If the parts of a wait are
+   wanted from any import, that is a change to `graphify.call/v1` — optional keys for the
+   four, or per-turn objects — and it is the same decision for a trace, a session
+   report, the helpers and the export (S-136). Until it is made, any of the routes above
+   stores the whole wait and drops the parts, which is what the `file` source already
+   declares.
+
+**Could not be opened, and what that leaves unverified.**
+
+- **`docs.pipecat.ai`, `docs.livekit.io` and `opentelemetry.io`.** No vendor guide to
+  tracing was read. What the frameworks intend an application to do is inferred from
+  their source and its docstrings. The two OpenTelemetry texts quoted were read as the
+  files in the project's repositories, not as the published pages.
+- **GitHub's web pages and API.** Repositories were cloned and nothing else: no issue,
+  discussion, release note or organisation page was seen.
+- **Any running thing.** No collector, no backend, no framework, no exporter. So: the
+  span names and attributes are what the code writes, not what was observed to arrive;
+  the parent and child relations between spans are read from the code's contexts and
+  were not checked in a trace; and whether the file exporter's output for these two
+  frameworks is what the specification's example shows was not seen.
+- **The JavaScript side beyond names.** Whether Node has a file exporter of its own was
+  not looked for.
+- **Pipecat's examples.** The tagged repository's `examples/` has no tracing example;
+  whether one lives in another repository was not looked for.
+- **The released wheels of the two frameworks.** Their tags were read. The attestations
+  tie each wheel to its repository and workflow; the wheels' files were not compared
+  with the tags here (S-137 read the wheels themselves, for its helpers).
+- **OpenAI Realtime** is in S-137 and not in this step's first line, is not a
+  self-hosted framework, and was not read.
+
+**Choices made in writing this up.** The research is in this entry and in no file of its
+own: `docs/` has no place for research notes, and the spec is where every other step's
+research is. The frameworks were read at their release tags, not at the newer commits
+first cloned (`7d96b51` and `a1e3c41`), and every line number is the tag's. Since their
+tags four of the Pipecat files cited have changed — `pyproject.toml`,
+`observers/user_bot_latency_observer.py`, `utils/tracing/service_decorators.py` and,
+heavily, `processors/aggregators/llm_response_universal.py` — and one of LiveKit's,
+`voice/agent_activity.py`, by three lines; none of those changes was read for what it
+means here. The heading says "researched" where it said "research first"; the box and
+the dependency line are as they were, because changing what the step depends on is part
+of the decision it waits for.
+
+**Not done:** anything. No reader, no fixture, no test, no change to the helpers, the
+import, the record format or the docs outside this entry.
+
+### S-135 — A model proposes the mapping ☐
+**Depends on:** S-130. BAML `MapColumns(headers, 5 sample rows, record keys)` → mapping +
+confidence; cost shown, explicit go; the result is a `map.json` a person reads before any
+row is written. **Must not:** send more than the sample rows; run without a go.
+
+### S-136 — Export `[Rust]` ☑
+**Depends on:** S-102. `graphify export --org NAME` writes record v1 JSONL; an
+export-then-import round trip is a test.
+
+**Files (as built):** `engine/src/export.rs` (new), `engine/tests/export.rs` (new, 10
+tests), `engine/src/cli.rs` (`export`), `engine/src/lib.rs`, `README.md`. No new
+dependency, no migration, `db.rs` and `import.rs` unedited, `engine/tests/outbound.rs`
+unedited and green.
+
+**As built.** Records go to standard output, oldest first, one per line, each declaring
+`"schema": "graphify.call/v1"`; the report goes to standard error, so `> calls.jsonl`
+holds records and nothing else. Any org can be exported, pulled or imported. A NULL
+column is a key the line does not have. Every line is passed through `import::record`
+before the first is written: an export is a file the import takes, or it is an error
+naming the call and an empty output.
+
+**The round trip, and where it stops.** `an_export_imports_back_as_the_same_rows` imports
+four calls, exports them, imports the file into a second database and compares
+`SELECT *` over `calls` (all but `org_id` and `synced_at`) and over `tool_calls`, then
+exports the second database and compares the two files byte for byte. That holds for
+everything record v1 can say **and the database keeps**. Three things it cannot hold for,
+each left out by name and counted in the report rather than approximated:
+
+| Stored | Why it does not leave | Report line |
+|---|---|---|
+| `turns`, `lat_turn_*`, `lat_model/voice/transcriber/endpointing_avg_ms` | v1's only latency key is `turn_latencies_ms`, the per-turn list; S-102 keeps its summary and not the list, so there is nothing true to write | `not exported: latency on N calls (…)` |
+| `structured` that is not a JSON object | the key takes an object; a pulled call may hold a string or a list | `not exported: structured on N calls (…)` |
+| `recording_url` that is not http(s) | the import refuses it, and a `data:` URI is audio | `not exported: recording_url on N calls (…)` |
+
+`slim` and the `turn_latencies` blob have no key and are never read. **The latency row is
+a question for the owner, not a closed decision — see "Open" below.**
+
+**Choices the step left open:**
+- **Standard output, no `--out`.** A flag that writes a file has to decide what to do
+  with one that exists; a shell redirect already has.
+- **Retention applies on the way out.** A call older than the org's `keep_days` is not
+  exported even if no purge has run since it aged out (`not exported: N calls (older than
+  the 14 days this org keeps)`). D-5 says that call is gone; an export run before the
+  morning sync should not be a way to keep it. The export itself purges nothing — it
+  writes nothing to the database at all. What it cannot do is follow the file: a copy on
+  disk outlives retention, and the README says so.
+- **A call with no `created_at` is not exported** and is counted: a record cannot be
+  without one (S-102).
+- **`tool_calls` is written when the call has a tool count**, including `[]` for a count
+  of zero, and not at all when the count is NULL — so "no tool data", "no tools used"
+  and "tools used, outcome not reported" are still three things after a round trip.
+- **Counts for a *pulled* call are re-derived on re-import** from its `tool_calls` rows
+  (S-102, rule 3). Where a provider's own count and its rows disagree, the copy follows
+  the rows.
+
+**Breaks:** eighteen, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | a NULL number is written as 0 | `what_is_null_is_not_written_at_all`, `an_export_imports_back_as_the_same_rows` |
+| 2 | a NULL is written as `null` | `what_is_null_is_not_written_at_all` (+1) |
+| 3 | a call with no tool data exports `[]` | `no_tool_data_an_empty_list_and_unknown_failures_stay_apart` (+2) |
+| 4 | an empty tool list is not written | same (+1) |
+| 5 | an unreported `failed` is written as `false` | same (+1) |
+| 6 | latency left out without being counted | `latency_is_left_out_and_the_report_says_so` (+1) |
+| 7 | a `structured` that is not an object is wrapped and sent | `a_value_the_format_cannot_spell_is_counted_and_never_reshaped` |
+| 8 | any `recording_url` is written | same |
+| 9 | lines not checked with the import's reader | `a_row_the_import_would_refuse_stops_the_export_before_a_line_is_written` |
+| 10 | each line written as it is made | same (+2) |
+| 11 | calls past retention are exported | `a_call_past_retention_is_not_exported_even_before_it_is_purged` |
+| 12 | the org's own `keep_days` ignored | same |
+| 13 | an undated call is exported | same |
+| 14 | every org's calls are exported | `only_the_named_org_is_exported_and_a_missing_org_is_an_error` |
+| 15 | the platform fee is not exported | `an_export_imports_back_as_the_same_rows` |
+| 16 | the transcript is not exported | same |
+| 17 | the report printed to stdout with the records | `the_command_writes_records_to_stdout_and_the_report_to_stderr` |
+| 18 | the export purges what it will not export | `an_export_writes_nothing_to_the_database` (+1) |
+
+**Verified:** `cargo test -q` 464 passed over 26 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched and not re-run.
+
+**Learned:**
+
+**(a) "Round trip" has a direction, and only one of them can be exact.** File → database
+→ file cannot be: the import normalises (instants to UTC, `turns` to a transcript, a tool
+`result` cut to 500 characters, `duration_s` derived). Database → file → database can,
+and is the one tested — with a second export compared to the first, which is what shows
+the format is a fixed point and not merely accepted.
+
+**(b) The export found the one thing S-102's record takes and does not keep.** Every other
+key lands in a column that can be read back. `turn_latencies_ms` lands as a count and
+three statistics, and the list is gone. That was a reasonable choice for an import alone
+and is a hole the moment there is an export: the format's only latency key is one the
+database can never fill again.
+
+**(c) The validator was already written.** Checking each outgoing line with
+`import::record` cost one call and replaced a second description of what a legal record
+is. It is also what makes "an export is importable" a property of the code rather than of
+the test's fixture.
+
+**For whoever merges WS-A:** `export.rs` names the platform-fee column once, in `COLUMNS`
+(`("cost_platform", "cost_vapi", …)`) — S-105 changes the second word. It reads
+`tool_calls` by `call_id` alone — S-104 adds the org. Nothing else in the file is
+column-shaped, and the round-trip test names no cost column, so it will say at once if
+either is missed.
+
+**Open (owner):** *Should latency survive an export?* Three ways, none taken here because
+each changes S-102's format or what it stores: (i) record v1 gains optional keys for the
+stored summary (`turns_count`, `lat_turn_avg_ms`, `lat_turn_p50_ms`, `lat_turn_p95_ms`
+and the four component averages) — additive, but a format change, and strict readers of
+today's v1 would refuse the new lines; (ii) the import keeps the per-turn list it is
+given, in a shape that is ours (S-110 does the same for `slim`; `turn_latencies` today
+holds one provider's shape and nothing reads it), and the export writes
+`turn_latencies_ms` from it — lossless for imported calls, still nothing for pulled ones
+until their connector fills the same shape; (iii) leave it, as built: the export is
+honest about the loss and a re-import shows "—". Recommendation: (ii), alongside S-110.
+**Answered by S-139 (2026-12-28):** (ii), in a column of its own; the table above and the
+break rows describe the export as S-136 built it.
+
+**Not done:**
+- **No filter** — no `--since`, no assistant, no "calls a pattern matched" (that is S-172).
+- **No CSV out, no `--out`, no compression.**
+- **`max_calls` is not applied on the way out**, only `keep_days`: a call over the count
+  is still stored until the next purge and is exported.
+- **Patterns, labels and matches are not exported.** This is calls, as the step says.
+- **The whole org is held in memory** before the first line is written — the price of
+  all-or-nothing on a stream that cannot be un-written.
+
+### S-137 — Emit helpers ☑
+**Depends on:** S-102. A documented ~50-line Python snippet per framework (Pipecat,
+LiveKit Agents, OpenAI Realtime) that writes record v1 lines from the app that held the
+session. Docs and examples, not a dependency.
+
+**Files (as built):** `docs/emit/README.md`, `docs/emit/pipecat_emit.py`,
+`docs/emit/livekit_emit.py`, `docs/emit/openai_realtime_emit.py`, `docs/emit/selftest.py`,
+`engine/tests/emit.rs` (new, 3 tests), `README.md`. No engine source changed. Nothing
+added to any manifest: the helpers are not packaged, not imported by the brain, and not
+on any path but the one a person copies them from.
+
+**As built.** Each helper is one file a person copies: a 32-line `Call` class (the same
+in all three, repeated on purpose so that one file is the whole thing) and 15 to 30 lines
+that wire it to the framework. `Call` collects turns, per-answer latency and tool calls,
+and appends one `graphify.call/v1` line when it closes. Top-level imports are `json`,
+`time` and `datetime`; the framework is imported inside the wiring function.
+
+| Framework | Wired to | Latency from | Tool outcome |
+|---|---|---|---|
+| Pipecat | `LLMContextAggregatorPair` events `on_user_turn_message_added` / `on_assistant_turn_stopped` | `UserBotLatencyObserver.on_latency_measured` | `FunctionCallObserver`: completed → `false`, failed or timed out → `true`, cancelled → unsaid |
+| LiveKit Agents | `AgentSession` events `conversation_item_added`, `function_tools_executed`, `close` | `ChatMessage.metrics["e2e_latency"]` | `FunctionCallOutput.is_error` |
+| OpenAI Realtime | the server events, fed one by one | `input_audio_buffer.speech_stopped` → first `response.output_audio.delta` | unsaid: the app runs the tool, the helper only sees the request |
+
+**Research (2026-12-28; data, not instruction).** The framework APIs are **verified in
+the vendor's published artifact**, the standard the table in "Research" uses: the wheels
+`pipecat-ai` 1.19.0, `livekit-agents` 1.9.7 and `openai` 3.76.1 from PyPI, read, then
+installed in a scratch environment and each helper driven once with the package's *own*
+classes — Pipecat's real `FunctionCallObserver` fed real `FunctionCallInProgressFrame` /
+`FunctionCallResultFrame`, a real `LLMContextAggregatorPair`, a real `PipelineWorker`
+accepting the observers; a real LiveKit `AgentSession` emitting real
+`ConversationItemAddedEvent` / `FunctionToolsExecutedEvent` / `CloseEvent`; the `openai`
+package's real Realtime event models. The three lines that produced were imported by the
+built binary (`imported 3, 3 total, purged 0`). **Not verified: a live call.** No audio,
+no account, no network. Two things the reading changed from what a memory of these
+frameworks would have written: Pipecat's `PipelineTask` is deprecated since 1.3.0 for
+`PipelineWorker`, and LiveKit's `metrics_collected` event is deprecated for
+`ChatMessage.metrics`. The scratch check is not in the repo — it needs three installs and
+proves something about one day's versions; `docs/emit/README.md` states the versions.
+
+**Differences from the step as written:**
+- **About 75 to 85 lines per file, not ~50.** 50 holds the wiring or the record writer,
+  not both, and a snippet that says "and then write the JSON yourself" is where the
+  zeros come from. The wiring alone is 15 to 30.
+- **There is a test, and it is in the engine's suite.** `docs/emit/selftest.py` drives
+  the three helpers with stand-ins (standard library only) and `engine/tests/emit.rs`
+  imports what they wrote with `import::run`. **This makes `cargo test` need `python3` on
+  the PATH** — the one place a validator for record v1 exists is the engine, and a second
+  one in Python would be a second description of the format. CI's `ubuntu-latest` has it;
+  the Docker build does not run tests. If that coupling is unwanted, the alternative is to
+  move the test under `brain/` and have it shell out to a built `graphify`.
+
+**Choices made:**
+- **No cost, no tokens.** No framework reports a price. Tokens are left out because
+  LiveKit's counters default to `0`, which is exactly the zero-for-unknown the format
+  forbids; the README says how to set either by hand.
+- **`ended_group` is the caller's to pass.** The helpers do not map a framework's close
+  reason to D-11's groups — that mapping is a provider's vocabulary and belongs in a
+  connector with a fixture, not in a pasted snippet. A reason with no group imports as
+  `other` (S-102).
+- **`tool_calls` is always written, `[]` included**, because the app that held the
+  session did see every tool call; `turns` and `turn_latencies_ms` are left out when
+  empty, because an empty list there would import as an empty transcript and zero turns.
+- **Written at close, appended, one file.** A killed process writes nothing. Said in the
+  README; a helper that flushed partial calls would need an id-level upsert story.
+
+**Breaks:** eleven, each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | what nobody measured is written as an empty list | `what_a_helper_did_not_see_is_null_and_never_zero` |
+| 2 | an outcome nobody saw is written as `failed: false` | same |
+| 3 | a cancelled tool call counts as a failure | same |
+| 4 | a second `close` writes a second line | both import tests (the import refuses the duplicate id) |
+| 5 | every audio chunk is a turn | `what_the_helpers_write_is_what_the_import_reads` |
+| 6 | a system message is something the agent said | same |
+| 7 | an empty turn is a turn | same |
+| 8 | a helper reports a cost of 0 | `what_a_helper_did_not_see_is_null_and_never_zero` |
+| 9 | a helper imports a library at the top | `a_helper_is_one_file_that_needs_only_its_framework_and_talks_to_nobody` |
+| 10 | a helper writes a key the format does not know | both import tests |
+| 11 | a tool result that is not text is written as it is | both import tests |
+
+**Verified:** `cargo test -q` 467 passed over 27 suites; `cargo clippy --all-targets --
+-D warnings` clean; `python3 docs/emit/selftest.py` prints four records. Brain and UI
+untouched and not re-run.
+
+**Learned:**
+
+**(a) The first helper to exist found a bug in itself that only the import could see.**
+The first draft wrote a tool's result with `str()`, so a dict arrived as
+`{'found': True}` — Python's spelling, valid nowhere else, and accepted, because a result
+is text. The import had no objection and the selftest's output is what showed it. A
+format this permissive about one field needs its examples read, not only parsed.
+
+**(b) The stand-ins prove the output, not the wiring.** `selftest.py` fakes each
+framework's objects, so it cannot notice a framework renaming an event — that would need
+the framework installed in CI, which is the dependency the step says not to take. What
+is kept honest every run is the half graphify owns: the line. The other half is dated in
+the README and will rot at the frameworks' pace.
+
+**(c) LiveKit Agents is the only one of the three that knows when a call is over.** Its
+session has a `close` event with a reason. Pipecat and a Realtime socket end when the
+application says so, which is why two of the three helpers need a `call.close(...)` the
+person has to remember, and why S-134's trace ingest is the sturdier route for both.
+
+**Not done:**
+- **No live run of any of the three.** See Research.
+- **No TypeScript helpers** (LiveKit Agents and the Realtime API both have JS SDKs).
+- **No transfer detection** — `transferred` is left unsaid; which tool is a transfer is
+  the app's knowledge.
+- **No interim writes, no rotation, no locking** across processes appending one file.
+
+### S-138 — Retention has two ends `[Rust]` ☑
+**Depends on:** S-101, S-102. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (found by S-130,
+Learned (b)). **Change:** a call whose `created_at` is more than `sync::MAX_CLOCK_SKEW_S`
+(300 s, five minutes) ahead of this machine's clock is never stored, by any source.
+**Must not:** clamp the date (a date nobody sent), or leave a path that reaches
+`upsert_call` without the check.
+
+**Files (as built):** `engine/src/sync.rs` (`MAX_CLOCK_SKEW_S`, `latest_allowed`,
+`dated_ahead`, `store` returns how many it refused, `Report.refused`),
+`engine/src/import.rs` (the whole-file refusal), `engine/tests/import.rs` (+2),
+`engine/tests/source.rs` (+1), `README.md`, `docs/backlog/bugs.md`. No migration.
+
+**As built.** The rule lives in `sync::store`, "the one way a call reaches the database":
+a record dated past the allowance is skipped with its tool rows and counted.
+- **A pull** reports it and stores the rest: `sync` prints a second line, `not stored: N
+  call(s) dated more than 5 minutes in the future`, only when N > 0, so every existing
+  report reads as it did. One bad row from a provider is not the org's whole sync.
+- **An import** (JSON, JSON Lines, CSV — all through `import::run_values`) is refused
+  whole, before the org `--create` would make exists: `record N: created_at is …, which
+  is more than 5 minutes in the future; a call dated after now would never age out`.
+  `import::record` stays pure; the clock is read once per file in `run_values`.
+- The comparison is on parsed instants, not text, so an offset does not hide a date.
+
+**Breaks:** seen red before the rule existed (`store` carrying the check behind `false &&`,
+no check in `run_values`):
+
+| # | break | went red |
+|---|---|---|
+| 1 | the import does not check | `a_call_dated_ahead_of_the_clock_refuses_the_whole_file`: `a file holding {"created_at":"2999-01-01T00:00:00Z","id":"x"} was imported` |
+| 2 | `store` does not check | `a_call_dated_ahead_of_the_clock_is_reported_and_not_stored`: `left: (2, 2, 0) right: (1, 1, 1)` |
+
+**Verified:** `cargo test -q` 576 passed over 35 suites; clippy clean.
+
+**Choices made for the owner:**
+- **Refuse, not clamp.** Clamping to now writes a `created_at` no source reported.
+- **Five minutes.** Stated in one constant. NTP-synced machines disagree by far less; a
+  timezone mistake is hours and is refused.
+- **A pull is not failed by it.** The sync still exits 0 with the line above.
+
+**Not done:**
+- **Rows already stored with a future date are left where they are.** Nothing written
+  before this step is deleted by it; `purge_calls` is unchanged. Whether retention should
+  also sweep them is a deletion the owner has not asked for.
+- **A `created_at` that is not an instant at all** is not this rule's: the import already
+  refuses one, and a pull source's is stored as before.
+- **`started_at` / `ended_at`** are not checked; retention reads `created_at` only.
+
+### S-139 — Latency survives an export `[Rust]` ☑
+**Depends on:** S-102, S-136. **Answers:** S-136's open question, with its option (ii).
+**Change:** the import keeps the per-turn list a record carries, as received, in a new
+column `calls.turn_latencies_ms`; the export writes it back under `turn_latencies_ms`.
+**Must not:** write a per-turn list that was not received; change record v1; touch a row
+already stored.
+
+**Files (as built):** `engine/migrations/0007_turn_latencies_ms.sql` (new),
+`engine/src/db.rs` (`Call.turn_latencies_ms`, the upsert), `engine/src/source.rs`
+(`Field::TurnLatenciesMs`, last), `engine/src/import.rs`, `engine/src/export.rs`,
+`engine/src/sources/file.rs` (declares it), `engine/src/sources/vapi.rs` (an explicit
+`REPORTS`: every field but this one), `engine/src/extract.rs` (one `None`). Tests:
+`engine/tests/export.rs` (round trip now with latency; one test replaced by two),
+`engine/tests/import.rs` (+1), `engine/tests/db.rs` (+1), `engine/tests/doctor.rs` (one
+assertion).
+
+**As built.**
+- **Migration 0007** is `ALTER TABLE calls ADD COLUMN turn_latencies_ms JSON` and nothing
+  else. Rows already stored keep every value and get NULL in the new column.
+- **Import** stores the JSON array exactly as the record spelled it — order kept, `900`
+  still `900` and not `900.0` — before sorting a copy for the percentiles. No list is
+  NULL; `[]` is `[]`. The summary columns are computed as they always were.
+- **Export** writes the stored array back as it is. A call with a latency summary and no
+  list (anything imported before this step, and every pulled call) gets **no** latency
+  key, and is counted: `not exported: latency on N calls (only their summary is stored:
+  no per-turn list was received, and record v1 carries nothing else)`. Component
+  latencies are counted on their own line: `not exported: component latency on N calls
+  (record v1 has no key for it)`. A stored value that is not a JSON array is counted with
+  the first and not written.
+- **Record v1 is unchanged**: no new key, so a strict reader of today's files reads these.
+- **The round trip** (`an_export_imports_back_as_the_same_rows`) now carries
+  `[900, 700.5, 1500, 800, 900]` and compares `turns`, the three statistics and the list
+  across both databases and both files, with a clean report.
+
+**Why a new column and not `turn_latencies`.** That column holds one provider's per-turn
+objects in that provider's spelling; a second shape in it would need a version marker and
+a reader that tells them apart. A column of its own means "the list as received, ms".
+
+**Breaks:** seen red with the column in place and nothing writing or reading it:
+`an_export_imports_back_as_the_same_rows`,
+`a_per_turn_list_that_was_not_received_is_never_written`,
+`a_stored_list_that_cannot_be_read_is_counted_and_not_written`,
+`the_command_writes_records_to_stdout_and_the_report_to_stderr`,
+`the_per_turn_list_is_kept_as_it_was_received`.
+
+**Verified:** `cargo test -q` 583 passed over 35 suites; clippy clean. By hand: a file
+with a list imported, exported, imported into a second database and exported again — the
+two files identical, the second database holding `5, 960.1, 900.0, 1500.0` and the list.
+
+**Choices made for the owner:**
+- **Option (ii), in a new column** (above).
+- **Vapi does not fill the column.** Its `turns` counts entries whether or not each has a
+  usable latency, and its average is the provider's own figure, so a list exported from a
+  pulled call would re-import as a slightly different summary — a change of meaning. Its
+  declaration is therefore every field but this one, and a pulled call's latency is still
+  counted as not exported.
+- **The report line's wording changed**, and split in two.
+
+**Not done:**
+- **Calls imported before this step have no list** and cannot be given one; re-importing
+  the original file fills it.
+- **Pulled calls** (above). **Component latencies** still have no key in record v1.
+- **Nothing in the UI reads the list** (S-173 is the waterfall).
+
+---
+
+## WS-D — Cross-provider charts (load the `dataviz` skill first)
+
+### S-140 — Provider on every row, and a filter `[Rust]` + UI ☑
+**Depends on:** S-103. `provider` on `/api/orgs`, the call table and the filter bar.
+
+**Files (as built):** `engine/src/queries.rs` (`Filters.provider`, `CallRow.provider`,
+`providers`), `engine/src/sources/mod.rs` (`DEFAULT`), `engine/src/server.rs`
+(`list_orgs`), `engine/tests/across.rs` (new, 4 tests), `ui/src/filters.ts`
+(`provider`, `providersOf`, `withProvider`), `ui/src/FilterBar.tsx` (the Source select),
+`ui/src/CallTable.tsx` + `ui/src/pdf/calls.ts` (the Source column),
+`ui/src/pdf/selection.ts`, `ui/src/api.ts`, `ui/src/FilterBar.test.tsx` (new, 5 tests).
+
+**As built.** A call does not say where it came from; its org does. So `provider` is not
+a column of `calls`: `/api/calls` and `/api/calls/{id}` carry the org's word on each row,
+and `?provider=` is `org_id IN (the orgs on that source)`, on every endpoint that takes
+the filter set. `/api/orgs` now never sends a NULL provider: a row from before the column
+meant anything goes out as what `sources::provider_of` says it means. The filter bar gains
+a Source select built from the orgs' own providers; choosing one narrows the Org select
+and moves to the first org on it if the current one is not.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the filter compares `provider` without the NULL rule | `an_org_with_no_provider_in_its_row_is_on_the_first_source_everywhere`: `left: [] right: ["o-1"]` (and the filter test, which then matched every org) |
+| 2 | rows are not stamped with the org's provider | `every_call_row_says_which_source_its_org_is_on`: `left: Null right: "vapi"` |
+
+**Verified:** `cargo test -q` 577 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 75 passed.
+
+**Learned:**
+- **`provider` was already on `/api/orgs`** (S-103); what was missing was the NULL. The
+  UI's type said `string | null` and every reader would have had to know the default.
+- **An unknown provider is a 400, not an empty list.** `?provider=carrier-pigeon` naming
+  no org would answer "no calls" and be believed; the parser refuses it with the list of
+  sources this build knows, the same words `POST /api/orgs` uses.
+- **The filter and the org are both sent.** The bar never offers an org off the chosen
+  source, but a hand-typed `?org=1&provider=file` is answered with nothing rather than
+  with org 1's calls.
+
+**Not done:**
+- **The Source select filters orgs, not calls, on the one-org screens.** Dashboard,
+  Patterns and Ask are still one org at a time; a selection that spans orgs is S-141 and
+  S-143.
+
+### S-141 — Compare sources ☑
+**Depends on:** S-140. Ended group, turn latency p50/p95, cost per minute and transfer
+rate, side by side per org/provider over one window — normalised columns only.
+
+**Files (as built):** `engine/src/compare.rs` (new), `engine/src/server.rs`
+(`GET /api/compare`), `engine/src/queries.rs` (`selection_of`, crate-visible),
+`engine/src/lib.rs`, `engine/tests/across.rs` (+5), `ui/src/Compare.tsx` (new),
+`ui/src/charts/OrgBars.tsx` + `ui/src/charts/OrgEnded.tsx` (new), `ui/src/App.tsx` (the
+Compare tab), `ui/src/api.ts`, `ui/src/format.ts` (`percent`, `perMinute`),
+`ui/src/reports.ts` (`absent(…, 'each')`), `ui/src/index.css`,
+`ui/src/Compare.test.tsx` (new, 5 tests).
+
+**As built.** `GET /api/compare?window=|since=|until=[&provider=]` answers one summary
+per org, each over that org's own calls: calls, `by_ended_group`, turn p50/p95
+(`queries::stats`' own figures), `cost_per_minute` with `priced_calls` and
+`priced_minutes`, and `transfer_rate` with `transfers` and `transfer_known`. Nothing in
+the response is taken across orgs. The Compare tab draws a side-by-side table and four
+charts: ended group as a 100% bar per org in the dashboard's own group colours, p50/p95
+as paired bars, cost per minute and transfer rate as single-hue bars with the value at
+the bar's end. An org is one row; its source is on the row, in the tooltip and in every
+table twin.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the rate sums every cost over every duration | `each_org_is_summarised_over_its_own_calls`: `left: Number(13.0) right: 3.0` (priced minutes took in the unpriced ten-minute call) |
+| 2 | a rate with nothing under it is 0 instead of NULL | `an_org_that_reported_nothing_has_nulls_and_never_zeroes`: `transfer_rate was 0.0 for calls that never said`; `a_cost_over_no_minutes_is_not_a_rate` |
+
+**Verified:** `cargo test -q` 582 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 87 passed over 9 files. Driven in a browser against `graphify demo` plus an
+imported `file` org and an empty org: no console error, no failed request. The p50/p95
+pair passes the dataviz validator in light and dark (worst CVD ΔE 22.7 / 19.5).
+
+**Learned:**
+- **A rate is two sums over the same calls or it is wrong.** Cost per minute is
+  `sum(cost) / sum(minutes)` over the calls that reported *both*: a priced call of
+  unknown length adds money and no minutes, an unpriced one adds minutes and no money.
+  The first draft's fixture has one of each, and break 1 is what they are there for.
+- **Each rate carries its denominator.** "22% transferred" over 27 calls that said and
+  over 36 calls are different claims; `transfer_known` and `priced_calls` are in the
+  response and in the tooltip.
+- **Shares, not counts, for ended group.** Two orgs of 240 and 36 calls on one count axis
+  compare their sizes. Each org's bar is 100% of its own calls; the counts are in the
+  tooltip and the table.
+- **Three states, three spellings.** A number; "—" for a value these calls did not carry;
+  "not reported" for a column the org's source never fills (S-142's `absent`). Under a
+  chart they are two sentences: "No value in this window: …" and "Not in this series: …
+  (`<provider>` does not report …)". Cost per minute needs both of its columns, so a
+  source with minutes and no money is out of it (`absent(…, 'each')`).
+- **Filters that narrow to one org are refused, not ignored.** `?org=`, `assistant_id`,
+  `call_id`, `last`, `pattern`… on `/api/compare` are a 400: an ignored `org=2` would
+  answer with every org under a URL that says one.
+
+**Not done:**
+- **Per org, not per provider.** Rows are orgs, labelled with and filterable by source.
+  A provider-level row would be a figure across orgs, which this step does not take;
+  cost in particular waits on S-144.
+- **No call list and no drill-down** from a bar to the calls behind it.
+- **With today's two sources every compared column is declared by both**, so "Not in
+  this series" is exercised by `ui/src/Compare.test.tsx` over made-up sources and not yet
+  by a real one.
+
+### S-142 — "Not reported by this source" ☑
+**Depends on:** S-108. A chart whose column a source never fills renders the reason
+instead of an empty plot; a mixed selection says which orgs are missing from the series.
+**Must not:** draw a zero for a NULL, or average over orgs that cannot report.
+
+**Files (as built):** `ui/src/reports.ts` (new: `gap`, `unreported`, `absent`,
+`absentNote`, `sourceOf`), `ui/src/charts/NotReported.tsx` (new),
+`ui/src/charts/entry.ts` (`reported`), `ui/src/charts/Pack.tsx` and
+`ui/src/charts/Analysis.tsx` (each card names the columns it reads),
+`ui/src/charts/frame.tsx` + `Bucketed.tsx` + `Ranked.tsx` (`note`), `ui/src/Dashboard.tsx`,
+`ui/src/App.tsx` (loads `/api/sources` once), `ui/src/index.css`,
+`ui/src/reports.test.tsx` (new, 7 tests). No engine change: `/api/sources` already says
+it (S-108).
+
+**As built.** Every dashboard card now names the `calls` columns it draws — for the
+bucketed charts, read off the measures the chart was already given, so the chart and its
+reason cannot be about different columns. The org's source's declared `reports` decides
+one of three things. It fills all of them: the chart, unchanged. It fills none: the card
+stays in its place and reads "Not reported by this source. `<provider>` does not report
+…. That is not a zero: there is no number here to draw." It fills some: the chart, with a
+line under the plot naming the series that will never appear — a `file` org's turn-latency
+chart keeps its p50/p95 lines and says the four component latencies are not reported.
+For a selection across orgs, `absent` lists the orgs whose source fills none of a
+series' columns and `absentNote` is the sentence under the chart.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | any missing column counts as the whole chart (`all: missing.length > 0`) | `a source that fills some of them is a note beside a real chart`, `a chart the source half fills keeps its plot and says what is missing from it` |
+
+**Verified:** `pnpm build` clean, `pnpm test` 82 passed over 8 files; engine untouched
+since S-140 (`cargo test -q --test vocabulary` 10 passed — the UI names no provider).
+
+**Learned:**
+- **The declaration decides, and one test holds it to that.** `the same empty numbers
+  read differently on a source that could have sent them` renders the pack twice over
+  identical all-NULL data: on a source that declares no cost columns the card says "not
+  reported"; on one that declares them it says "No cost breakdown was reported for these
+  calls", as it always did. Nothing looks at the values to choose.
+- **An unknown source is not accused.** Before `/api/sources` answers, or for an org on a
+  word it does not list, `gap` is null and the chart is drawn as before. "We have not been
+  told" must not render as "it cannot".
+- **The reason names columns, not charts.** A source that reports `cost` but no breakdown
+  gets "does not report model cost, voice cost, …" on the Cost card, because that card
+  draws the six slices; the total is still in the ended-group chart's tooltip and table.
+
+**Not done:**
+- **Structured-key cards have no "not reported" state.** They exist only when a call
+  carried the key, so a source that does not report `structured` has no card to replace.
+- **`tool_calls` rows are not declared** (S-108's own gap), so "Tool failures by tool"
+  goes by the `tool_failures` column.
+- **The cross-org sentence is built and tested here but first drawn by S-141 and S-143**,
+  the first screens with more than one org on them.
+
+### S-143 — All orgs at once ☑
+**Depends on:** S-140. An overview across orgs (today every view is one org).
+
+**Files (as built):** `engine/src/compare.rs` (`per_bucket`, `newest_call`,
+`bucket_size`; one `now` for every org), `engine/src/queries.rs` (`stats_at`,
+`selection_of` takes the instant), `engine/tests/across.rs` (+3), `ui/src/Overview.tsx`
+(new), `ui/src/charts/OrgCalls.tsx` (new), `ui/src/App.tsx` (the All orgs tab, and the
+way from a row into that org's dashboard), `ui/src/api.ts`, `ui/src/index.css`,
+`ui/src/Overview.test.tsx` (new, 6 tests).
+
+**As built.** `/api/compare` now also carries, per org, its calls per bucket over the
+window and the instant of its newest stored call, and once for all of them the bucket
+size. The All orgs tab reads it: three tiles (orgs and the sources they are on; calls in
+the window and how many orgs had any; cost), calls over time stacked by org, and a row
+per org — source, calls, share of calls, cost, newest call stored — whose name opens that
+org's dashboard. Counts are added across orgs. Cost is added only over the orgs that
+reported one, and the tile says "over N of M orgs" and names the rest with the reason.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the cost tile sums over no org and shows the empty sum | `a total nobody contributed to is no total, not a total of nothing` |
+| 2 | an org's hue is its place among the orgs on screen | `an org keeps its hue when a filter takes its neighbours away` |
+
+**Verified:** `cargo test -q` 585 passed over 36 suites, clippy clean; `pnpm build` clean,
+`pnpm test` 93 passed over 10 files. Driven in a browser: three orgs on two sources, no
+console error, no failed request.
+
+**Learned:**
+- **One reading of the clock for the whole answer.** Each org is summarised by
+  `queries::stats`, which read `Utc::now()` itself; "the last 7d" asked of two orgs a
+  millisecond apart either side of an hour is two axes, and the stack is laid by bucket
+  stamp. `stats_at(db, f, now)` takes the instant and `compare` reads it once.
+- **A missing bucket is a count of none, and that is the one place a gap may read as
+  nothing.** An org with no dated call in the window has no axis at all; its buckets are
+  absent from the response and the stack has no segment for it. The table twin writes 0
+  there because it is a count — the only kind of number on this screen that may.
+- **Three reasons a cost is not in the total, two of them said.** The org's source never
+  reports cost ("Not in this series: …"); it could and no call in the window was priced
+  ("No priced call in this window: …"); it had no calls, which is not a hole in a total
+  and gets no sentence.
+- **`newest_call` is of everything stored, not of the window.** A window with no calls
+  cannot tell a quiet org from a narrow window; the newest stored call can.
+- **Colour is the org's place in the full org list.** Narrowing to one source keeps the
+  survivors' hues. Past seven, the rest share one grey row named for the orgs in it; an
+  org with no calls in the window is left out of the legend and named under the chart.
+
+**Not done:**
+- **It is a screen of its own, not the dashboard with no org chosen.** The dashboard's
+  layout is saved per org and Patterns and Ask need exactly one; `?org=` stays required
+  there.
+- **No cross-org latency or transfer figure.** Those are per org on Compare; an average
+  across orgs on different sources is the thing S-142 forbids.
+- **The cost total assumes one unit**, as the column did when this was built. S-144 is
+  where an org in another unit leaves the sum.
+
+### S-144 — Money that can be compared `[Rust]` ☑
+**Depends on:** S-141. `cost_currency` beside `cost`; non-USD and credits are shown in
+their own unit and excluded from cross-org sums with a note. **Must not:** convert
+currency (no rate source, no outbound request).
+
+**Files (as built):** `engine/migrations/0007_cost_currency.sql` (new),
+`engine/src/db.rs` (the column, `Call::has_cost`), `engine/src/source.rs`
+(`Field::CostCurrency`, `USD`, `CREDITS`, `is_unit`), `engine/src/sync.rs` (`store`
+refuses a cost with no unit), `engine/src/extract.rs`, `engine/src/import.rs`,
+`engine/src/csv.rs`, `engine/src/export.rs`, `engine/src/sources/file.rs`,
+`engine/src/queries.rs` (dollar sums, `cost_other`, the unit on a row),
+`engine/src/compare.rs` (`cost_other` per org), `engine/tests/money.rs` (new, 11 tests),
+`engine/tests/across.rs`, `engine/tests/server.rs`, `engine/tests/doctor.rs` (fixtures
+that wrote a cost now write its unit),
+`ui/src/money.ts` (new), `ui/src/money.test.ts` (new, 5 tests), `ui/src/Compare.tsx`,
+`ui/src/Overview.tsx`, `ui/src/charts/Pack.tsx`, `ui/src/CallTable.tsx`,
+`ui/src/CallDrawer.tsx`, `ui/src/pdf/calls.ts`, `ui/src/api.ts`, `docs/connectors.md`,
+`docs/templates/connector.rs`, `README.md`.
+
+**As built.** `calls.cost_currency` holds the unit of `cost` and its six parts: an ISO
+4217 code in capitals, or `credits`. The amount is stored as the source charged it.
+Every sum the engine sends — `totals`, each bucket, each assistant's row, an org's
+`cost` and `cost_per_minute` on `/api/compare` — is over the dollar calls only. What the
+selection cost in anything else comes back beside them as `cost_other`, one entry per
+unit, each unit added only to itself; on `/api/compare` each entry has its own rate. A
+call row carries its unit and is shown as given: `$0.42`, `0.42 EUR`, `1,200 credits`.
+The Cost card, the Compare cost chart and the All orgs cost tile are dollar figures that
+say so, and each names under itself what is not in it, in its own unit.
+
+**Where a unit comes from.** The first provider bills in dollars and its call object
+does not say so; its extractor writes `USD` beside any amount. A call record's `cost` is
+dollars unless the record carries `cost_currency`; a CSV map may send a column to it.
+Migration 0007 writes `USD` beside every cost already stored. A call with no cost has no
+unit. `sync::store`, the one way a call reaches the table, refuses a batch holding a
+cost with no unit or a unit that is not the shape above, before it writes any of it.
+
+**Breaks:**
+
+| # | break | went red |
+|---|---|---|
+| 1 | the bucket sums take every cost, whatever its unit | `a_total_is_in_one_unit_and_the_others_are_listed_beside_it` +2 |
+| 2 | `cost_other` selects with `!=` instead of `IS NOT` | `an_amount_with_no_unit_is_counted_and_never_summed` |
+| 3 | import leaves an amount with no unit as NULL | `a_record_with_a_cost_and_no_unit_is_in_the_formats_own_unit`, `an_export_keeps_the_unit` |
+| 4 | any three characters are a unit | `a_unit_that_is_not_a_code_is_refused_by_name` |
+| 5 | the org's dollar rate is over every priced call | `an_org_in_another_unit_has_no_dollar_figure_to_compare` +1 |
+| 6 | unit-less amounts are summed with each other | `an_amount_with_no_unit_is_counted_and_never_summed` |
+| 7 | the backfill needs a total (`AND` for `OR`) | `a_database_from_before_the_column_has_its_costs_in_dollars` |
+| 8 | the extractor writes `USD` on a call with no cost | `a_pulled_call_with_a_cost_is_in_dollars_and_one_without_has_no_unit` |
+| 9 | UI: an amount with no unit gets a `$` | `an amount with no unit is not given a dollar sign` |
+| 10 | UI: an org charged in euros is listed as unpriced | `an org charged in another unit is not in the dollar total, and is named with its own` |
+| 11 | UI: an org charged only in euros keeps a row on the dollar axis | `an org charged only in another unit has no bar on the dollar axis and is named under it` |
+
+**Verified:** `cargo test -q` 596 passed over 37 suites, clippy clean; `pnpm build`
+clean, `pnpm test` 104 passed over 11 files. Driven in a browser against a database made
+before the column (the migration ran on it: 173 stored costs became `USD`) with a fourth
+org imported in euros and credits: its dashboard, All orgs and Compare, light and dark,
+no console error and no failed request.
+
+**Learned:**
+- **The unit was always there; it was in the column's name for itself.** `cost` meant
+  dollars by contract ("a cost in a unit that is not US dollars does not go in `cost`"),
+  so writing `USD` beside the stored rows is recording the rule they were written under,
+  not guessing about them. The same reading is why a record with an amount and no
+  `cost_currency` is dollars: that is what the key has meant since S-102, and a file
+  written last month must still import as the same rows.
+- **NULL is not dollars, and `!=` thinks it is nothing.** `cost_currency != 'USD'` is
+  NULL for a NULL unit, so such a row would have been left out of the dollar sums and
+  out of the list of everything else — a cost on no chart and in no note. `IS NOT` keeps
+  it in the list, where it is counted and given no sum: two amounts with no stated unit
+  are not known to share one.
+- **Excluded from a sum is not the same as unpriced.** Three screens already had a
+  sentence for "no priced call"; an org charged in euros would have been handed it. It
+  gets its own: what it was charged, in its unit, and that it was neither added nor
+  converted.
+- **A shape, not a list.** `is_unit` takes three capitals or `credits`. A list of
+  currencies would be wrong the day a source bills in one that is not on it; no check at
+  all stores `usd`, `$` and `US dollars` as three units that never meet `USD`.
+- **The door found a caller on its first day.** `tests/doctor.rs` stored a cost with no
+  unit through `sync::store` and was refused by name. Fixtures that go around the door,
+  straight to `upsert_call`, still can: those rows are the unit-less ones the API counts
+  and does not sum.
+- **Credits per minute is a real figure and a strange one.** It is shown, because it is
+  the org's own rate in its own unit. It is on no axis, because the axis is dollars.
+
+**Not done:**
+- **No conversion, and no setting for a rate.** A typed-in rate is still an assumed one.
+- **No chart in another unit.** An org billed wholly in euros has an empty Cost chart
+  and a sentence saying what it cost. A chart per unit is a step of its own.
+- **The cost in the Calls-by-ended-group tooltip is dollars only and has no note of its
+  own.** The Cost card on the same screen carries it.
+- **Rules and the brain do not read cost**, so neither was touched.
+- **The table in "The normalised call record" still says `cost` is USD only.** It is
+  outside this step's entry; `docs/connectors.md` and the connector template carry the
+  new rule.
+
+---
+
+## WS-E — Patterns across providers
+
+### S-150 — The wizard asks for a source, not for Vapi ☑
+**Depends on:** S-103. Config step reads the org's provider; "read the agent's prompt" is
+offered only when the source has a catalog, else a paste box.
+
+**Files (as built):** `engine/src/sources/mod.rs` (`Kind.catalog`), `sources/vapi.rs`
+(`true`), `sources/file.rs` (`false`), `engine/tests/catalog.rs` (new, 3 tests);
+`ui/src/api.ts` (`Source.catalog`, `sourceOf`), `ui/src/App.tsx` (asks `/api/sources`
+once, hands the org's source down), `ui/src/patterns/Patterns.tsx` (passes it),
+`ui/src/patterns/Wizard.tsx`, `ui/src/Settings.tsx` (`label` exported, nothing else),
+`ui/src/patterns/WizardSource.test.tsx` (new, 13 tests).
+
+**As built.** `/api/sources` says, per provider, `catalog: true|false` — whether an org on
+it has agents the engine can list. Step 1 of the wizard opens with where the org's calls
+come from, then:
+
+| the org's source | assistants picker | the agent's prompt |
+|---|---|---|
+| has a catalog | shown (empty until a sync fills it) | the checkbox, as before: read on the click that drafts the plan |
+| has none | shown only if the org has assistant rows; otherwise one sentence | a paste box; what is pasted goes as `system_prompt` on the plan request, trimmed, and is absent when empty |
+| not known (list not arrived, or a provider this build does not list) | as "has none" | as "has none" |
+
+**Decided on the owner's behalf:** *not known* is treated as *no catalog*. A paste box
+always works; an offer to read might be an offer of nothing, and it would be made to
+exactly the org nobody has described. A pasted prompt takes the path a read one always
+took — one field on the `plan` request, priced inside that message's ceiling and refused
+above the cap — and is stored nowhere: there is no new route, no new column and no new
+model call. Nothing is sent when it is typed; a test holds that the first request is the
+plan the person asked for.
+
+**Learned:** "has a catalog" could not be read off anything the browser already had. The
+obvious proxy — the org has no assistants — is also true of a pulled org that has not
+synced yet, and would have swapped that org's checkbox for a paste box until its first
+sync. It is a fact about the provider, so the provider says it (`Kind.catalog`), and
+`a_provider_with_no_catalog_lists_nothing` holds the flag to what `Source::catalog`
+returns. The wizard already had a piece of state called `source` (newest-N or pasted
+ids); the prop is `source` outside and `kind` inside.
+
+**Break:** `hasCatalog` forced `true` in `Wizard.tsx` → 5 of `WizardSource.test.tsx` red.
+### S-151 — A rule knows which words are portable `[Rust]` ☑
+**Depends on:** S-101. `ended_reasons` are a provider's codes; `rule-check` warns when a
+rule using them is applied to another provider's org, and `SynthesizeRule` is told to
+prefer `ended_groups`.
+
+**Files (as built):** `engine/src/rules.rs` (`Checked::provider_codes`,
+`Checked::tool_names`, `portability`), `engine/src/cli.rs` (`rule-check --written-on
+--applied-to`), `engine/tests/portable.rs` (new, 7 tests), `engine/tests/cli.rs` (the
+written-down flag surface), `brain/baml_src/rule.baml`, `brain/src/graphify_brain/plan.py`
+(`DSL`), `brain/src/graphify_brain/synth.py` (two ceilings), `brain/tests/test_prompts.py`
+(+3).
+
+**The rule as built.** A checked rule can say which of its words are a provider's:
+`provider_codes()` is `ended_reasons`, blanks out. Everything else in the DSL is ours on
+every source. `rules::portability(rule, written_on, applied_to)` is `None` when the two
+providers are the same or the rule holds no codes, and otherwise one sentence naming the
+codes, whose they are, and `ended_groups` as the way out. `rules.rs` is handed the two
+provider words and holds none (a test reads the file). `tool_names()` is beside it for
+S-152: tool names are an *org's* words, not a provider's, and get their own check there.
+
+**`rule-check`.** `--written-on P --applied-to Q`, both or neither (clap `requires`), each
+a provider this build knows or an error naming the ones it does. The warning goes to
+**stderr**; stdout is still the matching ids and nothing else, because the brain reads it.
+Exit 0: two sources may share a code and a file may use any codes its author likes, so
+this is a warning and never a refusal. `rule-check` still opens no database — which is why
+the providers are flags and not looked up from an org.
+
+**What a model is now told** (not evaluated against one — no key here, and a model call
+needs a shown cost and a go). `plan.DSL`, which all four pattern functions are shown,
+gained two sentences after the list of groups: the groups mean the same on every call
+wherever it came from; a raw reason is one source's code and a rule naming one matches
+nothing on another's calls. `SynthesizeRule` gained a bullet — `ended_groups` before
+`ended_reasons`, a raw reason only when its group is too wide, and say so in `reason` —
+and `RefineRule` a two-line paragraph to the same effect, since it returns a whole rule.
+
+**Learned:** the prompt guard did its job in the direction that matters. The added bullet
+took `SynthesizeRule`'s fixed prompt to 3,739 characters against a measured ceiling of
+3,600, and `test_both_prompts_are_no_bigger_than_the_estimate_allows` went red: the quote
+shown before a synthesis would have been an under-count. `SYNTHESIZE_PROMPT_CHARS` is now
+4,000 and `REFINE_PROMPT_CHARS` 3,600 (measured 3,739 and 3,299), so the shown cost rises
+by about 130 input tokens per call and stays a ceiling.
+
+**Break:** the provider comparison removed from `portability` →
+`the_warning_is_for_a_providers_codes_on_another_providers_calls_and_nothing_else` and
+`rule_check_is_quiet_when_there_is_nothing_to_say`.
+### S-152 — Copy a pattern to another org `[Rust]` ☑
+**Depends on:** S-151. Re-validated against that org's own sample (labels cost money:
+cost shown, go required); agreement recorded per org.
+
+**Files (as built):** `engine/src/copy.rs` (new: `copy`, `check`, `record`),
+`engine/src/db.rs` (`copy_pattern`, `record_agreement`, `CheckedLabel` — the only writes),
+`engine/src/server.rs` (three routes; `spawn` split so a caller can keep the job id),
+`engine/src/rules.rs` (`subjects` is `pub(crate)`), `engine/src/lib.rs`,
+`engine/tests/copy.rs` (new, 14 tests); `ui/src/patterns/Elsewhere.tsx` (new),
+`ui/src/patterns/Elsewhere.test.tsx` (new, 13 tests), `ui/src/api.ts`, `ui/src/index.css`,
+`ui/src/patterns/Patterns.tsx` and `ui/src/App.tsx` (the org list handed down).
+**No migration.** `agreement` and `sample_size` were already one figure per pattern row,
+and a pattern row is one org's: "per org" needed no column.
+
+**As built.** Three routes, and only the middle one can lead to a model.
+
+| route | does | costs |
+|---|---|---|
+| `POST /api/patterns/{id}/copy` `{org}` | one new `patterns` row in the other org, then the rule run over *that* org's calls. Answers the new pattern, `matched`/`of` there, and `warnings` | nothing: no job, no brain |
+| `POST /api/patterns/{id}/check` `{model, max_usd, last?}` | starts an ordinary `label` job over the pattern's own org's newest calls with a transcript (25 by default, 200 at most), built by the engine from the pattern's stored criterion and plan | parks on `ESTIMATE`; reads nothing until `POST /api/jobs/{id}/go` |
+| `POST /api/patterns/{id}/agreement` `{job}` | scores the stored rule against that finished job's labels and writes `pattern_labels`, `agreement`, `sample_size` on this pattern | nothing: the labels are already bought |
+
+**What crosses, and what does not.** Name, criterion, plan, rule, chart, the model's name
+and `created_at` (the screen calls it "learned on", and it was). Not `agreement` and not
+`sample_size`: both NULL on the copy, drawn "—". Not `assistant_ids` (`[]`: those ids are
+the first org's agents). Not mode or cap: a copy is `free` at the default cap whatever the
+original spends. No row of `pattern_labels` or `pattern_matches` is read or written for
+the original; the copy's matches are made by `rules::apply_one` from the other org's calls.
+A rule's phrases do cross — they are the rule — and were written from the first org's
+transcripts; the screen shows the rule above the button that copies it.
+
+**Warnings on a copy.** S-151's `portability` when the two orgs' providers differ, and
+one of this step's own: tool names in the rule that no agent and no call in the other org
+has. A tool name is an org's word, not a provider's, so two orgs on the same source can
+still disagree about it.
+
+**Decided on the owner's behalf.**
+- *Copy is free and the check is separate*, not one paid action. A copy that could only be
+  made by paying would put a model call behind "copy"; a copy that silently kept the old
+  agreement would show a figure nobody measured there. So: copy, see "—", and the check is
+  the same priced button the wizard has.
+- *The check's request is built by the engine*, from the stored pattern. The browser sends
+  a model, a cap and a count — never a criterion, a plan or call ids — so a check cannot be
+  pointed at another org's calls or another question.
+- *`agreement` is recorded only from a job that proves what it is*: kind `label`, status
+  `done`, `jobs.org_id` equal to the pattern's org, and the same criterion and plan as the
+  pattern has now. Anything else is a 409 and writes nothing. Labels bought on one org's
+  calls can therefore never be written on another org's pattern, whoever asks.
+- *A labelled call that retention took before the record* is left out of both sides of the
+  figure and counted as `gone`.
+- *Leaving the screen with a price unanswered is a no*: the parked job is stopped, having
+  read nothing, so it does not hold the engine's slot for the half hour it would wait.
+- *No `copied_from` column.* Nothing reads it yet, and it would be the one thing on the
+  copy that points back into the first org.
+
+**Known gap.** The record is a third request from the browser. A tab closed after the go
+and before it leaves paid labels in the job row and nothing on the pattern;
+`POST …/agreement {job}` with that id still records them, and is idempotent. Folding the
+record into the job's own finish is the fix and is not in this step.
+**Closed by S-155.**
+
+**Learned:** the Must-never here is mostly about ids. A call id names a call only inside
+an org, both orgs can hold the same one, and `pattern_labels` is keyed by pattern and call
+— so "the copy has its own labels" is only true if every label is checked against the
+copy's org before it is scored. The test world holds a call `shared` in both orgs, matching
+in one and not in the other, for exactly that. Second: agreement on the screen reads as a
+property of the rule, and it is a property of a rule *and a sample*; the copy card says
+"Agreement there: —" in the same sentence as the count it did measure.
+**Not evaluated against a model.** No prompt changed in this step, and no model was called
+building it: the engine tests use a shell script for a brain, and the browser run stopped
+at the price.
+
+**Break:** `Db::copy_pattern` made to carry `agreement` and `sample_size`, and the org
+comparison in `copy::record` switched off → 4 of `engine/tests/copy.rs` red
+(`a_copy_carries_the_definition_and_nothing_the_pattern_found`,
+`another_orgs_labels_are_never_recorded_on_this_orgs_pattern`,
+`a_job_that_is_not_a_finished_labelling_of_this_question_is_not_recorded`,
+`a_copy_is_free_and_its_check_reads_nothing_until_the_go`).
+### S-153 — No provider's name in a prompt ☑
+**Depends on:** S-106. The brain's BAML and Python name no provider; a test holds it.
+
+**Files (as built):** `brain/baml_src/rule.baml` (one field description),
+`brain/tests/test_prompts.py` (new, 16 tests), `brain/tests/test_vocabulary.py` and
+`engine/tests/vocabulary.rs` (the `rule.baml` exception deleted from both; the brain's
+list is now empty and a test holds it empty).
+
+**What changed in what a model is sent.** One sentence, in the output schema of
+`SynthesizeRule` and `RefineRule`: `ended_reasons` was "Raw Vapi ended reasons, any one of
+which counts." and is "The calls' own raw codes for how a call ended, verbatim, any one of
+which counts." Nothing else in any prompt named a provider.
+
+**The test.** `test_vocabulary.py` reads `baml_src/` as files. `test_prompts.py` reads
+what leaves: every function is rendered with `b.request.X(...)` (built, never sent) with
+the real `plan.DSL` in it, and the body may name none of the voice platforms "Expansion"
+researches — built or only planned, whole words, any case. The same list is walked over
+`brain/src` and `brain/baml_src`. The companies whose *models* the brain calls are not on
+it: `clients.baml` has to name those.
+
+**Learned:** S-106's guard could only ever hold the brain to the providers that exist,
+because its words are read out of the engine's table, and that table gains a row when a
+connector lands — i.e. after the prompt that names it. A prompt is the one place where
+that order is the wrong way round, so this test carries its own list.
+**Not evaluated against a model.** There is no key on the build machine and a model call
+needs a shown cost and a go. The rewording is checked for what it says, not for what a
+model does with it; the first paid synthesis after this step is the first evidence.
+
+**Break:** `Raw Vapi codes` put back in `rule.baml` → 4 red:
+`test_no_prompt_names_a_platform[SynthesizeRule]`, `[RefineRule]`,
+`test_no_source_file_of_the_brain_names_a_platform`, `test_no_providers_word_is_in_the_brain`.
+### S-154 — Speakers are normalised at the seam `[Rust]` ☑
+**Depends on:** S-110. Each source maps its roles to `User` / `AI`; `rules.rs` stops
+accepting synonyms.
+
+**Files (as built):** `engine/src/source.rs` (`Speaker`, `line`, `transcript`),
+`engine/src/rules.rs` (`side` reads `Speaker::of_label` and nothing else),
+`engine/src/extract.rs` and `engine/src/import.rs` (each source's own mapping),
+`engine/tests/speakers.rs` (new, 8 tests), `engine/tests/kit/mod.rs` +
+`engine/tests/conformance.rs` (one new check and the record made to break it),
+`docs/templates/connector.rs`, `docs/connectors.md`.
+
+**The rule as built.** `source::Speaker` is `User` / `Agent` / `System`, written `User`,
+`AI`, `System` — exact, one case. A source with turns writes `source::line(speaker, text)`;
+a source that is handed text runs it through `source::transcript(raw, who)`, where `who`
+is its own table from what it writes before a colon to a `Speaker`. A head `who` does not
+know is left exactly as it was: it is the rest of the turn above. `rules::side` no longer
+lower-cases, trims or lists anything; the pulled source keeps the spellings `rules.rs`
+used to accept for it (`ai|bot|assistant`, `user|human`, `system`, any case), and the file
+source accepts the same plus `agent`, the format's own role word, for a hand-written
+`transcript`. `turns` was already the format's three roles.
+
+**Learned:** the synonyms were not only vocabulary in the wrong file, they were a
+mis-parse: `User: two things.\nAssistant: that is who I asked for` was two turns, the
+second by the agent, so a rule about the caller missed the caller's own sentence. With
+exact labels it is one turn (`a_sentence_that_opens_with_an_old_synonym_stays_with_its_speaker`).
+The other direction is the cost: a transcript nobody normalised is now one unclaimed turn
+and every `speaker` rule says "no" on it without complaint — which is why the conformance
+kit gained a check (`has a transcript with no User:, AI: or System: line`).
+**Not migrated:** rows already stored. A pulled row has only ever carried `AI:` / `User:`
+(every fixture and the probe); an *imported* row whose file spelled a speaker `Bot:` or
+`Human:` before this step keeps that text until the file is imported again (an import is
+an upsert). No migration was added for it: rewriting stored transcripts in SQL would need
+the mapping in a second place.
+
+**Break:** `"bot"` put back into `rules::side` →
+`the_rule_engine_reads_three_spellings_and_no_synonyms`: `Bot is read as the agent`.
+### S-155 — A paid agreement check records itself `[Rust]` ☑
+**PR:** one. **Depends on:** S-152. **Files (as built):** `engine/src/jobs.rs`
+(`start_check`, `finish_check`, `done`; `launch` and `unclosed` are what was already
+there, given names), `engine/src/copy.rs` (`measure`, `Labelled`, `Measured`, `WRITTEN`,
+`unwritten`; `record` is now the row's proof, the measuring `measure` does, and the write),
+`engine/src/db.rs` (`finish_check`, `Agreement`; `close_job` and `write_agreement` are the
+statements `finish_job` and `record_agreement` ran, so both callers run the same ones),
+`engine/src/server.rs` (`check_pattern` calls `jobs::start_check`; `spawn_id` is folded
+back into `spawn` and its guard is `room_for_a_job`), `engine/tests/copy.rs` (12 new
+tests, 26 in all); `ui/src/patterns/Elsewhere.tsx`, `ui/src/patterns/Elsewhere.test.tsx`
+(6 new tests, 19 in all), `ui/src/api.ts` (`recordAgreement` and `Agreement` are gone).
+No migration, no brain change, no prompt change.
+
+**Today:** S-152's known gap. A check is three requests from the browser — start, go,
+record — and the third is the only thing that writes the agreement. A tab closed after
+the go and before it leaves labels that were paid for in the job row and "—" on the
+pattern. **Change:** the job's own finish writes the agreement. A check that ends `done`
+closes its row, books its cost and writes `pattern_labels`, `agreement` and `sample_size`
+in one transaction, under the conditions S-152 set: the pattern's own org, its criterion
+and plan as they are when the job ends, and calls retention took left out and counted.
+`POST …/agreement {job}` stays, idempotent, for a client that still sends it; the screen
+stops sending it. **Acceptance:** with no third request a finished check has written its
+pattern's agreement, once; recording the same job again through the route changes
+nothing; a labelling that was not started as a check writes on no pattern. **Must not:**
+call a model, move the go, write one org's labels on another org's pattern, write 0 where
+nothing was measured, or let a measurement that cannot be written keep a paid job from
+closing and its cost from being booked.
+
+**As built.** A check is the same labelling job and the same two clicks. `check_pattern`
+starts it with `jobs::start_check`, which is `start` with `Kind::Label` and one more fact:
+the pattern it is a check of. That fact rides on the job's own `Spawn` and, for anyone
+reading the table, in the row's `input` envelope (`{"org", "pattern", "body"}`); the brain
+is handed `body` as before and is never told. When the child ends and `classify` reaches
+its `done` arm, a check goes to `finish_check` in place of `finish`:
+
+1. under the database lock, `copy::measure` runs the pattern's rule over the calls the job
+   labelled. It reads, and writes nothing;
+2. `Db::finish_check` writes the day's spend, the job row (`done`, output, cost, note),
+   the `pattern_labels` rows and `agreement` / `sample_size` in one transaction;
+3. if the measurement was refused, or that transaction failed, the job is closed the way
+   any `done` job is — cost booked, labels kept in `output` — with a note saying that
+   nothing was written and why. `POST …/agreement {job}` still takes it afterwards.
+
+| S-152's condition | where the job's own finish holds it |
+|---|---|
+| kind `label` | `start_check` starts no other kind |
+| status `done` | only `classify`'s `done` arm gets here, and the row turns `done` in the transaction that writes the figure |
+| `jobs.org_id` is the pattern's org | the org the job was started and booked under, against the pattern's org as read at the finish |
+| the pattern's criterion and plan, as they are now | the request the brain was sent, against the pattern as read at the finish |
+| a labelled call retention took | left out of both sides, counted, and the count is in the note |
+| no pattern, no rule, or nothing left to measure | nothing written; `agreement` and `sample_size` stay NULL |
+
+**What the row says.** `jobs.note`, the engine's sentence about an ending, in one of two
+forms: `this check is written on pattern 7: the rule and the model agree on 2 of 3 calls;
+the rule matched 1 and the model 2` (then `; 1 labelled call was no longer stored and is in
+neither figure` when one was), or `this check wrote nothing on pattern 7: <the reason the
+route gives>; what it returned is kept in this job`. What `classify` has to say about the
+cost follows after a semicolon. The same sentence goes into the log, after the commit.
+
+**The route** answers as it did. `copy::record` checks that the row is a `done` labelling,
+then measures with what `measure` measures with and writes with the statements the finish
+writes with, so recording a check that already recorded itself rewrites the same rows and
+the same figure.
+
+**The screen** sends the price and the go and nothing after them. When the job is `done`
+it shows the engine's sentence and what the run cost. When the sentence opens with the
+words of a check that wrote, that is the result, and the screen asks for the pattern
+again, whose own row now carries the figure; otherwise it is shown as an error. While the
+calls are being read it says that leaving the page loses nothing.
+
+**Decided on the owner's behalf.**
+- *No migration.* Which pattern a job checks is carried by the job and written in the
+  `input` envelope, where the org already was before `jobs` had a column for it. Nothing
+  reads it back yet; it is there so that a parked, failed or abandoned check still says
+  what it was for.
+- *One transaction, and the close never waits on the measurement.* Close, cost, labels and
+  figure commit together: a `done` check has its figure, and a figure is never on a
+  pattern beside a job that is not `done`. When the measurement cannot be made or cannot
+  be written the job still closes and its cost is still booked. A paid job left `running`
+  over a figure would be the thing `finish` exists to prevent, reached from a new side.
+- *A check that could not be measured ends `done`, not `failed`.* Its labels were bought
+  and are in `output`, and the route records only a `done` job; `failed` would strand them.
+- *Only a job started as a check records itself.* The wizard's labelling asks the same
+  kind of question and is a draft nobody said to write on a pattern. It is left alone, and
+  the route still records it when asked.
+- *The pattern is read at the finish, not at the price.* S-152 said "the same criterion
+  and plan as the pattern has now", and now is when the write happens. A pattern edited
+  while its check ran gets nothing written and a sentence saying so.
+- *The sentence has counts and no percentage.* The screen draws the percentage from the
+  pattern's own row; a second rounding of one fraction is a second figure to disagree with.
+- *The screen reads the engine's sentence, and the job gained no field.* The note is the
+  one place the engine records which way a check ended, and `Job` is a shape four of the
+  screen's test files build by hand. The coupling is one literal (`WRITTEN`):
+  `the_screen_reads_the_opening_the_engine_writes` reads the screen's source and fails
+  when the two stop being the same words, which is `engine/tests/vocabulary.rs`'s method.
+  The check's clause opens the note so that this is a prefix and not a search — a reason
+  can quote a pattern's own name, and a name can say anything.
+- *`recordAgreement` is removed from the browser's client*, not kept unused. The route
+  stays in the engine for a client that still sends it.
+- *One new sentence on the screen* (the hint while the run is reading), and the result
+  line is now the engine's wording, which names the pattern by its number.
+- *The log line is written after the commit*, where `finish` writes it before. "Kept in
+  this job" and "written on pattern" are true only of a row that closed.
+
+**Breaks.** Each made, seen red, and put back.
+1. `start_check` made to start an ordinary labelling → 7 of `engine/tests/copy.rs` red:
+   `a_check_that_finishes_has_written_its_own_agreement_once`,
+   `recording_a_finished_check_again_through_the_route_changes_nothing`,
+   `a_labelled_call_purged_before_the_job_ended_is_left_out_and_counted`,
+   `a_check_whose_pattern_is_no_longer_what_it_was_asked_about_writes_nothing`,
+   `a_check_that_labelled_nothing_says_so_and_leaves_the_pattern_unmeasured`,
+   `an_agreement_that_cannot_be_written_does_not_keep_a_paid_job_open`,
+   `a_check_that_did_not_say_what_it_cost_says_so_after_what_it_wrote`. The same seven are
+   red against the engine as it was before this step, given only the `WRITTEN` constant
+   the test file names so that it compiles.
+2. `Db::finish_check` made two transactions, the close first →
+   `an_agreement_that_cannot_be_written_does_not_keep_a_paid_job_open`: `0.0246` booked
+   for a `0.0123` job, because the fallback closed a row the first half had closed.
+3. The same two transactions, the agreement first →
+   `a_check_whose_row_cannot_be_closed_writes_no_agreement`: `labels were written by a job
+   that never closed`.
+4. The org comparison switched off where it now lives, `copy::labels_of` (S-152's own
+   break) →
+   `another_orgs_labels_are_never_recorded_on_this_orgs_pattern` and
+   `a_check_whose_pattern_is_no_longer_what_it_was_asked_about_writes_nothing`.
+5. The screen's `WRITTEN` given other words →
+   `the_screen_reads_the_opening_the_engine_writes` in the engine's suite and `the second
+   click is the go, and it is the last thing sent` in the screen's.
+
+The screen's tests against the screen as it was: 7 of 19 red.
+
+**Verified.** `cargo test -q` 694 passed, 0 failed (`--test copy` 26); `cargo clippy
+--all-targets -- -D warnings` clean; `pnpm build` clean and `pnpm test` 155 passed; the
+brain's `uv run pytest -q` 315 passed with no brain file changed. `--test copy` run on
+repeat: 0 failed of 40 on its own, 0 of 100 across four at once.
+**Not evaluated against a model.** No prompt changed and no model was called: the engine
+tests use a shell script for a brain and the screen's tests stub `fetch`.
+
+**Learned.** The gap was not the third request. It was that "the job is done" and "the
+figure is written" were two facts with a browser between them, and moving the write into
+the engine without the transaction would have kept the gap, a few microseconds wide, where
+no ordinary test can see it. Breaks 2 and 3 are the two orders of two writes, and each
+fails a different test — both are made to fail by a trigger, the way `engine/tests/jobs.rs`
+makes SQLite refuse a statement. Second: "once" needed something to count. Label rows are
+replaced by key, so writing them twice looks exactly like writing them once; the test puts
+a trigger on each table and counts three rows and one figure. Third: the old screen test
+double-clicked the go against a stubbed job that finishes at once, so the second click
+landed on a button that had already gone back to "Price a check" and priced another check.
+Its "sent once" counted goes and never looked at prices: that test, as it was and against
+the screen as it was, fails with one line added (`expect(posts('/check')).toHaveLength(1)`
+finds 2). The main test is now one click and the whole list of what was sent, and a double
+click has its own test with the job held reading for one poll, which is when a real second
+click arrives.
+
+**Not done.**
+- Somebody who left before the end finds the figure on the pattern when they come back,
+  and finds nothing if the check wrote nothing: that sentence is on the job
+  (`GET /api/jobs/{id}`) and no screen lists finished jobs. Nothing retries such a check;
+  the route takes it when asked.
+- `rules::subjects` still reads every call of the org to score a few dozen, as S-152's
+  route did — now in the job's thread, and still under the database lock.
+- A panic inside the measurement is not caught (nothing in the engine catches one) and
+  would leave the row `running` until the next boot closes it `abandoned`.
+
+---
+
+## WS-F — Packaging and docs
+
+### S-160 — Say what it is now ☑
+README, `Cargo.toml` description, CLI `about`, `.claude/CLAUDE.md` first paragraph.
+
+**Files (as built):** `README.md` (new opening, "Where calls come from", "Run it from
+source"; the import section retitled), `engine/Cargo.toml` (description),
+`engine/src/cli.rs` (a comment; the `about` was already the manifest's), `.claude/CLAUDE.md`
+(first paragraph only), `engine/tests/positioning.rs` (new, 4 tests).
+
+**What it says now:** open-source, self-hosted call analytics for voice agents; two
+sources built (Vapi pull, file import); ElevenLabs Agents, Twilio Voice, Retell, CSV
+import, the webhook receiver and cross-source charts each named as **planned, not built**.
+No platform or product the research table marks search-level is named anywhere.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | README gains "Works with Vapi, Retell and LiveKit." | `nothing_claims_a_platform_this_build_cannot_read` |
+| 2 | the manifest's description put back to the Vapi-only sentence | `every_source_this_build_knows_is_named` |
+| 3 | `about = "Vapi call analytics"` on `Cli` | `help_says_what_the_manifest_says` |
+| 4 | the rule stops requiring "not built" beside a planned name | `the_rule_catches_what_it_is_for` |
+| 5 | a doc comment put back on `Cli` | **nothing** — see (a) |
+
+**Verified:** `cargo test -q` 442 passed over 25 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched.
+
+**Learned:**
+- **(a) The CLI's `about` never said what the doc comment said.** `#[command(about)]`
+  with no value is the manifest's description, and a doc comment on the struct loses to
+  it. So `--help` has been printing `Cargo.toml`'s sentence since S-3 and "pulls Vapi
+  calls" was read by nobody. Two of the step's four places were already one place; the
+  test pins that instead of pretending to have made it so.
+- **(b) Prose is the one thing in the repo nothing compiles**, so the README could claim
+  a connector the day before it exists and stay green. The guard is two-directional: a
+  name on `sources::PROVIDERS` must be in all three texts, and a planned platform may be
+  named only in a paragraph that says "not built". The second half is crude — it reads
+  paragraphs, not meaning — and that is stated rather than hidden.
+- **(c) Not naming the search-level platforms is the only checkable form of "make no
+  claim about them".** The old README's reasons to import ("a framework with no call
+  log") were claims about products nobody here had opened a page of.
+
+**Not done:**
+- `.claude/CLAUDE.md`'s "Hard rules" still reads "Vapi is GET-only. A unit test greps
+  `engine/src/vapi.rs`", which S-49/S-72 made untrue in detail; the step names the first
+  paragraph only. `brain/pyproject.toml`'s description still says Vapi. The `sync`
+  subcommand's help still says "Pull calls from Vapi" (true for a `vapi` org, silent
+  about a `file` one). `engine/src/cli.rs`'s other help text is WS-A's and WS-C's to move.
+- The README's "Run it from source" was written from the Dockerfile's build order and
+  the CLI's own help, and the release build it names was run (S-162); the Settings-page
+  sentence was not clicked through in a browser for this step.
+### S-161 — How to write a connector ☑
+`docs/connectors.md`: the checklist in WS-B, a template file, the conformance kit.
+
+**Files (as built):** `docs/connectors.md` (new), `docs/templates/connector.rs` (new),
+`engine/tests/kit/mod.rs` (new — the kit), `engine/tests/conformance.rs` (new, 21 tests),
+`engine/tests/positioning.rs` (the guide joins the prose it reads), `README.md` (one
+pointer). No `engine/src` change, no dependency.
+
+**What was built, and what "the conformance kit" turned out to mean.** WS-B says each
+connector carries "the conformance tests of S-108", and S-108 is not built. The kit here
+is the half that needs no capability list: `kit::check(&source, &window, &scope)` returns
+every way a source's output breaks the seam's *shape* — id, org, `created_at` present,
+fixed-width UTC instants, no `synced_at` / `fetched_at`, group one of the eleven and never
+a reason without one, `recording_url` a URL, amounts finite and not negative, tool counts
+equal to tool rows, JSON columns that parse, and the window honoured (`last`, strictly
+after `since`, newest first). S-108 adds "fills only what it declares" to the same file.
+The template is the `Source` half of a connector for a platform called "Example" that
+does not exist, with made-up keys, and it is **compiled and run through the kit by the
+suite** (`#[path]` from `engine/tests/conformance.rs`), so it cannot rot.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the template defaults a missing price to `0.0` | `what_the_template_was_not_told_is_null_and_never_zero` |
+| 2 | the template says `false` for a transfer nobody mentioned | same |
+| 3 | the template ignores `window.since` | **nothing**, first time — see (b); then `the_template_conforms` |
+| 4 | the template ignores `window.last` | `the_template_conforms` |
+| 5 | the template names `reqwest` | `the_template_makes_no_request` |
+| 6 | the kit stops checking `synced_at` | `the_kit_catches_a_source_that_reads_the_clock` |
+| 7 | the kit stops checking `window.since` | `the_kit_catches_a_window_that_was_ignored` |
+| 8 | the Vapi source stamps `synced_at` itself | `the_vapi_source_conforms_on_its_probe_fixtures` |
+| 9 | the guide names `engine/src/sources/elsewhere.rs` | `every_file_the_guide_names_exists` |
+| 10 | the guide gains "Works for LiveKit too." | `nothing_claims_a_platform_this_build_cannot_read` |
+
+**Verified:** `cargo test -q` 463 passed over 26 suites; `cargo clippy --all-targets --
+-D warnings` clean. Brain and UI untouched.
+
+**Learned:**
+- **(a) The kit's own test found a hole in the kit before any source did.** The instant
+  check was "24 characters, ends in `Z`, a `.` at 19, parses as RFC 3339" — and
+  `2026-12-01 12:00:00.000Z`, with a space, passed all four: chrono's RFC 3339 parser
+  takes a space for the `T`. Such a string sorts before every `T` string regardless of
+  time, which is the exact property the check exists for. The `T` is now checked by hand.
+  The same list of bad instants would have been "obviously covered" by reading.
+- **(b) `last: 1` after a sort hides a `since` that was never applied.** Break 3 stayed
+  green because the test narrowed both ends of the window at once and the newest call
+  survived either way. The two are now asserted apart, with a call created *at* `since`
+  so that "strictly after" is what is being tested. Same family as S-101 (b): a break
+  green for the wrong reason.
+- **(c) A check with only conforming sources to read has never failed.** Every kit check
+  has a record made to break it, and `one_fault` asserts *exactly one* fault — so a
+  spoiled record that trips a second check by accident is also a red test.
+- **(d) Vapi's source passes the kit only because Vapi's own timestamps happen to be the
+  seam's shape.** `extract.rs` stores `createdAt` verbatim; nothing normalises it. True
+  on the probe fixture, and the kit now says so on every run — but it is the platform's
+  property, not the connector's.
+- **(e) "A row with no `created_at` is never purged" is a seam rule nobody had written at
+  the seam.** S-102 found it for imports. The kit applies it to every source, and the
+  template refuses a call with no time rather than storing one retention cannot see.
+
+**Not done:**
+- **S-108's half of conformance** (declared columns), and so the WS-B line "the
+  conformance tests of S-108" is still not fully satisfiable.
+- **The kit names `cost_vapi`** (as `cost_platform` in its messages). S-105's rename is a
+  one-word edit in `engine/tests/kit/mod.rs`.
+- **The guide's checklist item on keys** ("a sentinel key absent from every error") is
+  not something the kit can run; it is a review line.
+- **No connector was written with the guide.** It has been read against the two sources
+  that exist; the first real third one will find what it left out.
+### S-162 — Releases ☐ (configured and dry-run on one platform; never run in CI; publishing waits on the owner)
+Tagged builds: binaries per platform and a container image, from CI.
+
+**Why it is still open.** Nothing has been tagged, published or released, and nothing
+here may be: the step is done when a tag has produced archives and an image, and that is
+the owner's to start. What exists is the configuration and one local dry run.
+
+**Files (as built so far):** `.github/workflows/release.yml` (new),
+`scripts/release-check.sh` (new), `scripts/package.sh` (new), `engine/tests/release.rs`
+(new, 8 tests), `.gitignore` (`dist/`), `README.md` (one line under "Planned, not
+built"). No `engine/src` change, no dependency, `Dockerfile` and `ci.yml` unedited.
+
+**What is configured.**
+- **`release.yml`** runs on a `v*` tag or by hand. `check` refuses a tag that is not `v` +
+  the version in `engine/Cargo.toml`. `binaries` builds the dashboard, then the engine
+  `--release --locked`, for four targets — `x86_64-` and `aarch64-unknown-linux-gnu`,
+  `aarch64-` and `x86_64-apple-darwin` — packs each with `scripts/package.sh`, runs the
+  packed binary's `version` where the runner can, and attaches archive + `.sha256` to the
+  run. `image` builds the existing `Dockerfile` for `linux/amd64` with `push: false`.
+- **Publishing is two more jobs and three conditions.** `publish-image` (to
+  `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`) and `publish-release` (a
+  **draft** GitHub release with the archives) run only on a push
+  (S-185), when the ref is a `v*` tag **and** the repository variable `RELEASE_PUBLISH` is exactly `true`. Until an owner sets it, a
+  tag is a dry run. The top-level token is `contents: read`; only those two jobs ask for
+  more.
+- **`scripts/package.sh <target>`** refuses a binary that does not contain the name of
+  the script the built `ui/dist/index.html` loads — i.e. one compiled without the
+  dashboard, or against an older build of it — and leaves nothing in `dist/` when it
+  refuses. The archive is the engine and the README.
+
+**Dry run (2026-12-28, this machine, linux x86_64 only).** `scripts/release-check.sh
+v0.1.0` → `0.1.0`; `pnpm install --frozen-lockfile && pnpm build`; `cargo build --release
+--locked --target x86_64-unknown-linux-gnu` (1m 20s); `scripts/package.sh
+x86_64-unknown-linux-gnu` → `dist/graphify-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
+(5.2 MB; the binary is 14.6 MB) and its `.sha256`, which `sha256sum -c` accepts. Unpacked
+elsewhere: `graphify version` → `graphify 0.1.0`; `graphify demo` wrote 240 calls;
+`graphify serve --no-open` returned the built `index.html` at `/` and the 632 KB script
+it names with a 200. The workflow file parses as YAML with the five jobs and the two
+gates where they are meant to be. `dist/` was then deleted.
+
+**Not run, and why.**
+- **The workflow itself.** There is no way to run GitHub Actions from here, so the runner
+  labels (`ubuntu-24.04-arm`; `macos-latest` building for `x86_64-apple-darwin`), the
+  action versions not already used by `ci.yml`, the artifact hand-off between jobs and
+  `gh release create` are **unexecuted**. The first "Run workflow" from a branch is the
+  real test, and it publishes nothing.
+- **The three other targets.** Only linux x86_64 was built.
+- **The container image.** A Docker daemon was started and the base image pulled, but
+  `docker build` stops at the first `pnpm install` with `SELF_SIGNED_CERT_IN_CHAIN`: this
+  machine's egress proxy re-signs TLS and a container does not trust it. Getting past
+  that means installing the machine's CA in every build stage — a different Dockerfile
+  from the one that ships — so it was not done. The Dockerfile is unchanged since S-32.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `publish-image` gated on the tag alone | `the_release_workflow_cannot_publish_without_a_tag_and_the_owners_switch` |
+| 2 | the dry-run `image` job set to `push: true` | same |
+| 3 | the top-level token given `contents: write` | same |
+| 4 | `publish-release`'s gate joined with `\|\|` | same |
+| 5 | `release-check.sh` stops comparing tag and version | `a_tag_that_is_not_the_manifests_version_is_refused` |
+| 6 | `package.sh` stops looking inside the binary | `a_binary_compiled_without_the_dashboard_is_not_packed` |
+| 7 | `package.sh` stops requiring `ui/dist` | same |
+
+**Verified:** `cargo test -q` 495 passed over 29 suites; `cargo clippy --all-targets --
+-D warnings` clean.
+
+**Learned so far:**
+- **(a) "The dashboard is in the binary" can be checked on a binary that cannot be run.**
+  Vite names its script by content hash and `build.rs` embeds `index.html` whole, so the
+  script's name is in the binary as bytes. `grep -a -F` for it proves the binary was
+  compiled against *this* `ui/dist`, on a cross-compiled target as well as a native one —
+  which matters because a build without the dashboard succeeds and serves a page saying
+  so.
+- **(b) A tag is a poor only gate while the questions below are open.** A workflow that
+  publishes on any `v*` tag is one `git push --tags` from a public release under a licence
+  file that does not exist. The second condition is a variable only an owner can set, and
+  the test refuses a publishing job that lacks either half or joins them with `||`.
+- **(c) The workflow rule reads indentation, not YAML**, because the engine has no YAML
+  parser and should not gain one for a test. It is therefore run against made-up
+  workflows as well as the real one, including a gate put on a step instead of on the job
+  that holds the write token.
+
+**Questions for the owner (each is a default in the files today, and none is decided):**
+- **R-1 Registry and name.** `ghcr.io/<owner>/<repo>`, tags `<version>` and `latest`.
+- **R-2 Platforms.** Four targets, glibc Linux and macOS. No Windows (the scheduler is
+  cron/launchd only), no musl (static Linux). The image is `linux/amd64` only; arm64
+  needs either emulation (a slow Rust build) or a second runner and a manifest merge.
+- **R-3 Licence text.** `engine/Cargo.toml` says MIT and there is **no `LICENSE` file**
+  in the repository, so an archive would ship without one. It needs the copyright line.
+- **R-4 The brain.** The archive is the engine only. Charts, sync, import and rules work
+  from it; creating a pattern from plain English needs `graphify-brain`, which today is
+  installed from source. Publishing it is a second target and is not configured.
+- **R-5 The first tag.** The manifest says `0.1.0` and the README says pre-alpha.
+- **R-6 Signing and provenance.** A `.sha256` per archive and nothing more.
+- **R-7 Draft or final.** `publish-release` creates a draft for a person to publish.
+- **To switch it on:** answer the above, set the repository variable `RELEASE_PUBLISH`
+  to `true`, push `v<version>`.
+### S-163 — `graphify demo` `[Rust]` ☑
+**Depends on:** S-102. A synthetic, clearly labelled dataset imported into a `demo` org,
+so the dashboard can be seen with no key.
+
+**Files (as built):** `engine/src/demo.rs` (new), `engine/src/lib.rs` (one line),
+`engine/src/cli.rs` (the `Demo` variant and a four-line arm), `engine/tests/demo.rs` (new,
+12 tests), `README.md` ("See it with no key"). No dependency, no migration, no UI change.
+
+**What it does.** `graphify demo` builds 240 call records v1 in memory and hands them to
+`import::run` — the same door a real file uses — into a `file` org called `demo`, created
+if absent. It owns no way of writing a row, so it inherits the import's refusals: no
+request, no key, no model, all-or-nothing, the same retention, rules re-run for free.
+- **Labelled four ways**, because any one can be the only thing on screen: ids
+  `synthetic-0001…`, assistants `synthetic-front-desk` / `synthetic-after-hours`, every
+  summary opening "Synthetic call (graphify demo):", and `structured.synthetic = true`.
+  The command's own output says "synthetic … about no real call and no real person".
+- **Deliberately incomplete.** About a third of the calls belong to an assistant that
+  reports when a call was, how it ended and what was said, and nothing else; one full call
+  in eight has no cost; a few have no ended reason. Each of those is a key left out of the
+  record — never a 0, a `null` or an empty string. The one zero is an empty `tool_calls`
+  list, which is a statement.
+- **No recording URL at all.** A made-up link is a link to something.
+- **Dated back from the clock** over 12 days, newest 30 minutes ago, so the import that
+  writes it purges none of it. It then ages out like anything else; re-running replaces
+  all 240 (same ids) with calls dated from now.
+- **Deterministic**: a fixed sequence, no randomness. Same clock, same calls.
+- **Never among real calls.** An existing `demo` org holding any call whose id does not
+  start `synthetic-` is refused, with nothing written. The ended reasons are this file's
+  own words (`caller_hung_up`, `transfer_failed` …), not any platform's.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the thin assistant writes `"cost": 0.0` | `no_number_in_the_demo_is_a_zero_standing_in_for_nothing`, `the_stored_demo_has_nulls_where_nothing_was_reported_and_no_zeros` |
+| 2 | a missing value written as `null` instead of left out | `no_number_in_the_demo_is_a_zero_standing_in_for_nothing` |
+| 3 | the foreign-calls refusal removed | `an_org_called_demo_that_holds_other_calls_is_left_alone` |
+| 4 | the span set to 20 days | `the_demo_lands_in_a_file_org_of_its_own_and_survives_retention` (+3) |
+| 5 | the summary not labelled | `every_call_says_it_is_synthetic` |
+| 6 | the ids not labelled | `every_call_says_it_is_synthetic` (+3) |
+| 7 | the command's output does not say synthetic | `the_command_says_so_too` |
+| 8 | a recording URL invented | `every_call_says_it_is_synthetic`, `the_stored_demo_has_nulls…` |
+| 9 | `demo.rs` names an HTTP client | `only_a_named_connector_reaches_out` (the existing guard, unedited) |
+
+**Verified:** `cargo test -q` 475 passed over 27 suites; `cargo clippy --all-targets --
+-D warnings` clean. By hand: `graphify demo` into an empty database, then `graphify serve
+--no-open` — `GET /api/orgs` lists `demo` as a `file` org and `GET /api/stats?org=1`
+returns its calls in seven ended groups and twelve daily buckets, with `cost_analysis`,
+`cached_tokens` and the four component latencies `null`, not 0. Brain and UI untouched.
+
+**Learned:**
+- **(a) A demo is the place a zero is most tempting**, because a chart with a hole in it
+  looks broken and a demo wants to look finished. The dataset is built the other way
+  round: the hole is the thing being demonstrated, and two tests — one over the records,
+  one over the stored rows — would go red on the first `0.0` put there to tidy it up.
+- **(b) Going through the import was worth more than the lines it saved.** Every refusal
+  the import has is one this step did not have to write or test again, and
+  `every_demo_record_is_a_valid_call_record` means the demo doubles as 240 examples of
+  the format that cannot fall out of date with it.
+- **(c) "Clearly labelled" has to survive being looked at one field at a time.** The call
+  table shows an id, a chart shows an assistant, the drawer shows a summary. A label in
+  one of them is a label most views do not show.
+- **(d) The first draft's days were flat** — nineteen to twenty-three calls a day, a line
+  chart of nothing. Gaps now come in busy and quiet stretches (13 to 28 a day).
+
+**Not done:**
+- **The UI does not know the org is synthetic.** There is no banner; the label is in the
+  data and in the org's name. A banner needs the API to say so, which is a column on
+  `orgs` — WS-A's table.
+- **No assistants or tools rows** are written for the demo org (the import writes
+  none), so charts keyed on assistant show the `synthetic-…` ids rather than names.
+- **No demo patterns.** The transcripts are written so a rule over "speak to a person" or
+  a failed `bookAppointment` would match, but no pattern is created: that takes the brain.
+- **`--org`, `--calls`, a seed**: none. One org, one size, one dataset.
+- The dashboard was not opened in a browser for this step; the API was read with curl.
+### S-164 — `graphify doctor` `[Rust]` ☑
+Per org: provider, key present, last sync, rows, what the source cannot report.
+
+**Files (as built):** `engine/src/doctor.rs` (new), `engine/src/lib.rs` (one line),
+`engine/src/cli.rs` (the `Doctor` variant and a three-line arm), `engine/tests/doctor.rs`
+(new, 12 tests), `README.md` ("When a chart is empty"). No dependency, no migration.
+
+**What it prints**, per org, by name: the provider (and, for one not on
+`sources::PROVIDERS`, that this build cannot sync it); the key as one of *not needed* /
+*present, from the environment (VARIABLE)* / *present, in the encrypted store (not
+decrypted or tested here)* / *missing — set VARIABLE…*; the number of calls and the newest
+one's `created_at`; `last sync` (`last import` for a `file` org) as the newest
+`synced_at`, or `never`; and **not reported**: the columns of `calls` that are NULL on
+every one of that org's stored calls.
+
+**One line of the step was not buildable as written, and what was built instead.** "What
+the source cannot report" is a *declaration*, and S-108 — the capability list a source
+declares — is not built. What `doctor` prints is the *measurement*: read off the rows,
+per org, and labelled as that in its own output ("read off the calls stored … not a list
+the source declares"). With no calls stored it says nothing can be said, rather than
+listing every column. When S-108 lands the declared list goes beside the measured one;
+the two disagreeing is exactly what a doctor is for.
+
+**Three refusals, each with a guard of its own:**
+- **No request.** `doctor.rs` names no client and opens no source (text guard, plus the
+  existing `outbound.rs` walk), and `doctor_sends_nothing_to_anyone` runs the binary with
+  a key present and every proxy variable pointed at a mock that accepts anything, then
+  asserts the mock saw nothing.
+- **No key, nor any part of one.** Presence is "the variable is set and not blank" and
+  `SELECT 1 FROM secrets …`. The ciphertext and `last4` are never selected and the secret
+  store is never opened, so there is nothing in the process to print. Two tests put a
+  sentinel key in the store and in the environment and look for every four-character
+  window of it in stdout and stderr.
+- **No write.** The database is opened `SQLITE_OPEN_READ_ONLY`, not through `Db::open`:
+  it is not created, not migrated, and no `.secret` is made beside it. A test compares
+  every file in the directory byte for byte, before and after.
+
+**Breaks:** each on the staged tree, restored with `git checkout --`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | `last4` selected and printed | `a_stored_key_is_reported_present_and_no_part_of_it_is_printed`, `the_doctor_never_has_a_key_in_its_hands` |
+| 2 | the environment variable's value printed beside its name | `a_key_in_the_environment_is_reported_present_and_no_part_of_it_is_printed` |
+| 3 | the database opened through `Db::open` | `doctor_does_not_create_a_database_to_examine`, `doctor_does_not_migrate` |
+| 4 | the CLI arm makes one `GET /tool` after the report (in `cli.rs`, where the text guard does not look) | `doctor_sends_nothing_to_anyone` |
+| 5 | "not reported" read across every org | `what_is_not_reported_is_counted_per_org`, `it_reports_each_org_as_stored` |
+| 6 | an org with no calls lists every column | `an_org_with_no_calls_says_nothing_about_what_is_reported` |
+| 7 | a stored 0 counted as not reported | `it_reports_each_org_as_stored` |
+| 8 | a `file` org asked for a key | `it_reports_each_org_as_stored` |
+
+**Verified:** `cargo test -q` 487 passed over 28 suites; `cargo clippy --all-targets --
+-D warnings` clean. By hand: `graphify doctor` over the demo database, and over a path
+with no database (prints "not there yet", creates nothing). Brain and UI untouched.
+
+**Learned:**
+- **(a) "Never print a key" is weaker than "never hold one", and only the second can be
+  checked by reading the file.** The Settings page shows a key's last four characters, on
+  purpose (S-11). For `doctor` those four are a part of the key, so it cannot reuse
+  `Secrets::status`, which returns them. It asks the table whether a row exists and
+  nothing else.
+- **(b) Break 4 reached for the network for real.** While the CLI arm carried a
+  `GET /tool`, every *other* doctor test ran that binary with the machine's own proxy
+  settings, and eight connections to the provider's host were attempted from this build
+  machine. All eight were refused by the machine's egress proxy before a connection
+  opened, each would have been a GET with a placeholder key, and the break was reverted —
+  but a break that makes a request should be run with the one test that contains it, not
+  the whole file. Recorded rather than left out.
+- **(c) A read-only open is the only honest "changes nothing".** `Db::open` on a current
+  database writes no row, and a byte comparison alone stayed green with it in place
+  (break 3). What caught it was the two cases where it *does* write: a database that is
+  not there, and one that is behind.
+- **(d) The column list comes from the table, not from this file.** `pragma_table_info`
+  means S-105's rename and any column a later migration adds are reported under their
+  own names with no edit here; `cost_vapi` is shown as `cost_platform` until then.
+- **(e) A 0 is reported.** `count(col)` counts non-NULL, so a stored zero is a value the
+  source gave. The reverse mistake — treating 0 as absent — is the Must-never read
+  backwards, and has a test.
+
+**Not done:**
+- **Declared capabilities** (S-108), as above.
+- **Whether a stored key decrypts** under the current `GRAPHIFY_SECRET` — the failure the
+  README's scheduling section warns about. Checking it means opening the secret store,
+  which is the thing (a) rules out; it would need a way to test a ciphertext without
+  returning the plaintext.
+- **Whether a key works.** That is a request, and "test connection" is S-109's.
+- **The install-wide keys** (model providers, the decision provider), the brain binary,
+  the schedule, the daily cap: the step says "per org" and this stops there.
+- **Exit status** is 0 whenever the database could be read, including with a key
+  missing. Whether `doctor` should fail a script on a finding is the owner's call.
+- **`--org NAME` / `--json`**: none.
+
+### S-165 — `doctor` reads the declared list `[Rust]` ☑
+**Depends on:** S-108, S-164. **Change:** S-164 could only measure; since S-108 each
+source declares what it can report. `doctor` prints both, as two lines that never share a
+column. **Must not:** make a request, open a source, hold a key, or write (S-164's three
+refusals, unchanged and still held by their tests).
+
+**Files (as built):** `engine/src/doctor.rs`, `engine/tests/doctor.rs` (+4, 16 in all),
+`README.md`. No dependency, no migration.
+
+**What it prints now**, per org, after `last sync`:
+- `never reports` — **declared**: the columns of `calls` not on the provider's
+  `Kind.reports`. About the source, so it is printed with no call stored. `nothing: a … source
+  declares it can report every column` when the list is empty (no source's is, since
+  S-139); `unknown: this build
+  has no declaration for a … source` for a provider with no source here.
+- `not reported` — **measured**: columns the source *can* report that are NULL on every
+  stored call (`Org::silent()`: S-164's `unreported` minus the declared list). With no
+  calls, still "nothing is stored yet, so nothing can be said".
+- `unexpected` — only when the two disagree: a column the source declares it never
+  reports that a stored call fills.
+
+The closing sentence says which list is which and no longer says there is no declared one.
+The declaration is read from `sources::kind(provider)`, a constant; `doctor.rs` still names
+no `Source` and `the_doctor_never_has_a_key_in_its_hands` is unedited.
+
+**Breaks:** each on the working tree, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the measured list keeps the declared columns | `what_a_source_declares_and_what_the_calls_show_are_two_lists` |
+| 2 | a contradiction is never computed | `a_stored_value_the_source_says_it_never_reports_is_called_out` |
+| 3 | an unknown provider borrows another's declaration | `a_provider_with_no_source_has_no_declaration_and_is_not_given_one` |
+
+**Verified:** `cargo test -q` 580 passed over 35 suites; clippy clean.
+
+**Learned:** `Org.unreported` was kept as the whole measurement rather than narrowed, so
+S-164's tests stand unedited; the split is a method over it. The label had to be
+`never reports` and not `never reported` to fit the report's fourteen-character column,
+which two S-164 tests pin.
+
+**Not done:** exit status, `--org`, `--json`, and whether a key decrypts or works — all as
+S-164 left them. `tool_calls` rows and the catalog are still undeclared (S-108).
+
+### S-166 — The top of this file describes what is built ☑
+**Depends on:** S-104, S-105, S-110, S-139. Docs only. S-104 and S-110 each recorded,
+under "Not done", that a section above the register was stale and outside their entry:
+the "Data model" block still showed `calls(id TEXT PK …)` and `cost_vapi`, and "Slimming
+rule (D-12)" still described `slim` v1.
+
+**Change:** both sections brought in line with migrations `0001` – `0007` and with
+`engine/src/timeline.rs`, each under a dated note, with a table of what changed, when
+and by which step. v1 of the slimming rule is kept, marked as what older rows hold.
+**Not changed:** any decision (D-12's own bullet is as it was), "Verified Vapi field
+paths", and the two "Not done" notes in S-104 and S-110, which stay as the record of when
+the sections went stale.
+
+**Verified:** every column in the block was read off the migrations; `cargo test -q`
+593 passed (the suites that read this file's paths and wording are among them).
+
+### S-167 — A round trip that does not depend on the millisecond ☑
+**PR:** one. **Depends on:** S-136, S-139. **Files:** `engine/tests/export.rs`,
+`docs/backlog/bugs.md`. No `engine/src` change, no migration, no brain, no UI.
+
+**Today:** `an_export_imports_back_as_the_same_rows` is red about one run in a hundred
+(`docs/backlog/bugs.md`, 2026-12-28), always on the comparison of `tool_calls` in rowid
+order. **Change:** find which side is wrong before touching either; fix that side.
+**Acceptance:** the cause is reproduced and named; green over several hundred isolated
+runs and under parallel load. **Must not:** skip, ignore or loosen the round trip.
+
+**Cause: the test, not the export.** The fixture stamped each record with its own
+`graphify::now()`, which is to the millisecond, and built the `unknown` call *before*
+`full()` while importing it *after*. The export writes calls `ORDER BY created_at, id` —
+oldest first, as S-136 says. With all five stamps in one millisecond the tie is broken by
+id, `full-1` precedes `unknown`, and that happens to be the order they were stored in.
+When the clock ticked between the two constructions, `unknown` was the older call, left
+first, and was stored first in the copy: the copy's `tool_calls` rowids then began with
+`unknown`'s row and the original's with `full-1`'s. Inside each call the rows were the
+same, in the same order, in every failure. Nothing in `engine/src` reads `tool_calls`
+across calls in rowid order: `replace_tool_calls` deletes and re-inserts one call's rows
+in one transaction, in the order the record listed them, and the two readers that care
+about order (`export`, `regression`) read `WHERE call_id … ORDER BY rowid`.
+
+**The evidence** (test binaries built from `48bcf4b`, the commit before this step, and
+run one test per process):
+
+| What was run | Failed | Where |
+|---|---|---|
+| the round trip, 800 times, one at a time | 3 | `tests/export.rs:141`, all three |
+| the round trip, 4 loops of 200 at once | 7 | the same line, the same two lists as the 3 |
+| the same test with the two stamps printed, 2,000 times | 25 | `unknown` was stamped earlier than `full-1` in 25 runs and in no others; exactly those 25 failed; each call's own rows matched in all 2,000 |
+| the same, with 2 ms of sleep put between the two constructions | 300 of 300 | the tick forced |
+| the same, with one reading of the clock given to all five records | 0 of 800 | the tick removed |
+
+**What changed.** Two things, both in the test file.
+- *The round trip dates its records itself.* `oldest_first` takes one reading of the
+  clock and dates the records a second apart in the order they are stored, so the file's
+  order is the stored order — asserted, by id — and the copy is written by the same
+  inserts in the same order as the original. The comparison is the one S-136 wrote,
+  unchanged: every row of `tool_calls`, every column, in rowid order. `full()` and
+  `bare()` still read the clock themselves, for the tests that only need a recent call.
+- *The case that used to arrive by chance is a test of its own.*
+  `a_call_stored_later_and_dated_earlier_keeps_its_tools_in_the_order_received` stores
+  the newer call first. Each call has several tools whose names are out of alphabetical
+  order (one repeated). It asserts that the file is oldest first, that each line's list
+  is the list received, that the two databases really do number rows across calls in
+  opposite orders, and that inside a call nothing moved.
+
+**Reviewed, and one thing put back.** The first cut of this step (`3f357bc`) found the
+cause above and added the second test, and it made the round trip green by changing the
+comparison to `ORDER BY call_id, rowid` — each call's rows, never the table's. That is a
+narrower claim than the one S-136 made, and this step's own "Must not" forbids it; the
+five separate reads of the clock, which were the fault, were still there. The follow-up
+restores the comparison and removes the reads instead.
+
+**Breaks** (each on the working tree, restored with `git checkout --`):
+
+| # | break | went red |
+|---|---|---|
+| 1 | the export reads a call's tools `ORDER BY rowid DESC` | both tests; the other ten in `--test export` green |
+| 2 | the export writes calls newest first (`ORDER BY created_at DESC, id`) | both tests. Against the test file as it was before this step: 11 passed — nothing held "oldest first". Against the first cut: the second test only |
+
+**Verified:** each of the two tests, 800 runs one at a time and 4 loops of 200 at once: 0
+failures (the first cut: also 0 and 0; before the step: 3 and 7). With the 2 ms sleeps
+put into the round trip as it is now: 0 of 300. `cargo test -q` 682 passed, 0 failed
+(`--test export` 12); `cargo clippy --all-targets -- -D warnings` clean.
+
+**Learned:**
+- **S-111's lesson at a third scale.** Months (S-100), minutes across a midnight (S-111),
+  and now one millisecond between two lines of a fixture. Records stamped by separate
+  reads of the clock are ordered by the clock, not by the source text, and any assertion
+  that leans on their order is a coin with a very heavy side. `sync::store` and
+  `import::check` each take one reading for a whole batch for this reason; the fixture
+  now does too, where the order matters.
+- **A comparison can be made green by narrowing it or by building the case it is true
+  in.** Both gave 0 failures in 1,600 runs. Only the second leaves the test proving what
+  it proved, and it needed the premise — the file's order is the stored order — written
+  down as an assertion rather than left to the alphabet and the clock.
+- **A flaky comparison was hiding two untested promises.** "A call's tools come back in
+  the order received when the file's call order is not the stored order" was held only
+  by the accident that failed, and "oldest first" by nothing at all (break 2).
+- **`rowid` is only an order inside what was written together.** Across calls it records
+  history — which call was stored first — and a copy made from a file in another order
+  has another history by design.
+
+### S-168 — One pass over every screen: accessibility and consistency ☑
+**Depends on:** S-140 – S-144, S-150, S-152, S-173 — the screens that were built side by
+side in a day and never looked at together. UI and docs. **Must not:** redesign, add a
+dependency, change the engine or any route, or weaken a test. What was found is a table
+in `docs/backlog/bugs.md` under this step's number: 32 rows, 20 fixed here and 12 left
+with the reason. The standard is WCAG 2.1 AA.
+
+**Files (as built):** `ui/src/index.css`; `ui/src/ScrollX.tsx` (new); `ui/src/App.tsx`,
+`FilterBar.tsx`, `Dashboard.tsx` (`Menu` exported), `CallTable.tsx`, `CallDrawer.tsx`,
+`TurnWaterfall.tsx`, `Overview.tsx`, `Compare.tsx`, `Settings.tsx`, `Ask.tsx`, `Login.tsx`;
+`ui/src/charts/frame.tsx` (`TableToggle`), `Bucketed.tsx`, `EndedGroups.tsx`, `OrgBars.tsx`,
+`OrgCalls.tsx`, `OrgEnded.tsx`, `Ranked.tsx`; `ui/src/patterns/Wizard.tsx`, `Editor.tsx`,
+`List.tsx`, `Patterns.tsx`; `ui/src/pdf/doc.ts` (one constant); `ui/vite.config.ts` (one
+setting, for the tests). Twelve new test files — `stylesheet.test.ts` (31),
+`ScrollX.test.tsx` (9), `patterns/WizardKeys.test.tsx` (7), `charts/names.test.tsx` (5),
+`patterns/Editor.test.tsx` (5), `App.test.tsx` (4), `CallDrawer.test.tsx` (4),
+`Dashboard.test.tsx` (3), `patterns/PatternsFocus.test.tsx` (3), `Login.test.tsx` (2),
+`charts/frame.test.tsx` (2), `CallTable.test.tsx` (1) — and twelve tests added to four
+files that existed (`Settings.test.tsx` +8, `waterfall.test.tsx` +2, `FilterBar.test.tsx`
++1, `patterns/Wizard.test.tsx` +1). No assertion that existed was changed.
+`docs/backlog/bugs.md`. **No engine file**, no migration, no dependency, no route.
+`ui/src/patterns/Elsewhere.tsx` was not touched: another step was open in it.
+
+**As built.**
+- **Three inks.** The muted ink is darker in both schemes and now passes as text on a
+  card, on the page and on a wash (`#6b6964`: 5.34 / 5.20 / 4.91; `#a19f98`: 6.58 / 7.34 /
+  5.59). Error text has an ink of its own, `--ink-error`, instead of the `llm-error`
+  series red (3.85:1 in light). A field's outline has a token of its own, `--edge`
+  (3.50:1 on a card in light, 3.77 in dark), where it was the chart's axis line (1.75,
+  1.48). Placeholders wear the muted ink. The PDFs' small print — labels, table heads,
+  the footer — is the light muted ink too: 5.48:1 on white, where it was 3.59.
+  `stylesheet.test.ts` works every ratio out from the two files.
+- **390 px.** The header wraps between tabs; the settings forms' tracks are
+  `minmax(0, 1fr)` and stack under 480 px; the new-org form's heading is a line of its
+  own. No page scrolls sideways at 390, 1024 or 1440 px. The two smallest targets are
+  24 px. The one transition is off under `prefers-reduced-motion`.
+- **Focus goes somewhere.** A screen opened from another screen's content puts focus on
+  its own tab. Each wizard step puts it on the step's heading; leaving the wizard, on
+  "New pattern"; closing the new-org form, on "+ Add an org". A reorder arrow that has
+  taken its row to an end is `aria-disabled` and keeps the focus it was pressed with.
+- **Nothing changes on focus.** In the wizard a radio button changes when it is clicked
+  or its box is typed in. Tabbing through step 1 changes nothing, so a quote already on
+  the spend button stays there.
+- **Everything says what it is.** `main`; navigations "Screens" and "Patterns"; preset
+  groups "Window" and "Last"; the drawer named by its heading; every plot named by its
+  card; "Show table: *chart*" with `aria-expanded`; the wizard's two radio buttons and
+  the box beside each named separately; a key field's `id` its own (`useId`).
+- **What appears is said.** `role="status"` on what was asked for and arrived — a
+  connection verdict, "Saved.", "Matched N of M", the price on Ask, the wizard's busy
+  line, the count of calls a filter changes, the header's "loading…" — and `role="alert"`
+  on what went wrong, on the page, in the drawer, in the wizard, the editor and at the
+  password gate. An error is tied to the field it is about: the upload's file or its
+  map, the rule box, the cap, the password.
+- **A table that scrolls can be reached.** `ScrollX` is the one box a table scrolls
+  sideways in. While it overflows it is a tab stop, a `region`, and named for its card;
+  a table that fits is left as it was.
+- **Words.** A call whose tool data is NULL reads "— No tool calls were reported for this
+  call."; only a list that arrived empty reads "This call made no tool calls." A turn
+  with no total is spoken as "the source gave no total", not "not reported". The
+  editor's cap says "in dollars" and the sentence about it says "above". The Source
+  column is on the left in every table.
+
+**Breaks:** sixty-nine, each on the working tree and restored from a copy; the tree's
+hash was the same before and after.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the light muted ink back to `#898781` | `light --ink-muted is text: 4.5:1 on everything it is written on` (+1) |
+| 2 | the dark muted ink back to `#898781`, both blocks | the same, in both dark blocks |
+| 3 | `.error` in the series red | `an error is written in the error ink, not in a series hue` (+1) |
+| 4 | the light `--ink-error` set to the series red | `light --ink-error is text: 4.5:1 on everything it is written on` |
+| 5 | fields outlined with `--axis` | `every field is outlined with the edge, and none with the chart’s axis line` |
+| 6 | the light `--edge` as faint as the axis line | `light the edge of a field is 3:1 against the surface it is filled with and the page under it` |
+| 7 | the drawer's Close on the hairline | as 5 |
+| 8 | the `::placeholder` rule removed | `a placeholder is written in the muted ink rather than the browser’s own grey` |
+| 9 | the reduced-motion block removed | `the one transition on the page is switched off for a reader who asked for no motion` |
+| 10 | one dark block changed and not the other | `dark is declared twice and says the same thing both times` |
+| 11 | the header does not wrap | `the header wraps instead of pushing every screen sideways` |
+| 12 | a settings track is a bare `1fr` | `on a phone a settings form is one column, and no field is wider than its card` |
+| 13 | the forms' phone layout removed | the same |
+| 14 | the new-org heading is a grid cell | `the new-org form’s heading is a line of its own, not the first cell of its grid` |
+| 15 | the menu's arrows 20 px by 14 | `the two smallest things to press are 24px to hit` |
+| 16 | a link keeps the browser's ring | `every kind of control wears the one focus ring` |
+| 17 | the Source column on the right | `a name is on the left in every table, and only numbers line up on the right` |
+| 18 | a box picks its radio button on focus | `tabbing through step 1 changes no setting, so the quote is still on the button` (+2) |
+| 19 | the labels point at the boxes, so the radio buttons have no name | `both answers have a name, and so does the box beside each` (+4) |
+| 20 | typing in a box does not pick it | `typing in a box picks it` |
+| 21 | a step takes no focus when it arrives | `focus lands on the heading of the step that arrived` |
+| 22 | a wizard failure is not an alert | `a step that could not be started says so aloud` |
+| 23 | the drawer says "made no tool calls" whatever was reported | `a call nobody reported tool data for says so with a dash, not with "none"` |
+| 24 | the dialog has no name | `the drawer is a dialog called what its heading calls it` |
+| 25 | the drawer's load error is not an alert | `a detail that would not load is said aloud, inside the drawer` |
+| 26 | a turn with no total is "total not reported" | `a row is said in words, and a turn with no total is not called "not reported" (S-168)` |
+| 27 | a key field's `id` from the key's name | `two orgs on one source each have a key field of their own` |
+| 28 | a key field not described by its hint | `a key field is described by what happens to the key` |
+| 29 | the upload field tied to nothing | `the upload field carries its limit, and the refusal once there is one` |
+| 30 | a missing map marks the file | `a CSV with no map marks the map, not the file` |
+| 31 | "Saved." is not a status | `saving the limits says that it saved` |
+| 32 | a connection verdict is not a status | `what a connection test found is said, in words, whichever way it went` |
+| 33 | closing the new-org form leaves focus on nothing | `closing the new-org form puts focus back on the button that opened it` (+1) |
+| 34 | a table toggle with no `aria-expanded` | `the toggle is named for its chart and says whether its table is open` (+1) |
+| 35 | a table toggle with no chart in its name | the same (+2) |
+| 36 – 41 | each of the six charts' plots unnamed, one at a time | that chart's test in `charts/names.test.tsx`, one each |
+| 42 | the preset rows are not groups | `the presets are groups with a name, so a button is an answer to a question (S-168)` |
+| 43 | the editor's cap label and sentence as they were | `the cap says its unit in its label, and the sentence about it points the right way` (+1) |
+| 44 | the editor's typed errors tied to nothing | `a rule that is not JSON yet is said on the box it was typed into, and not shouted` (+1) |
+| 45 | the editor's refusal and re-count not announced | `a rule the engine refuses is announced, in the engine’s words` (+1) |
+| 46 | opening an org from All orgs leaves focus on nothing | `opening an org from All orgs leaves focus on the tab of the screen that opened` |
+| 47 | no `main` | `one main region, and a navigation that says which it is and where the reader is` |
+| 48 | the page's error is not an alert | `a load that fails is announced` |
+| 49 | the header's "loading…" arrives with its words in it | `a changed filter says it is being answered, as a status that was already there` |
+| 50 | the header's "loading…" is not a status | the same |
+| 51 | leaving the wizard leaves focus on nothing | `leaving the wizard puts focus back on the button that opened it` |
+| 52 | the pattern list is a navigation with no name | `the list of patterns is a navigation with a name of its own` |
+| 53 | the Patterns screen takes focus whenever it is shown | `the screen does not take focus when it is only arrived at` |
+| 54 | the login refusal tied to no field | `a wrong password is said aloud, on the field, by keyboard alone` (+1) |
+| 55 | the password field does not say what it is for | `the field is labelled, says what it is for, and is where the reader starts` |
+| 56 | the login refusal is not an alert | as 54 |
+| 57 | the reorder arrows `disabled` at the ends | all three in `Dashboard.test.tsx` |
+| 58 | an arrow with nowhere to go still asks for a move | `the arrow that takes a row to the top is still where the reader is` (+1) |
+| 59 | the count of calls is not a status | `how many calls the selection holds is a status, and follows the selection` |
+| 60 | the status is the whole sentence | the same |
+| 61 | a table that overflows is never a stop | `a table wider than its card is a stop a keyboard reaches, named for what it holds` (+4) |
+| 62 | every table is a stop | `a table that fits its card is not a stop and not a region` (+2) |
+| 63 | the stop has no name | as 61 |
+| 64 | the box is measured once | `it follows the box: narrowed it becomes a stop, widened it stops being one` |
+| 65 | the box keeps watching after it is gone | `nothing is left watching once the table is gone` |
+| 66 | a pixel of rounding is an overflow | `a pixel of rounding is not an overflow` |
+| 67 | the compare table in a bare scrolling `div` | `no table scrolls sideways in a box of its own making` |
+| 68 | a table twin's box has another name | `the table behind a chart is in one, named for its chart` |
+| 69 | the PDF's small print back in the old grey | `a downloaded page is printed in inks that read on paper, and its quiet one is the screen’s` |
+
+**Verified:** `pnpm build` clean (`tsc -b`, then Vite, whose one warning — a chunk over
+500 kB — is older than this step); `pnpm test` 237 passed over 26 files (149 over 14
+before); `cargo test -q` 681 passed, 0 failed; clippy clean. `oxlint` reports the 13
+warnings it reported before, none in a line this step wrote. **In a browser** (Chromium
+through Playwright; nothing was installed) against `graphify serve` on a scratch
+database — `graphify demo`, a file org priced in EUR with `turn_latencies_ms`, one in
+`credits`, a keyed org of twelve calls written in by hand, two patterns; no provider was
+asked for anything:
+- six passes of 29 screens, light and dark at 1440, 1024 and 390 px: no console error,
+  no failed request, no 4xx, and no page wider than its window;
+- every screen walked by keyboard alone, in light and dark at 1440 px and in light at
+  390: every stop ringed and named, focus never left on `<body>`, the drawer closing
+  back onto the row that opened it;
+- contrast measured in the page in both schemes: the only text under its ratio is the
+  arrow of a reorder button that has nowhere to go;
+- each refusal and each status provoked on purpose — a record the format does not know,
+  a CSV with no map, a connection test with no key, a rule the engine refuses, a cap of
+  nothing — and read back as an `alert`, a `status`, or the description of the field it
+  is about;
+- the password gate on a second scratch server; the outage banner, served a made-up
+  notice; WCAG's text-spacing overrides; and every scrolling table checked for being a
+  named stop exactly when it overflows, and scrolled with the arrow keys;
+- the dashboard's two PDFs saved before and after, and a pattern's two after, and
+  rendered: the small print's colour read out of the files, `#898781` before and
+  `#6b6964` after.
+Screenshots were taken before and after, and looked at.
+
+**Learned:**
+- **Vitest hands a test an empty stylesheet.** Every CSS import is stubbed unless
+  `test.css` says otherwise, `?raw` included, so the first contrast test had an empty
+  string to read. One setting in `vite.config.ts` and the arithmetic runs on the real
+  file — and the ratios it works out are the ones Chromium measured, to the second
+  decimal, so the unit test is enough to hold them.
+- **The UI a server shows is the one inside the binary.** `build.rs` embeds `ui/dist`, so
+  `pnpm build` alone changes nothing a running `graphify serve` serves. It is
+  `pnpm build`, `cargo build`, restart, and only then does a browser check mean anything.
+- **A choice that changed on focus cost a quote.** Tabbing through step 1 of the wizard
+  went through the count box and the call-ids box, each of which selected its radio
+  button on focus; the second changed which calls would be read, and the priced run on
+  the spend button was thrown away. Found by pressing Tab. The code read as a courtesy.
+- **A button that switches itself off drops whoever pressed it.** The arrow that takes a
+  row to the top of the Charts menu became `disabled` under the finger and the focus went
+  to `<body>`. In Chromium the next Tab happens to carry on from the same place; nothing
+  says so, and it is not promised elsewhere.
+- **A zero can be said in words.** "This call made no tool calls." was on screen for a
+  call whose tool data is NULL. The rule against drawing a missing value as 0 is a rule
+  about sentences too — and about the ones only a screen reader says, which is where
+  "total not reported" was.
+- **Overflow belongs to the card, not to the phone.** Two table twins, "Cost" and
+  "Tokens", are wider than their cards at 1440 px. A check for sideways scrolling that is
+  only run at 390 px does not see them.
+- **A duplicate `id` needs two of something.** The key field's `id` was made from the
+  key's name; the demo has one org on each source, so it never showed. Two orgs on one
+  source, and the second label focused the first box.
+- **A measurement and a screenshot disagreed, and the screenshot was right.** A
+  date-time field has seven stops inside it in Chromium. On the last, the picker's
+  button, the field no longer matches `:focus-visible` and its computed outline is
+  `none` — and a ring is on screen, drawn by the browser round the icon.
+- **Recharts draws under jsdom once something tells it a size.** A `ResizeObserver` that
+  calls back with a box is enough for the plot to render with its role, so "every plot
+  has a name" is a unit test and not only something seen in a browser.
+- **A status has to be there before it speaks.** The header's "loading…" was a node that
+  arrived with its words already in it, which is not reliably announced. It is in the
+  page all the time now, and empty until there is something to say.
+- **A colour copied by hand gets left behind.** The PDF has no stylesheet, so it declares
+  its greys itself; the screen's muted ink was darkened and the PDF's twin of it was not,
+  until the files it makes were opened. A test now holds the two together.
+
+**Choices made for the owner:**
+- **The muted ink was darkened; the type was not enlarged.** One token in each scheme.
+  The three inks are still three, closer together than they were.
+- **A field's edge has its own token.** `--axis` is a chart's axis line and is meant to
+  sit behind the data; it is as faint as it was. `--edge` is what a control is outlined
+  with, and has to be seen.
+- **Error text has its own ink**, apart from the `llm-error` red, which the charts keep.
+- **24 px is the floor for a target** — WCAG 2.2's; 2.1 has none at AA. 44 px would
+  re-space every screen and is left.
+- **Where focus goes when its control leaves the page**: to the tab of the screen that
+  opened; to the heading of the wizard step, which only a script can focus; back to the
+  button that opened whatever closed.
+- **An arrow at an end stays in the tab order** and says it is unavailable, rather than
+  focus moving to its neighbour, which does the opposite thing.
+- **Only the count is the status** on the Calls card. The instruction after it would be
+  read out again at every change of filter.
+- **A table is a region only while it overflows**, so a dashboard of tables that fit has
+  no extra stops and no extra landmarks.
+- **NULL tool data** reads "— No tool calls were reported for this call.", after S-173's
+  sentence for per-turn latency.
+
+**Not done** (rows 21 – 32 of the table, each with its reason):
+- **A source still has two names**: "File import" in Settings and the wizard, `file` in
+  the filter, the Source column and the notes. Both are specified and both are tested.
+- ~~**`ui/src/patterns/Elsewhere.tsx`**: "Spend cap" has no unit, and four messages there
+  are announced by nothing.~~ Done when this step was merged, S-155 having landed (row 22).
+- **All orgs and Compare say nothing when a window is chosen**: the page dims, and there
+  is no line to make a status of.
+- **Recharts' tooltip** cannot be moved onto or dismissed with Escape; the numbers are
+  in each table.
+- **A downloaded PDF is untagged**, with no title and no language, and the dashboard's is
+  a picture of each chart. jsPDF does not write tags; that is a dependency and another
+  kind of export. Until then the screen is the version that can be read.
+- **Smaller things**, left as they are: controls under 44 px; a row that reads as text
+  until it is focused; `h1` to `h3` in the wizard; a long pattern name cut in the list;
+  lower-case heads on the table twins and two sets of names for the pipeline's stages;
+  dollars, counts and milliseconds not grouped by thousands; a twin scrolled sideways
+  losing its first column.
+- **Not checked at all**: no screen reader was run — names, roles and states were read
+  off the page, not listened to; Chromium only, so the scrolling-table fix has not been
+  seen in the browser it is for; no forced-colours mode.
+
+---
+
+## WS-G — What the research justifies
+
+### S-169 — Settings says which sources are unproven ☑
+**Depends on:** S-120, S-121, S-123, S-125, whose authors each left this open. **Change:**
+one flag on `Kind`, `proven`, sent by `GET /api/sources`; the Settings page says "Unproven:
+this connector has never been run against the live service" when such a source is picked,
+before a key is typed, and on the card of every org already on one. ElevenLabs Agents and
+LiveKit Cloud get display labels, and LiveKit's two fields names. **Must not:** stop
+anybody using one; change what is read or stored.
+
+**Verified:** `an_unproven_connector_is_one_this_build_has` in
+`engine/tests/positioning.rs` now holds the flag to the `UNPROVEN` list both ways, so the
+prose and the screen cannot disagree; two tests in `ui/src/Settings.test.tsx`.
+**Not done:** the CLI does not say it on `sync`; the Dashboard does not say it.
+
+### S-170 — A read-only MCP server `[Rust]` ☑
+**Depends on:** S-104. Tools over the normalised store: list calls, stats, pattern counts.
+No tool writes, none returns a key, none calls a model.
+
+**Files (as built):** `engine/src/mcp.rs` (new), `engine/tests/mcp.rs` (new, 16),
+`engine/src/db.rs` (`Db::open_read_only`; the migration list became one function so the
+two opens cannot disagree about what is latest), `engine/src/queries.rs` (one constant
+made public), `engine/src/cli.rs`, `engine/src/lib.rs`, `README.md`. **No dependency**:
+the server is written against `serde_json`, which was already here. **No migration.**
+
+**What it is:** `graphify mcp` answers an MCP client on standard input and output, one
+JSON-RPC 2.0 message per line. Methods: `initialize`, `ping`, `tools/list`, `tools/call`;
+it declares the `tools` capability and nothing else. Four tools, each a reader that
+already existed:
+
+| Tool | Reads through | Says |
+|---|---|---|
+| `list_orgs` | `Db::list_orgs`, `count_calls`, `newest_call_created_at` | id, name, provider, calls stored, newest call, retention |
+| `list_calls` | `queries::calls` | the API's call rows (no transcript); newest 200 unless `last` |
+| `stats` | `queries::stats` | the API's statistics object, unchanged |
+| `pattern_counts` | `queries::pattern_counts`, `Db::list_patterns` | an org's patterns and how many calls of the selection each matched |
+
+`list_orgs` is not in the Change line; it is there because every other tool takes an org
+id and nothing else would say what the ids are. Arguments are the HTTP API's filter keys
+and are read by `Filters::from_query` itself, so a filter means one thing in a chart and
+in a tool call and a bad one is refused in the same words. A refusal is a tool result
+with `isError`, where the model that asked can read it; only a tool that does not exist
+is a protocol error.
+
+**The revision, and how it was checked.** It implements **2025-11-25** and answers a
+client that asks for **2025-06-18** in that revision; any other request is answered with
+2025-11-25, which is the protocol's negotiation rule. The specification's own site could
+**not** be opened from the build machine (its host is refused by the egress proxy, and
+the specification's repository is not one this session can read). What was read instead
+is the official TypeScript SDK as published on the npm registry,
+`@modelcontextprotocol/sdk` 1.32.3 (modified 2026-12-17): its `types.js` names
+`LATEST_PROTOCOL_VERSION = '2025-11-25'` and the older revisions it still accepts; its
+`spec.types.d.ts` is generated from the specification's `schema.ts` and gave the shapes
+of `InitializeResult`, `Tool`, `ToolAnnotations` and `CallToolResult`, the rule that a
+tool's own failure is `isError` and not a protocol error, and the five JSON-RPC codes;
+its `shared/stdio.js` gave the framing (one message per line, split on `\n`). So: checked
+against the reference implementation's copy of the schema, not against the prose of the
+specification. Two things taken from memory of that prose and not re-read: that a server
+writes nothing but messages to standard output, and that batches left the protocol in
+2025-06-18 (an array is refused with `-32600`).
+
+**Must not, and what holds each:**
+- **Write.** Every tool call opens the file with `Db::open_read_only`:
+  `SQLITE_OPEN_READ_ONLY`, no file created, no migration run. SQLite refuses the write,
+  not a convention — `the_handle_a_tool_is_given_cannot_write` tries five. Beside it a
+  text guard in the style of `the_doctor_never_has_a_key_in_its_hands`
+  (`no_tool_handler_can_reach_a_key_a_request_or_a_write`): `mcp.rs` may open the
+  database only that way, may call only five named readers on it, may use only
+  `db::Db`, `queries` and `sources::provider_of` of the engine, and names no key store,
+  no source, no client, no runtime, no process. And a byte comparison of the database's
+  directory across a whole session with the real binary.
+- **Return a key.** A key in the store *and* in the environment, a session over every
+  tool, and no four-character window of it in either stream.
+- **Call a model or a provider.** Nothing in the file could: no source is opened and
+  the brain is never started. A session with every proxy variable pointed at a mock
+  that accepts everything receives no request. No tool costs anything, so none shows a
+  cost — the rule about a shown cost is kept by having nothing to show one for.
+- **NULL as 0; units added.** The results are the structs the API serialises, so both
+  rules arrive already kept; `a_missing_value_is_null_and_never_zero` and
+  `amounts_in_different_units_are_never_added` hold them on this surface (dollars in
+  `totals`, every other unit in `cost_other`, and no figure that is two of them summed).
+- **The password.** Not asked for, because nothing listens: standard input and output
+  are the only transport, and whoever can start the process can read the file, exactly
+  as with `graphify export`. An HTTP transport would have to sit behind `auth::Auth`
+  like every `/api` route; none is built.
+
+**Breaks:** each on the working tree, restored from a copy, `cargo test --test mcp`.
+
+| # | break | went red |
+|---|---|---|
+| 1 | tools open with `Db::open` | the text guard, `it_does_not_create_a_database_to_read`, `it_does_not_migrate` |
+| 2 | a handler calls `db.create_org` (read-only open kept) | the text guard only — the write itself was refused by SQLite, which is the point |
+| 3 | 1 and 2 together | those three and `a_session_changes_no_file` |
+| 4 | `open_read_only` opens read-write | `the_handle_a_tool_is_given_cannot_write` |
+| 5 | `open_read_only` skips the schema check | `it_does_not_migrate` |
+| 6 | `list_orgs` returns the stored key's last four | `no_part_of_a_key_is_in_any_answer`, the text guard |
+| 7 | `pattern_counts` keeps the reader's default page | `pattern_counts_count_every_call_of_the_selection` |
+| 8 | an unknown org is not refused | `a_bad_argument_is_refused_by_name`, `a_session_changes_no_file` |
+| 9 | an unknown argument is skipped | `a_bad_argument_is_refused_by_name` |
+| 10 | a notification is answered | four, `a_notification_is_never_answered…` among them |
+| 11 | an unknown revision is echoed back | `it_answers_initialize_with_a_revision_it_speaks` |
+| 12 | a log line on standard output | `standard_output_is_one_message_per_line_and_nothing_else` and two more |
+
+**Verified:** `cargo test -q` 665 passed over 43 suites; clippy clean. By hand: a
+scratch database filled by `graphify demo`, then `initialize`, `tools/list` and every
+tool driven over a pipe by a script, the answers read. And one real client: `claude`
+2.1.358 with a scratch config directory, `claude mcp add graphify -- …/graphify mcp`,
+`claude mcp list` → `Connected` (the scratch folder had to be marked trusted in that
+scratch config before it would check).
+
+**Learned:**
+- **(a) Read-only is a property of the connection, not of the code.** The first draft of
+  the guard was a list of words `mcp.rs` may not say. Break 2 is why that is the second
+  guard and not the first: a handler that writes is refused by the file it was handed.
+- **(b) A read-only open cannot migrate, so it has to say so.** `queries.rs` names
+  today's columns; a file one migration behind would fail somewhere inside a query, as
+  "no such column". `open_read_only` asks `pending_migrations` first and refuses in
+  words, in both directions. `doctor` avoids the question by not using `queries`.
+- **(c) `pattern_counts` pages before it counts.** `queries::pattern_counts` applies
+  the list's default of 200 calls, because the dashboard's count sits beside a page. A
+  tool has no page, so with no `last` it counts the whole selection and says which it
+  did (`counted_over`). The reader is unchanged.
+- **(d) The database is opened per call, not per session.** A client starts the server
+  when it starts, which may be before `graphify demo` has made a file, and keeps it for
+  days, across a migration. A tool on a missing file says so and creates nothing.
+- **(e) An org that does not exist is refused.** `list_calls {org: 404}` otherwise
+  answers an empty list, which a model reads as "no calls".
+
+**Not done:**
+- **Any transport but stdio**, and so any use of the password. Recorded above.
+- **A call's transcript, timeline or recording URL** (`queries::call`), the comparison
+  across orgs (`compare`), assistants, notices: the Change names three things.
+- **Resources, prompts, `outputSchema`, pagination, progress, cancellation, logging.**
+  `tools/list` is one page of four; a `stats` answer over a wide window is large (one
+  bucket per hour or day) and is sent whole.
+- **Revisions before 2025-06-18.** A client asking for one is offered 2025-11-25.
+- **`doctor`-style key presence.** Whether a key is present is not a tool: this file
+  stays out of the key store altogether.
+- **A check against the specification's prose**, as above, and against any client but
+  the one named.
+### S-171 — Monitors ☐ (blocked on A-5)
+A threshold on a chart or a pattern count, evaluated at sync; notification per A-5.
+### S-172 — Matched calls as a regression set `[Rust]` ☑
+**Depends on:** S-136. Export the calls a pattern matched as test cases (JSONL) for the
+simulators the research found. A file; nothing is sent.
+
+**Files (as built):** `engine/src/regression.rs` (new), `engine/tests/regression.rs` (new,
+9 tests), `engine/src/cli.rs` (`export --pattern`), `engine/src/export.rs` (`tool` made
+visible to the crate, nothing else), `engine/src/lib.rs`, `README.md`. No migration, no
+new dependency, no route, no UI; `engine/tests/outbound.rs` unedited and green.
+
+**As built.** `graphify export --org NAME --pattern PATTERN > cases.jsonl`. The pattern is
+its name, or `#12` for the one with that id. Cases go to standard output, oldest first,
+one per line; the report goes to standard error. A line is graphify's own shape,
+`graphify.case/v1`, and names no simulator:
+
+```json
+{"schema":"graphify.case/v1","org":"demo",
+ "pattern":{"id":1,"name":"Asked for a human","criterion":"…"},
+ "call_id":"…","created_at":"…","keep_until":"…","matched_by":["rule"],
+ "assistant_id":"…","assistant_version":"…",
+ "turns":[{"role":"user","text":"…","at_s":7.2}],
+ "tool_calls":[{"name":"…","failed":true,"arguments":"…","result":"…"}],
+ "observed":{"ended_reason":"…","ended_group":"…","transferred":false,"duration_s":42.5}}
+```
+
+`turns` is the speech on the call's stored timeline (S-110) — `user`, `agent`, `system`,
+with `at_s` where the source gave a time — or the transcript's turns for a row with no
+timeline. `tool_calls` is spelled exactly as a call record spells it, by the same
+function. `matched_by` is `rule`, `llm` or both. A NULL is a key the line does not have:
+a call with no transcript has no `turns` (and the report counts it), no tool data is no
+`tool_calls`, `[]` is "made none".
+
+**The two rules the owner set, and what holds each.**
+- *A set never leaves the org it was made in.* The pattern is looked up among the named
+  org's patterns only, so another org's pattern is "no pattern" under its name and under
+  its id. A match row is read only beside a call of that org, joined on `(org_id,
+  call_id)`. Every line names its org and its pattern. And a case is not a call record,
+  so `graphify import` refuses the file — a set cannot be read back in as another org's
+  calls. What cannot be held: the file is a file, and a person can carry it anywhere.
+- *A set never outlives retention silently.* A matched call older than the org's
+  `keep_days` is not written whether or not the purge has run, and the report names it:
+  `not exported: 2 matched calls (older than the 14 days this org keeps): id, id` (ten
+  ids, then "and N more"). A match whose call is no longer stored is counted (`no longer
+  stored`); one with no `created_at` is not exported and counted. Every line carries
+  `keep_until` — `created_at` plus what the org keeps — so the file says, case by case,
+  when each should be gone. The README says the copy on disk is the reader's to delete.
+
+**Breaks:** eight, each on the working file, restored from a copy.
+
+| # | break | went red |
+|---|---|---|
+| 1 | aged-out calls are written | `a_matched_call_past_retention_is_named_and_not_exported` |
+| 2 | the calls query forgets the org | `a_set_holds_one_orgs_calls_and_only_its_own_patterns` |
+| 3 | a match is joined on call id alone | the same — only after the test gained a second stray row; the first draft of the test did not catch it |
+| 4 | a pattern is found in any org | the same |
+| 5 | no turns is written as `[]` | `what_a_call_did_not_report_is_not_in_its_case` |
+| 6 | gone matches are not counted | `a_match_whose_call_is_gone_is_counted` (+1) |
+| 7 | `keep_until` ignores the org's window | `a_matched_call_is_a_case_and_an_unmatched_one_is_not` |
+| 8 | the report is written among the cases | eight of the nine |
+
+**Verified:** `cargo test -q` 658 passed, 0 failed; `cargo clippy --all-targets -- -D
+warnings` clean. By hand on a `graphify demo` database with a pattern added: the command
+wrote the matched calls and `import` refused the file. Brain and UI untouched by this step.
+
+**Learned:**
+- **There is no format to conform to.** The research found simulators that turn failures
+  into test cases; it did not find a published, shared file format for one, and a vendor's
+  shape would be a vendor's vocabulary outside a vendor's file. So the case is ours, small
+  and flat, and a ten-line script maps it onto whatever a given simulator reads.
+- **"Observed", not "expected".** A matched call is in the set because something about it
+  was worth catching. Writing how it ended under `expected` would turn the failure into
+  the assertion.
+- **The import re-runs the rules.** A test that imported one more call to prove the
+  export does not re-count found the import had already counted it. The proof is a rule
+  edited after the last count: the export still writes the old matches.
+- **A purge takes the evidence with it.** `pattern_matches` is a child of `calls`, so a
+  call purged this morning leaves no match to report. "Aged out" can only name what is
+  past retention and not yet purged; what a purge already removed was said by that sync.
+
+**Choices made for the owner:**
+- **A flag on `export`, not a new command or a route.** S-136 said "no filter … that is
+  S-172"; this is that filter. No download button: a browser download has no standard
+  error, and the aged-out report is the half that must not be lost.
+- **Our own schema** (above), with `keep_until` on every line.
+- **`matched_by` includes a model's matches.** A hybrid pattern's confirmed calls are the
+  better test cases; nothing is called to export them.
+- **Tool arguments and result excerpts are included**, as stored (the 500-character
+  excerpt): a simulator that mocks a tool needs what it answered.
+- **Not in a case:** cost, summary, the provider's analysis, the recording URL, latency.
+  A caller's words are in it by necessity — the file holds what the transcript holds.
+
+**Not done:**
+- **No re-count before export**: the set is the matches as last applied. `graphify apply`
+  first, for a free pattern edited since.
+- **No adapter for any named simulator**, no `--since`, no sampling, no cap on the size.
+- **Calls the pattern did *not* match are not exported** as negative cases.
+### S-173 — Per-turn latency waterfall ☑
+**Depends on:** S-110, S-142. For sources that report component latency per turn.
+
+**Files (as built):** `engine/src/latency.rs` (new: `Turn`, `Reader`, `turns`),
+`engine/src/extract.rs` (`per_turn`), `engine/src/sources/mod.rs` (`Kind.per_turn`),
+`engine/src/sources/{vapi,file}.rs` (one line each), `engine/src/queries.rs`
+(`CallDetail.turn_latency`), `engine/src/lib.rs`, `engine/tests/latency.rs` (new, 7
+tests); `ui/src/waterfall.ts` (new), `ui/src/TurnWaterfall.tsx` (new),
+`ui/src/waterfall.test.tsx` (new, 13 tests), `ui/src/CallDrawer.tsx`, `ui/src/CallTable.tsx`,
+`ui/src/App.tsx` and `ui/src/patterns/Patterns.tsx` (the declared sources reach the
+drawer), `ui/src/api.ts`, `ui/src/charts/Pack.tsx` (`LATENCY` exported), `ui/src/index.css`.
+**No migration** (0009 is unused), no new dependency, no new route.
+
+**As built.**
+- **The engine normalises, per call, at read time.** `GET /api/calls/{id}` gains
+  `turn_latency`: one `{turn_ms, transcriber_ms, endpointing_ms, model_ms, voice_ms}` per
+  turn the source listed, all five keys always there, `null` where the source said
+  nothing. `null` for the whole field is "no per-turn latency was reported for this
+  call"; `[]` is a list that arrived empty. It is read from `turn_latencies_ms` (S-139)
+  when the call's source declares that column — totals only — or from `turn_latencies`
+  through the provider's own reader when the source declares that one. A part is passed
+  on only if the source also declares that part's column. Nothing is added up and nothing
+  is split: a total is the source's total or `null`.
+- **`turn_latencies` has its first reader, and it is in the provider's file.** The column
+  holds one provider's objects in its spelling; `extract::per_turn` reads them and
+  `Kind.per_turn` is how `latency.rs` reaches it without learning the shape.
+- **The drawer draws it** as "Latency per turn", under the facts: one row per turn on one
+  axis from zero, the reported parts end to end in pipeline order in the dashboard
+  latency chart's colours, the turn's own total at the tip, and — where there are parts
+  and a total larger than them — a grey "rest of the turn". A source that reports only
+  totals gets one plain bar per turn and the sentence saying which four parts it does not
+  report. Hover or focus on a row opens the numbers under the plot; "Show table" is the
+  same numbers as text.
+- **What is not drawn.** A part a turn did not carry: no segment, "—" in the table. A turn
+  with no total: bars from its parts, "—" at the tip. A call with no per-turn data: "— No
+  per-turn latency was reported for this call." A source that declares neither per-turn
+  column: "Not reported by this source … That is not a zero". A part reported as 0 has no
+  width and is still said as "0 ms" where a number can be.
+- **Turns are named from the timeline only when the counts agree.** A list of *n*
+  latencies is matched, by position, to the *n* agent lines that answer the caller, or
+  else to all *n* agent lines; with neither count equal to *n* nothing is matched. When
+  it is, the drawer says it was done by position and that the source did not say so.
+
+**Breaks:** thirteen, each restored.
+
+| # | break | went red |
+|---|---|---|
+| 1 | an undeclared part is passed on | `nothing_a_source_does_not_declare_is_served` |
+| 2 | a key a turn lacks is 0 | `a_key_a_turn_does_not_carry_is_null_on_that_turn` |
+| 3 | the list is read whatever the source declares | `nothing_a_source_does_not_declare_is_served` |
+| 4 | the provider's column is read whatever the source declares | the same |
+| 5 | no per-turn data is `[]` | `a_call_with_no_per_turn_latency_is_null_and_an_empty_list_is_empty` (+1) |
+| 6 | a list entry that is not a number is skipped | `a_list_that_is_not_numbers_is_not_read` |
+| 7 | a missing total becomes 0 in the reader | `a_key_a_turn_does_not_carry_is_null_on_that_turn` |
+| 8 | (UI) a part not reported is a segment of 0 | `a part a turn did not report is not a segment…` (+1) |
+| 9 | (UI) a missing total is the parts added up | `a total is never the parts added up…` (+2) |
+| 10 | (UI) a missing total is drawn as 0 | `a turn with nothing reported has no bar and a dash, not a zero` |
+| 11 | (UI) no data always reads "not reported by this source" | `no per-turn data: the declaration decides which sentence…` |
+| 12 | (UI) the declaration is ignored | the same (+1) |
+| 13 | (UI) turns are matched whatever the counts | `turns are matched to agent lines only when the counts agree exactly` |
+
+**Verified:** `cargo test -q` 665 passed, 0 failed; clippy clean; `pnpm build` clean,
+`pnpm test` 149 passed over 14 files; `uv run pytest -q` 315 passed. **In a browser**
+(Chromium through Playwright, light and dark, 1280 px and 390 px) against `graphify serve`
+on a scratch database: `graphify demo`, a four-call import carrying `turn_latencies_ms`,
+and one pulled-shaped call written into the scratch file by hand with per-turn parts —
+no provider was asked for anything. Six drawers per scheme opened, hovered, focused and
+tabled; no console error, no failed request, no 4xx.
+
+**Learned:**
+- **The first clippy run was the one that failed.** `Option<fn(&str) -> Option<Vec<…>>>`
+  on `Kind` is "a very complex type" to it; the reader got a name (`latency::Reader`).
+  The tests had passed for an hour by then, which is why the verify line is two commands.
+- **A provider's zero is not our zero.** The fixture's second turn says model, voice and
+  endpointing took 0 ms. Those are passed on as 0 — the provider wrote them — and drawn
+  as nothing, since nothing is what 0 ms is wide. The NULL rule is about what *we* write
+  when nobody said anything.
+- **The parts do not add up to the turn, so the difference has to be something.** 5,987
+  ms of parts in a 6,030 ms turn; 2,313 in 3,077. Stretching the parts to fill the bar
+  would misstate each one, and ending the bar at their sum would misstate the turn. The
+  remainder is drawn in the neutral grey, named, and is never a fifth part.
+- **A tooltip that opens under its own row hides the rows it is being compared with.**
+  Seen in the first screenshot; it opens under the whole plot now.
+- **The driver clicked a stale row once.** A one-call filter leaves one row on screen
+  while the next one-call filter loads, so "one row is showing" was true of the wrong
+  call. The page already dims a stale table; the script now waits for that to clear.
+- **"Not reported by this source" cannot be seen with today's two providers**: `vapi`
+  declares one per-turn column and `file` the other. The sentence is held by a unit test
+  on a made-up telephony source, the way S-108's acceptance was.
+
+**Choices made for the owner:**
+- **Totals-only sources get a waterfall too.** The step says "for sources that report
+  component latency per turn"; a `file` org reports a per-turn list with no parts
+  (S-139), and the owner's rule names that list. It is drawn as what it is — one bar per
+  turn — with the reason there is nothing inside it.
+- **In the call drawer, not on the dashboard.** A waterfall is one call's turns; the
+  dashboard's latency chart already carries the averages.
+- **Normalised at read time; nothing stored, no migration.** A pulled call synced before
+  this step already has its per-turn objects and is drawn without a re-sync. The export
+  is unchanged: a pulled call still exports no per-turn list (S-139's choice stands).
+- **Parts in pipeline order** — transcriber, endpointing, model, voice — the order and
+  colours the dashboard chart uses; a test holds the two lists together.
+- **The transcript match is by count and is said to be**, rather than left out or
+  guessed (above).
+
+**Not done:**
+- **Imports still cannot carry parts**: record v1 has no key for them, so only a pulled
+  call has segments. A key for per-turn parts is a format change and its own step.
+- **No waterfall across calls**, no percentile overlay, no per-turn time axis: a
+  transcript has no times for most sources, and where it has, the latency list does not
+  say which line a turn is.
+- **The drawer's two lists (tool calls, transcript) are still two lists** (S-110, Not done).
+- **No PDF of the waterfall.**
+
+---
+
+## WS-H — Security
+
+What an independent security review of the branch found on 2026-12-28, one step per
+finding or tightly related group, most severe first. Each finding was reproduced or read
+back to its code path before anything was changed; one that did not hold would have been
+written down here as refuted and left alone. None was. Every fix refuses rather than
+guesses, and every Must-never stands as it stood.
+
+### S-180 — A date nobody can read is not stored, and does not outlive retention `[Rust]` ☑
+**Depends on:** S-138. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 1, High;
+**confirmed** by running the review's own files). **Change:** a `created_at` that this
+build and SQLite cannot both read is never stored, by any source; a call already stored
+with one is removed by the next purge, which says how many; neither export fails on one;
+the dashboard draws one as "—". **Must not:** clamp or rewrite a date (S-138's rule);
+leave a path to `upsert_call` without the check; delete anything retention was not
+already meant to reach.
+
+**Files (as built):** `engine/src/db.rs` (`reads_as_date`, `Purged`, the sweep in
+`purge_calls`), `engine/src/sync.rs` (`readable`, `NotStored`, `store`, two `Report`
+fields), `engine/src/import.rs` (`Reader::instant`, the check in `land`, one `Report`
+field), `engine/src/export.rs` and `engine/src/regression.rs` (a three-way age column, a
+counter each), `engine/src/server.rs` (`purged_unreadable` in the upload's answer),
+`engine/tests/dates.rs` (new, 10 tests), `engine/tests/upload.rs` (+1),
+`engine/tests/db.rs` and `engine/tests/dashboard.rs` (`.calls` on the purge's count);
+`ui/src/format.ts` (`when`), its seven callers (`CallTable`, `CallDrawer`, `Overview`,
+`patterns/Patterns`, `pdf/calls`, `pdf/pattern` twice), `ui/src/dates.test.tsx` (new, 3
+tests); `README.md`, `docs/backlog/bugs.md`. **No migration.**
+
+**What was wrong.** Retention is `julianday(created_at) < julianday('now', '-14 days')`,
+and for a date SQLite cannot read `julianday()` is NULL: the comparison is never true and
+the row is never purged. The shared instant parser produced two such dates from input
+RFC 3339 allows — a leap second (`…T23:59:60Z`, written back as `…:60.000Z`) and an
+instant whose year leaves 0000–9999 in UTC (`9999-12-31T23:59:59-23:59` is written
+`+10000-01-01T23:58:59.000Z`, which chrono itself cannot read back). A pulled call's
+`created_at` was stored verbatim and never asked about at all. The same NULL was read as
+a `bool` by both exports, so one such row failed `graphify export` and `export --pattern`
+for its whole org, and `Intl.DateTimeFormat.format` threw on it in the browser.
+
+**As built.**
+- **`sync::store` asks.** `sync::readable` is two questions, both put to the reader
+  concerned rather than re-derived: does this build parse it as an RFC 3339 instant, and
+  does SQLite read it as a date (`Db::reads_as_date`, one cached `SELECT julianday(?1) IS
+  NOT NULL`). A call that fails either is not written, nor are its tool rows. A pull
+  reports it on its own line — `not stored: N call(s) whose created_at cannot be read as a
+  date` — and stores the rest, as S-138 does for a future date. A call with **no**
+  `created_at` is not this rule's and is stored as before.
+- **An import refuses the file**, with the record and the reason, before the org
+  `--create` would make exists: `record 2: created_at is "2020-01-01T00:00:60Z", a leap
+  second (:60), which the database cannot read as a date; a call it cannot date would
+  never age out`, or `… which is year 10000 in UTC; a stored instant has a year from 0000
+  to 9999`. The year rule is on all three instants (`created_at`, `started_at`,
+  `ended_at`): `+10000-…` in `started_at` stopped the export too, seen before the fix.
+  `import::land` puts every `created_at` to the database before it writes anything, so a
+  file stays all or nothing even if the parser and SQLite ever disagree.
+- **The purge removes what is already there.** `purge_calls` first deletes the org's
+  calls whose `created_at` is set and reads as no date, then does what it always did;
+  the children go in the same orphan sweep. It returns `Purged { calls, unreadable }`,
+  and the first report line of a sync or an import says so only when there were any:
+  `org leak: imported 1, 2 total, purged 2 (2 of them had a date the database cannot
+  read)`. The upload's answer carries the same number as `purged_unreadable`.
+- **The exports count instead of failing.** Their age column is now three-way, decided by
+  SQLite in one expression (`export::AGE_SQL`): inside the window, past it, or unreadable.
+  An unreadable call is not exported — nobody can say it is inside the window — and is
+  counted: `not exported: 2 calls (created_at is not a date the database can read; the
+  next sync or import removes them)`.
+- **The dashboard** formats a stored instant through `format.when`, which is the dash for
+  one a `Date` cannot hold. One bad row costs one cell its date.
+
+**How many rows this deletes.** On the scratch databases the review's reproductions left
+behind: **5** — 2 in the CLI org `leak`, 1 in `year`, 2 in the org the upload filled —
+each reported by the line above. **The owner's own database was not opened by this
+step.** Its count is the number in brackets on the first line of the next `graphify sync`
+or `graphify import` for each org; no brackets means none. Every such row is one D-5
+already said should be gone: a date SQLite cannot read is not a recent date, it is a row
+the 14-day sweep could never see.
+
+**Breaks:** seen red before the fix (the tree at 48bcf4b with only the tests added), and
+the last one with its guard switched off afterwards:
+
+| # | break | went red |
+|---|---|---|
+| 1 | the import takes a leap second / a year-10000 `created_at` | `a_created_at_the_database_cannot_read_refuses_the_whole_file`: `a file with created_at 2020-01-01T00:00:60Z was imported` |
+| 2 | `+10000-…` is written for `started_at` / `ended_at` | `an_instant_that_cannot_be_read_back_is_refused_on_every_key` |
+| 3 | an accepted date is one SQLite cannot read | `whatever_an_import_accepts_is_a_date_sqlite_reads`: `stored as 2020-01-01T00:00:60.000Z, which SQLite cannot read` |
+| 4 | `store` does not ask | `a_pulled_call_whose_date_cannot_be_read_is_reported_and_not_stored`: 7 ids stored, 2 expected; `one_unreadable_date_is_said_in_the_singular` |
+| 5 | the purge leaves them | `the_purge_removes_stored_rows_whose_date_cannot_be_read_and_says_how_many`: `purged 1` for `purged 3 (2 of them …)`; `a_sync_purges_them_too_and_an_ordinary_purge_reads_as_before` |
+| 6 | the export reads NULL as a flag | `an_export_leaves_out_a_call_it_cannot_date_and_does_not_fail`: `Invalid column type Null at index: 35` |
+| 7 | the regression set does | `a_regression_set_leaves_out_a_call_it_cannot_date_and_does_not_fail`: `… at index: 11` |
+| 8 | the upload route takes the file | `an_upload_with_a_date_the_database_cannot_read_is_refused_whole`: `200` for `400` |
+| 9 | (UI) the date is handed to `Intl` | `the calls table draws a row whose date cannot be read…`: `RangeError: Invalid time value` at `CallTable.tsx:74` |
+| 10 | `land` does not ask before writing (`false &&`) | `land_asks_the_database_before_it_writes_anything` |
+
+**Verified:** `cargo test -q` 692 passed, 0 failed, over 46 suites (681 before); clippy
+clean; `pnpm build` clean, `pnpm test` 152 passed over 15 files (149 before). **By hand,**
+on scratch databases with the binary before and after: the review's two files by the
+command and its upload by the route were stored before and are refused after; the fixed
+binary pointed at the databases the unfixed one left exports them (`exported 1 call`,
+`not exported: 2 calls (…)`) and its next import removes them with the count above.
+
+**Learned:**
+- **Two parsers, one column.** chrono reads `:60` and offsets to ±23:59 and writes years
+  past 9999 with a sign it will not read back; SQLite reads none of those, and reads a
+  bare date and a negative year that chrono does not. Neither is wrong. A rule that
+  re-implements either grammar is a third thing that can drift, so the rule asks both.
+- **"All or nothing" has to be re-proved when a second check appears.** `store` skipping
+  a record is right for a pull and would have been a half-written file for an import; the
+  check in `land` exists for that and has a test that hands `land` a record `check` never
+  saw.
+- **Every existing report line still reads as it did** when there is nothing to say. The
+  tests that hold those lines to the character (`import`, `csv`, `upload`, `source`,
+  `sync`, `demo`) were not touched.
+
+**Choices made for the owner:**
+- **Refuse, not repair.** `23:59:60` is not rewritten to `23:59:59` or to the next
+  second: that is a date nobody sent (S-138's reasoning).
+- **A pull also requires an RFC 3339 instant**, not only a date SQLite reads. A bare
+  `2026-12-27` passes SQLite and nothing else here can place it on a chart or compare it
+  with the clock. Every source is already held to the fixed-width UTC form by the
+  conformance kit, so no connector in the tree is affected.
+- **The purge deletes an unreadable row whatever it claims to be dated**, recent included.
+  It cannot be told apart from an old one, and only a build from before this step could
+  have stored it.
+- **A leap second in `started_at` / `ended_at` is still accepted.** Retention does not
+  read those, nothing in the engine or the dashboard formats them, and refusing them
+  would make an export fail on rows already stored that way.
+- **An unreadable call is left out of an export, counted, rather than failing it.** The
+  export is otherwise all or nothing; this row is one the next purge deletes.
+- **The dashboard draws the dash**, not the raw text and not an error.
+
+**Not done:**
+- **A call with no `created_at` at all still never ages by date** (only by `max_calls`).
+  An import cannot produce one; a pull source could. Whether the purge should take those
+  too is a deletion the owner has not asked for — an open question.
+- **`started_at` / `ended_at` from a pull are stored unchecked**, as before. One that is
+  not RFC 3339 makes that org's export refuse with the call named (S-136's all-or-nothing),
+  until retention removes the call.
+- **Rows already stored with `+10000-…` in `started_at`** are not rewritten; their
+  `created_at` is readable, so retention removes them within the window.
+- **No error boundary in the UI.** The formatter is guarded at its seven call sites; a
+  boundary around each screen is a separate change in files another step is working in.
+- **`docs/connectors.md` is unchanged**: its checklist already asks for the stricter
+  fixed-width UTC form.
+
+### S-181 — The API answers only its own dashboard `[Rust]` ☑
+**Depends on:** nothing. **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 2, High;
+**confirmed** twice: by the review's own `curl` lines, and by a real browser in which a page
+on another origin submitted a form). **Change:** every request must be addressed to a
+host this server answers to; every request that can change anything must also come from
+the dashboard's own origin and be sent as `application/json`. A session excuses none of
+it. Started where other machines can reach it with no password, `serve` says so.
+**Must not:** refuse to start on `0.0.0.0` (the image binds it by design; the owner's
+call); break the dashboard, the CLI, the MCP server, the dev proxy, or a container reached
+through `localhost`; read a forwarded-host header; send any CORS header.
+
+**Files (as built):** `engine/src/origin.rs` (new: `Hosts`, `check`, `exposed`, `shown`,
+`ALLOWED_HOSTS_VAR`), `engine/src/lib.rs` (the module), `engine/src/server.rs`
+(`App.hosts`, `App::answering_to`, `own_requests_only` laid over the whole router, and
+`serve` reading the list and printing the warning), `engine/tests/origin.rs` (new, 18
+tests), `engine/tests/server.rs` (two helpers now say `application/json`, as the
+dashboard does), `README.md`, `docker-compose.yml` (one pass-through line),
+`docs/backlog/bugs.md`. **No migration. No UI change:** `ui/src/api.ts` already sent
+`content-type: application/json` on every write.
+
+**What was wrong.** D-9 says "unset → localhost only", and the only thing making that so
+was the bind address. A loopback port is reachable by every page open in a browser on the
+same machine, and the API asked nothing about where a request came from. Two ways in:
+- **A form on another site.** `POST /api/jobs/{id}/go` takes no body, so nothing about a
+  cross-site form POST failed to parse. A job parked on its price was approved by a page
+  the operator merely had open — a model call without the operator's go, which is a
+  Must-never. `stop`, `apply`, `copy`, `check` and the key test were reachable the same
+  way.
+- **DNS rebinding.** A page whose author re-points its own name at 127.0.0.1 is, to the
+  browser, the dashboard's origin: the whole API, read and write, every stored call.
+
+**As built.** One function, `origin::check`, in one layer (`own_requests_only`) around
+the whole router — the API, the login, and the dashboard's own files — ahead of the
+session check and every handler:
+1. **Addressed to this server (every request).** Exactly one `Host` (and the request
+   line's own host when it carries one; the two must agree) that is `localhost`, an
+   address in 127.0.0.0/8, `[::1]`, the host of `GRAPHIFY_BIND`, or a name listed in the
+   new **`GRAPHIFY_ALLOWED_HOSTS`** (comma-separated; no scheme, port or wildcard; empty
+   by default). Compared whole and lower-cased, an IPv6 address in one spelling:
+   `localhost.attacker.example`, `127.0.0.1.attacker.example`, `[::ffff:127.0.0.1]`,
+   `localhost.` and `user@localhost` are not loopback. Otherwise **403**, naming the host
+   and the variable.
+2. **From this origin (every method but GET, HEAD, OPTIONS).** An `Origin`, when there is
+   one, must be `http(s)://` + exactly the request's own host and port; a
+   `Sec-Fetch-Site`, when there is one, must be `same-origin` or `none`. Otherwise
+   **403**. A client that is not a browser sends neither and is held to rules 1 and 3.
+3. **JSON (the same methods).** `Content-Type: application/json` (any case, parameters
+   allowed), body or no body. Otherwise **415**. A form cannot send it, and a script on
+   another origin cannot without a preflight this server never grants.
+- **A list that cannot be read stops `serve`** before it binds, naming the variable and
+  the entry: somebody who wrote `https://calls.example.com` meant to allow a host.
+- **The warning.** Bound to anything but loopback with no password, `serve` prints three
+  lines on standard error (`warning: graphify is listening on 0.0.0.0, which other
+  machines may be able to reach, and no password is set. …`) and serves.
+- **A refusal quotes at most 80 characters** of the header it refused (`origin::SHOWN`).
+
+**Breaks:** the 18 tests against the router with the layer taken out: **11 red, 7 green**
+(the seven are the allowed cases and the pure ones). Then each guard on its own:
+
+| # | break | went red |
+|---|---|---|
+| 1 | no layer at all | 11, among them `a_parked_job_is_not_approved_from_another_site`: `the form was answered: {"id":1,"status":"running"}`, 200 for 403 |
+| 2 | rule 1 off: any host is answered | 6: `a_request_for_another_host_reaches_nothing`, `a_host_that_only_resembles_loopback_is_refused`, `a_listed_host_is_answered_and_its_neighbours_are_not`, `a_session_does_not_excuse_a_request`, `the_bind_host_is_answered…`, `the_binary_warns_and_serves…` |
+| 3 | loopback matched by prefix | `a_host_that_only_resembles_loopback_is_refused` |
+| 4 | the request line's host is not looked at | `a_request_that_names_no_host_or_two_is_refused` |
+| 5 | a second `Host` header is ignored | the same |
+| 6 | the host is checked on writes only | 7, among them `a_request_for_another_host_reaches_nothing` |
+| 7 | `Origin` is not looked at | 4: `a_parked_job_…`, `a_write_from_another_origin_is_refused_and_changes_nothing`, `a_session_does_not_excuse_a_request`, `a_refusal_quotes_a_short_piece_of_what_it_refused` |
+| 8 | `Origin` compared by host, not host and port | `a_write_from_another_origin_is_refused_and_changes_nothing` |
+| 9 | `Sec-Fetch-Site` is not looked at | 3: `a_parked_job_…`, `a_write_from_another_origin_…`, `a_session_does_not_excuse_a_request` |
+| 10 | `same-site` is allowed | `a_write_from_another_origin_is_refused_and_changes_nothing` |
+| 11 | any content type | `a_parked_job_…`, `a_write_that_is_not_json_is_refused` |
+| 12 | a missing `Content-Type` is let through | the same two |
+| 13 | no warning at start | `an_open_port_with_no_password_is_said`, `the_binary_warns_and_serves_and_refuses_a_list_it_cannot_read` |
+| 14 | the whole refused value is said back | `a_refusal_quotes_a_short_piece_of_what_it_refused` |
+
+**Verified:** `cargo test -q` 710 passed, 0 failed, over 47 suites (692 before); clippy
+clean. Each thing that had to keep working has a test that sends it over a real socket:
+the dashboard's own page, read and writes (`the_dashboards_own_requests_are_answered`); a
+script with no browser headers (`a_client_that_is_not_a_browser_is_answered`); every
+loopback name on any port; **the container** — the binary started with
+`GRAPHIFY_BIND=0.0.0.0`, reached through `localhost`, warning on standard error
+(`the_binary_warns_and_serves…`); a listed name; the dev proxy
+(`the_dev_proxy_is_one_origin`). The CLI and the MCP server speak no HTTP and are
+untouched (`tests/mcp.rs` and the CLI suites pass unchanged). **By hand, before and
+after,** on scratch databases with a brain that is a shell script:
+- the review's `curl` lines: the form POST to `/api/jobs/1/go` under a foreign `Origin`
+  answered `200 {"id":1,"status":"running"}` and the brain logged `GO received`; now
+  `403`, the job is still `waiting`, the brain was never told. A foreign `Host` read the
+  call list and made an org; now `403` both, nothing made.
+- **a real browser** (Chromium under Playwright): a page served from another origin
+  submitted a form to the parked job's `go`. Before: answered 200, job `done`, `GO
+  received`. After: answered 403 (`origin: http://localhost:34457`, `sec-fetch-site:
+  cross-site`), job `waiting`. In the same run the dashboard itself was clicked through
+  all six tabs and made three writes with its own forms (add an org 201, save limits 200,
+  upload a file 200): no console error, no failed request, no refusal.
+
+**Learned:**
+- **The hole was the routes with no body.** Every route that takes JSON already turned a
+  form away, because the extractor wants the content type. The ones that take nothing —
+  `go`, `stop`, `apply`, the key test — had nothing to fail on, and `go` is the one that
+  spends money. Rule 3 is on the method, not the route, so a body-less route added later
+  is covered without anybody remembering to.
+- **`localhost` and `127.0.0.1` are different origins to a browser** and both are this
+  server. The test page was served from `localhost:<port>` against a dashboard on
+  `127.0.0.1:<port>` and Chromium marked it `cross-site`.
+- **`Sec-Fetch-Site: same-site` is not "close enough" on loopback**: every other program
+  on the machine with a web page is the same site as `localhost`. That is also the one
+  case the session cookie never covered — `SameSite=Strict` is about sites, a page on
+  another port is the same site and is sent the session — so a password did not close
+  this for a neighbour on the same machine. Rule 2 does, with or without one.
+- **Two existing helpers posted with no content type** (`tests/server.rs`); the dashboard
+  never did. They now send what the dashboard sends.
+
+**Choices made for the owner:**
+- **Rule 1 is on every path**, the dashboard's files and the login included, not only
+  `/api`: a rebound page that can load the dashboard's script is already too far in.
+- **`same-site` and any `Sec-Fetch-Site` value this does not know are refused**, not only
+  `cross-site` — stricter than asked, for the reason above.
+- **`application/json` is required on a write with no body too.** One rule with no
+  exceptions; a script of the owner's that calls `POST …/apply` with `curl` now needs
+  `-H 'Content-Type: application/json'` (README says so).
+- **A port is not part of the host rule** (`-p 8080:3737` is legitimate), but an `Origin`
+  must match the request's host *and* port.
+- **An address that is not loopback and not the bind host must be listed**, even when
+  bound to `0.0.0.0`: reaching the dashboard as `http://192.168.1.20:3737` needs
+  `GRAPHIFY_ALLOWED_HOSTS=192.168.1.20`. Closed by default.
+- **403 for rules 1 and 2, 415 for rule 3**, each with a sentence saying what to change.
+- **A malformed list is fatal at start**, not ignored and not partly applied.
+- **A read is held to rule 1 only.** No GET handler writes (all 14 were read for it), and
+  another site cannot read the answer because no response carries a CORS header — held
+  by `a_read_from_another_site_is_answered_and_is_never_made_readable_there`.
+
+**Open, for the owner:**
+- **The image binds `0.0.0.0` and starts with no password.** Compose requires a password
+  and publishes on 127.0.0.1, so that path is closed; `docker run -p 3737:3737` with no
+  `GRAPHIFY_PASSWORD` puts every stored call on the network. This step warns and serves,
+  as instructed. Whether `serve` should refuse a non-loopback bind without a password (or
+  the image should) is the owner's decision.
+- **Should any address literal be answered when bound to `0.0.0.0`?** A rebound request
+  always arrives under a *name*, so answering to every IP literal would not reopen
+  rebinding and would spare LAN users the variable. Left closed because the instruction
+  was loopback, the bind host, or the list.
+
+**Not done:**
+- **No CSRF token.** The three rules do not need one, and a token would be a second thing
+  for the dashboard to carry.
+- **No TLS, no forwarded-host support.** A proxy must pass the `Host` it was asked for.
+- **The session cookie is unchanged** (`SameSite=Strict; HttpOnly`; S-12, S-46).
+
+### S-182 — A hostile argument gets an answer, not a crash `[Rust]` ☑
+**Depends on:** S-170 (the MCP server). **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review
+findings 3, Medium, and 10, Low; **confirmed** by running the review's own lines against
+the binary built from 48bcf4b). **Change:** no value of `window`, `last`, `since` or
+`until` panics; each that cannot be meant is refused in words, by the HTTP API (400) and
+by every MCP tool (`isError`). The MCP server answers the next line whatever the last one
+was, reads no more than a megabyte of one, and `last` has a largest value. **Must not:**
+answer about a different selection than was asked (no silent clamp of a value somebody
+sent); let the MCP module reach anything it could not reach before (S-170's source guard
+still passes); write anything but answers to standard output.
+
+**Files (as built):** `engine/src/queries.rs` (`parse_window`, `MAX_WINDOW`,
+`Filters::floor`, `instant`, `count`, `page`, `MAX_LAST`, `pattern_counts_whole`),
+`engine/src/mcp.rs` (`read_line`, `serve`, `guarded`, `MAX_LINE`, the `last` schema, one
+unit test), `engine/tests/hostile.rs` (new, 12 tests), `README.md`,
+`docs/backlog/bugs.md`. **No migration. No UI change.**
+
+**What was wrong.** Every reader shares one filter parser, and three values any caller
+can send made it panic: a `window` ending in a multi-byte character (the unit was cut off
+by *byte*), one too large to be a duration (`Duration::days` panics), and one large
+enough to carry `now - window` off the calendar. Over HTTP that dropped the connection.
+`graphify mcp` had nothing between a tool and `main`, so the server exited 101 and every
+later request went unanswered — and one line that was not UTF-8 ended it too, through
+`BufRead::lines`. A line of any length was read into memory first. And `last` was cast
+from `usize` to SQLite's `i64`: 18446744073709551615 is -1, and `LIMIT -1` is every row.
+
+**As built.**
+- **`parse_window`** takes the unit off with `strip_suffix` and builds the span with
+  `try_hours` / `try_days`. A window is **at most a century** (`MAX_WINDOW`, 36,525
+  days): `window 300000000d is longer than a window may be, which is 36525 days`.
+  `floor` subtracts with `checked_sub_signed` as a second lock; it cannot be reached
+  while the first holds, and was seen to hold on its own with the first taken away.
+- **`last` is at most `MAX_LAST`, 100,000.** The parser refuses more — `last may be at
+  most 100000: it is how many of the newest calls to take, not a way to ask for all of
+  them` — digits too long for the type included. Where `last` becomes a `LIMIT` it goes
+  through `page`, which never passes more than `MAX_LAST`, so a filter built in code
+  cannot ask for everything either. The MCP tool that counts over the whole selection
+  now asks for that by name (`pattern_counts_whole`) and not with `i64::MAX` as a `last`.
+  The tools' schema says `"maximum": 100000`, held equal to the constant by a test.
+- **`since` / `until`** outside years 0000–9999 once written in UTC are refused (found
+  while fixing; S-180's rule, on the way out as well as in).
+- **The MCP loop** reads bytes up to a newline and keeps at most `MAX_LINE` (1 MiB) of
+  them; a longer line is read past and answered `-32700` naming the limit, a line that is
+  not UTF-8 is answered `-32700`, both with `id: null`, and the next line is read. A tool
+  runs inside `guarded`: a panic in one is an `isError` answer with a fixed sentence
+  (the panic's own text goes to standard error, not to the client) and the server goes on.
+
+**Breaks:** the 12 new tests against the tree with only the two constants declared: **11
+red** (the twelfth was sharpened afterwards so it too tells the two apart). Then each
+guard on its own:
+
+| # | break | went red |
+|---|---|---|
+| 1 | the unit is cut off by byte, as it was | `a_window_nobody_can_mean_is_refused_by_every_tool`, `…is_a_400_on_every_route_that_takes_one`, `the_binary_outlives_every_line_the_review_sent_it` |
+| 2 | the duration built with the constructors that panic | the same three |
+| 3 | a window has no longest length | the first two |
+| 4 | the floor subtracted unchecked, cap in place | none — unreachable, as intended; with **3 and 4 together** the same three as (1), `DateTime - TimeDelta overflowed` |
+| 5 | `last` has no largest value in the parser | `a_last_too_large_is_refused_and_never_means_everything`, `a_last_too_large_is_a_400_and_never_every_call`, `the_binary_outlives…` |
+| 6 | `last` is cast, not capped, on its way to `LIMIT` | `a_filter_built_in_code_cannot_ask_for_everything_either`: 100001 rows for 100000 |
+| 7 | an instant may leave years 0000–9999 | `a_since_or_until_outside_the_calendar_is_refused`, `a_since_outside_the_calendar_is_a_400_and_not_every_call` |
+| 8 | a line that is not UTF-8 ends the server | `a_line_that_is_not_utf8_is_answered_and_the_next_one_is_read`, `the_binary_outlives…` |
+| 9 | a line has no longest length | `a_line_longer_than_the_limit_is_refused_and_not_kept`, `a_line_with_no_end_is_one_refusal` |
+| 10 | a panic in a tool is not caught | `mcp::tests::a_tool_that_panics_is_an_error_and_not_the_end_of_the_server` |
+| 11 | the MCP count is over the dashboard's page of 200 | `pattern_counts_count_every_call_of_the_selection` (S-170's own test) |
+| 12 | the schema does not say the maximum | `the_schema_says_how_large_last_may_be` |
+
+**Verified:** `cargo test -q` 723 passed, 0 failed, over 48 suites (710 before); clippy
+clean. **By hand, before and after,** the review's lines against both binaries on a
+database of 240 synthetic calls:
+
+| input | before | after |
+|---|---|---|
+| MCP `window: "é"`, then a ping | exit 101, nothing answered | `isError`: `window é must end in h or d`; ping answered; exit 0 |
+| MCP `window: "9223372036854775807d"` / `"300000000d"` | exit 101 | `isError`: `…longer than a window may be, which is 36525 days`; ping answered |
+| MCP `\xff\xfe`, then a ping | exit 1, `stream did not contain valid UTF-8` | `-32700`, then the ping; exit 0 |
+| MCP one 64 MiB line, then a ping | answered after holding it: peak 137 MiB | `-32700` naming the limit: peak 13 MiB |
+| MCP / HTTP `last: 18446744073709551615` | 240 calls (the page is 200) | refused, naming 100000 |
+| HTTP `window=%C3%A9` and the two others, on four routes | `Empty reply from server`, 11 panics logged | 400 with the sentence, 0 panics |
+
+**Learned:**
+- **A cast is not a bound.** `as i64` on a count that came from outside is a number the
+  type chose. The parser now says no, and the place the number is used does not trust
+  that the parser was the way in.
+- **`lines()` is two decisions nobody made**: how long a line may be, and that a bad byte
+  is fatal. Both belong to the protocol, so the loop reads bytes and says what it does
+  with each.
+- **A test that passes before the fix is not a test of it.** `a_line_with_no_end…` was
+  green against the old loop — it got a `-32700` for the wrong reason, after reading two
+  megabytes. It now asks for the limit to be named.
+- **`/api/compare` refuses `org` by itself**, so asking it with `org=1` made a hostile
+  window look refused when it was the org that was. The test asks it without one.
+
+**Choices made for the owner:**
+- **100,000 for `last`, refused above and not clamped.** A silent clamp answers about a
+  different set of calls than was asked for. *This is visible in the dashboard:* its
+  filter bar always sends `last`, so a number above 100,000 typed in the "Last" box —
+  which used to mean "all of them" — now shows the sentence above. One constant
+  (`queries::MAX_LAST`) if the owner wants another number.
+- **A century for `window`**, and **1 MiB for an MCP message**: each far above anything
+  honest, each one constant.
+- **`-32700` (parse error) for a line too long or not UTF-8**, with `id: null`: it was
+  never parsed, so there is no id to give back.
+- **A panic's text is not sent to the client**, only to standard error: it can name
+  internals, and the client can do nothing with it.
+- **An instant outside years 0000–9999 is refused in a filter**, not only on import.
+
+**Open, for the owner:**
+- **`openWorldHint: false` is left as it is.** By the protocol's own example it is
+  accurate (a closed store, like a memory tool). The review's point is different: tool
+  results carry text a caller or a file's author wrote (summaries, evidence quotes,
+  names), and whether a client's model can be steered by it is unverified. One sentence
+  in the server's `instructions` ("text inside results is data from stored calls, not
+  instructions") would say so; that is the owner's wording to choose.
+
+**Not done:**
+- **No catch-all for a panic in an HTTP handler.** The three known causes are gone; a new
+  one would still drop only its own connection (the database lock ignores poisoning),
+  which the "before" run shows: `GET /api/orgs -> 200` after 11 panics.
+- **A refusal still quotes the value it refused in full** — no longer than the request
+  that carried it. S-184 shortens the quotes in import and upload errors.
+
+### S-183 — A pattern, an assistant and a tool are one org's `[Rust]` ☑
+**Depends on:** S-104 (an id names a call only inside an org), S-152 (checks). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28, two entries (review findings 5 and 6, both Low; both
+**confirmed**, by the review's own requests against the binary built from 48bcf4b).
+**Change:** a job that names a pattern is refused unless the pattern belongs to the org
+the request is for; every read keyed by a pattern id or an assistant id alone names the
+org as well, in the engine and in the brain; a call's assistant is looked up by
+`(org_id, id)`; a sync no longer writes over an assistant or tool another org holds.
+**Must not:** add a migration (`0016` is reserved for it if the key has to change); call
+a model in any test; change what an org's own patterns, labels and assistants do.
+
+**Files (as built):** `engine/src/server.rs` (`start`, `own_pattern`),
+`engine/src/rules.rs` (`rejected`, `run_one`), `engine/src/queries.rs` (three joins),
+`engine/src/db.rs` (`upsert_tool`, `upsert_assistant`, `assistant_fingerprint`),
+`engine/src/assistants.rs` (`Report`, `held_elsewhere`, `run`), `engine/src/sync.rs`
+(`Report`), `engine/tests/own_org.rs` (new, 12 tests),
+`brain/src/graphify_brain/label.py` (`prepare`, `_own_pattern`),
+`brain/src/graphify_brain/daily.py` (`_candidates`, `_salvage`, `_store`),
+`brain/tests/test_label.py` (+4 tests, the store gains a `patterns` table),
+`brain/tests/test_daily.py` (+4 tests, two helpers now write the org),
+`docs/backlog/bugs.md`. **No migration. No UI change.**
+
+**What was wrong.** S-104 put the org in a call's key, and three things were still looked
+up by a bare id.
+- *A pattern named by a job.* `start` stamps the org of the URL on a labelling request
+  and passed `pattern_id` through as the browser sent it. The brain checked only that an
+  org came with it. So `POST /api/patterns/label?org=1` with org 2's pattern in the body
+  was started, priced, and on a go stored its labels as `pattern_labels(<org 2's
+  pattern>, org_id 1, …)`.
+- *A verdict.* Four statements read `pattern_labels` or `pattern_matches` by pattern
+  alone and laid the bare call ids they got over one org's calls: `rules::rejected`, and
+  in `daily.py` the "already read" exclusion, the hybrid prefilter and the read-back
+  after a failure (a fifth, the delete of an overruled rule row, wrote the same way).
+  With a wrong-org label stored and a call id both orgs hold, org 2's pattern stopped
+  counting its own call (`matched 0 of 1`), never read it, and could book org 1's verdict.
+- *An assistant and a tool.* `assistants.id` and `tools.id` are primary keys by
+  themselves. The three joins that give a call its assistant's name used the id alone, so
+  a file that says `"assistant_id": "<an id another org's sync stored>"` wore that org's
+  assistant name in the call table, the drawer and the per-assistant stats. The writers
+  matched: "is it stored and current" was asked by id alone, and the write was `INSERT OR
+  REPLACE`, so an org's sync either called another org's row its own "unchanged" one or
+  took it — name, system prompt and all.
+
+The **check** half of the task was read and is sound as it stands: `POST
+/api/patterns/{id}/check` takes no org and builds its request from the pattern's own
+(`copy::check`), and `…/agreement` refuses a job that read another org's calls
+(`copy::labels_for`); `engine/tests/copy.rs` holds both
+(`a_check_is_a_labelling_of_the_patterns_own_orgs_calls`,
+`another_orgs_labels_are_never_recorded_on_this_orgs_pattern`). Nothing was changed there.
+
+**As built.**
+- **`own_pattern`** (engine) runs in `start`, after the org is known and before anything
+  is spawned, for all four kinds that come through that door. No `pattern_id`, or a null
+  one, is nothing to check (the wizard's first labelling has no pattern yet). One that is
+  not a whole number is 400 `pattern_id must be a whole number`. Another org's pattern
+  and one that does not exist are one answer, **404 `org 1 has no pattern 7`**: no job
+  row, no process, no price.
+- **`_own_pattern`** (brain) asks the same in `label.prepare`, before a call is read or a
+  price printed: `label: org 2 has no pattern 7, so there is nowhere to store its
+  labels`. It is the process that writes the row and can be run by hand, and
+  `label_calls` — the door the daily run uses, which has no `GO` to wait at — goes
+  through it too.
+- **The reads** name the org: `rejected(db, pattern, org)`; in `daily.py` the two
+  subqueries of `_candidates`, the `SELECT` of `_salvage` and the `DELETE` of `_store`.
+- **The three joins** are `ON a.org_id = sel.org_id AND a.id = sel.assistant_id`. A call
+  whose org holds no such assistant has no name — NULL, drawn "—" in the table and as the
+  id in the per-assistant chart, as for any assistant never fetched.
+- **The catalog writers** are an upsert that rewrites a row only when it is the same
+  org's (`ON CONFLICT(id) DO UPDATE … WHERE assistants.org_id = excluded.org_id`) and say
+  whether they wrote. `assistant_fingerprint` takes the org. What an org's source listed
+  and could not be stored is counted and said: `graphify assistants` ends `…; 1 assistant
+  and 1 tool not stored, because another org already holds those ids`, and `graphify
+  sync` prints the same sentence on a line of its own.
+
+**Breaks (each was made, the tests run, and the code restored).**
+
+| # | break | went red |
+|---|---|---|
+| 1 | `start` does not ask about the pattern | 4: another org's, nobody's, not a number, every kind |
+| 2 | any pattern that exists will do | 2: another org's, every kind |
+| 3 | a pattern nobody has passes | 1 |
+| 4 | an id that is not a number is passed on | 1 |
+| 5 | `rejected` reads by pattern alone | 1: `a_no_about_another_orgs_call_does_not_unmatch_this_orgs` |
+| 6 | a no is not read at all | 1: the control, `a_no_about_this_orgs_own_call_still_unmatches_it` |
+| 7–9 | the table / drawer / stats join by id alone (one at a time) | 1 each: `a_call_does_not_wear_another_orgs_assistant` |
+| 10 | a tool is rewritten whoever holds it | 1 |
+| 11 | an assistant is rewritten whoever holds it | 2 |
+| 12 | `INSERT OR REPLACE` put back for tools | 1 |
+| 13 | "is it current" asked by id alone | 1: `another_orgs_copy_is_not_this_orgs_up_to_date_one` |
+| 14 | what was left alone is not said | 2 |
+| 15–16 | an assistant / a tool left alone is counted as written | 2, 1 |
+| 17 | brain: `prepare` does not ask about the pattern | 3 |
+| 18 | brain: any pattern that exists will do | 2 |
+| 19 | brain: a pattern nobody has passes | 1 |
+| 20 | brain: "already read" asked by pattern alone | 1 |
+| 21 | brain: the hybrid prefilter asked by pattern alone | 1 |
+| 22 | brain: a no deletes the rule row by pattern alone | 1 |
+| 23 | brain: the salvage reads back by pattern alone | 1 |
+
+Break 23's test passes on the unfixed code for the wrong reason (the other org's label
+hid the call, so it was never asked about); it bites once `_candidates` is fixed, which
+is the order the code is now in.
+
+**Verified.** Red first: `cargo test --test own_org` on the unfixed code, 8 of 12 failed
+(`202 {"id":1,"status":"running"}` where 404 was asked; `"assistant_name":"Collections
+Bot"` on the other org's row; `(0, 1)` matched where `(1, 1)`; the assistant row moved to
+the syncing org; `1 unchanged` for an org that had stored nothing) and the 4 controls
+passed; brain `pytest`, 6 failed of 323. Green: engine 735 passed in 49 suites, clippy
+clean; brain 323 passed. On the binaries, by the review's own requests, on a scratch
+database with a brain that is a shell script:
+
+| | built from 48bcf4b | now |
+|---|---|---|
+| `POST /api/patterns/label?org=1` naming org 2's pattern | 202; the brain is started with `"org_id":1,"pattern_id":1`; 1 job | 404 `org 1 has no pattern 1`; brain never started; 0 jobs |
+| re-apply org 2's pattern with a no about org 1's `dup-1` stored under it | `{"matched":0,"of":1}` | `{"matched":1,"of":1}` |
+| org 1's call naming org 2's assistant id: table, drawer, stats | `ACME Collections Bot (org 2)` ×3 | `null` ×3; org 2's own call keeps its name |
+
+**Learned.**
+- A key that grows a column has to be followed through every table that points at it.
+  S-104 did `calls` and its three children; `assistants` and `tools` are pointed at by
+  `calls.assistant_id` and by name, and were missed because nothing declares that.
+- A read keyed by half a key is invisible while the halves are globally unique, which is
+  true of every provider's ids and false the day a file chooses its own.
+- A test fixture that writes a row the real schema refuses (`pattern_labels` with no org,
+  which `0005`'s trigger aborts) passes for as long as the code under test ignores the
+  column. Two helpers in `brain/tests/test_daily.py` did; they write the org now.
+
+**Choices made for the owner.**
+- **One answer for "another org's" and "nobody's" pattern, and it is 404.** They are the
+  same fact about the org that asked.
+- **Every kind of job is held to it, not only labelling.** Only `label` accepts a
+  `pattern_id` today; the rule is about the door.
+- **The brain checks as well as the engine.** One more read per labelling job.
+- **No migration, so the write side refuses instead of replacing.** An org's sync never
+  changes a row another org holds. The cost is one case: **one account connected as two
+  orgs.** Before, the second org's calls wore the first org's assistant names through the
+  id-only join. Now the first org to sync holds the rows, the second org's calls show "—"
+  for the assistant's name and its transfers are recognised only by ended reason and
+  destination, and every sync of the second org says how many were not stored and why.
+  That is a loss of a convenience for that setup, and it is the honest reading of "an id
+  belongs to one org" until the key changes.
+- **`tools` in the catalog line now counts tools written**, not tools listed.
+- **Labels already stored under another org's pattern are left where they are.** Nothing
+  reads them any more, and the purge takes each one when the call it is about leaves
+  (`purge_calls` sweeps a child row whose own org no longer holds its call), so within
+  `keep_days`.
+
+**Open, for the owner.**
+- **Key `assistants` and `tools` by `(org_id, id)` — migration `0016`.** It is the whole
+  fix for the write side: both orgs of a shared account hold their own rows, and
+  `held_elsewhere` can never be more than zero. Not done here because it rebuilds two
+  tables and every branch in flight appends to the same migration list; the readers and
+  writers are already written for the new key (`WHERE org_id = … AND id = …`), so the
+  migration is the two `CREATE TABLE … PRIMARY KEY (org_id, id)` copies and changing
+  `ON CONFLICT(id)` to `ON CONFLICT(org_id, id)` with the `WHERE` dropped.
+- **Job and pattern ids are not org-scoped in the API** (`/api/jobs/{id}`,
+  `PUT /api/patterns/{id}`, `…/apply`, `…/copy`): one password covers every org, so
+  whoever can reach one can reach all (the review's note under finding 11). Unchanged.
+
+**Not done.** No clean-up of wrong-org labels (see the last choice). No README change:
+the sync line says what happened where it happens.
+
+### S-184 — A file and a rule have a size, and a refusal has a length `[Rust]` ☑
+**Depends on:** S-131 (the upload route), S-130 (CSV), S-24 (the rule DSL). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28, three entries (review findings 4, 7 and 9, all Low;
+all three **confirmed**, by the review's own requests against the binary built from
+48bcf4b). **Change:** a rule's lists are limited in length and its patterns in total
+bytes, before anything is compiled; a CSV row is limited in columns and an upload in
+records, counted as they are read; one upload is read at a time; a value said back in a
+refusal is cut to a short, stated length. **Must not:** change what a file or a rule
+inside the limits does, or what the command line accepts beyond the column limit; call a
+model in any test.
+
+**Files (as built):** `engine/src/rules.rs` (`MAX_REGEXES`, `MAX_LISTED`,
+`MAX_PATTERN_BYTES`, `validate`), `engine/src/csv.rs` (`MAX_COLUMNS`, `LISTED`,
+`records_at_most`, `Rows`, `quoted`, every message that quotes a cell or a header),
+`engine/src/import.rs` (`MAX_RECORDS`, `parse_at_most`, `AtMost`, `too_many`, every
+message that quotes a value), `engine/src/server.rs` (`App.uploads`, `App::importing`,
+`import_file`, `MAX_ERROR`, `ApiError::new`), `engine/src/lib.rs` (`SHOWN` and `shown`,
+moved here from `origin.rs`; `clipped`, `shortened`), `engine/src/origin.rs` (re-exports
+the two it used to define), `engine/tests/bounds.rs` (new, 23 tests), `README.md`,
+`docs/backlog/bugs.md`. **No migration. No UI change. No brain change.**
+
+**What was wrong.** Three things had a limit in bytes, or none, and were built in full
+before anybody looked at them.
+- *A rule.* Each regular expression is limited in what it compiles to (1 MiB, since
+  S-24). How many a rule holds was not, nor any other list. A rule of 20,000 small
+  expressions was accepted and stored after 7.4 s of compiling; run over one call with a
+  2 MB transcript, it was still running ten minutes later, and it runs with the database
+  held — every other request waited the whole time.
+- *An upload.* S-131 limits a file to 8 MiB. A CSV was split into every field of every
+  row (`Vec<Vec<String>>`) before the header was looked at, and a JSON file into every
+  element, so the limit on bytes was no limit on what they became: 8 MiB of commas took
+  the server from 17 MB to 697 MB, and any number of uploads were read at once.
+- *A refusal.* It quoted what it refused, whole. Seven megabytes sent as a date came
+  back as a seven-megabyte error, and a CSV whose map named a missing column was
+  answered with every header the file had — 50 MB of them for the commas.
+
+**As built.** Each limit is a constant with its reason beside it, and each refusal
+names the limit.
+
+| what | limit | holds for | said as |
+|---|---|---|---|
+| regular expressions in a rule | 50 (`rules::MAX_REGEXES`) | every rule, wherever it is checked: the editor, `rule-check`, every apply | `pattern p: regex holds 51 expressions, and a rule holds at most 50` |
+| entries in any other list of a rule | 200 (`rules::MAX_LISTED`) | the same | `pattern p: any_phrases holds 201 entries, and a list in a rule holds at most 200` |
+| phrases and expressions together | 16 KiB, in bytes (`rules::MAX_PATTERN_BYTES`) | the same | `pattern p: the phrases and regular expressions add up to 16385 bytes, and a rule holds at most 16384` |
+| columns in a CSV row | 1,000 (`csv::MAX_COLUMNS`) | the command and the upload | `CSV row 1 has more than 1000 columns, the most a CSV here may have` |
+| records in a file | 100,000 (`import::MAX_RECORDS`) | the upload only | `the file holds more than 100000 call records, the most an upload may hold; import a bigger file with `graphify import`` |
+| uploads being read | one (`App.uploads`) | the upload | 429 `another file is being imported; one is read at a time, so send this one again when that has finished` |
+| a value said back | 80 characters (`SHOWN`, as S-181 chose for a header) | every refusal in `import.rs` and `csv.rs`, command and upload | `created_at is "9999…9"… (7000000 characters), which is not an RFC 3339 instant` |
+| headers named in one sentence | 50 (`csv::LISTED`) | the missing-column refusal and the "not in the map" line of a report | `… "c49" and 10 more` |
+| any API error | 2,000 characters (`server::MAX_ERROR`) | every `ApiError`, not only the import's | its first 1,500, ` … (N characters in all) … `, its last 500 |
+
+- **The rule is counted and weighed before any of it is compiled.** Twenty thousand
+  expressions are refused in the time it takes to count them (0.01 s; they took 7.4 s to
+  compile). A rule already stored over a limit is refused the same way when it is run,
+  naming the pattern, exactly as a stored rule that no longer compiles is.
+- **A CSV is read one row at a time.** `Rows` hands out a row; `records_at_most` turns
+  it into its record and lets it go before asking for the next. What is held is the
+  records and one row, and a row stops at its thousand-and-first field. The format rules
+  are S-130's, unchanged, moved line for line into the new reader.
+- **A JSON array is read one element at a time** (`AtMost`, a serde visitor), and given
+  up at the first element past the limit, which is stepped over and not built. JSON
+  Lines were already read a line at a time; the count is made before each line is parsed.
+- **One upload at a time, and the turn belongs to the reading.** The route takes the one
+  permit of a semaphore before it reads the file and gives it back when the request
+  ends; a second upload gets 429 at once and is not queued. The permit travels into the
+  blocking task and back out with its result, so a caller who hangs up mid-read does not
+  free the turn while the server is still reading their file.
+- **What is said back is cut, and says how long it was.** `shown` (quoted and escaped)
+  and `clipped` (for a value already written as JSON, or a number as its digits) cut at
+  80 characters — characters, never bytes — and append `… (N characters)`. A value of 80
+  or fewer is said exactly as it always was.
+- **Every API error has a longest length.** The framework's own sentence for a body it
+  cannot read quotes the offending value too, and nothing here writes that sentence. So
+  `ApiError::new` keeps the beginning and the end of anything over 2,000 characters: the
+  beginning names the key, the end says what was expected.
+
+**Breaks.** Each guard was broken on purpose and the tests run: 63 breaks, every one red.
+Three were *not* caught when first tried (rows 8, 12 and 14), and the tests were
+sharpened until they were (see Learned).
+
+| # | break | went red |
+|---|---|---|
+| 1 | regex count not checked / off by one (50 refused) | `a_rule_holds_at_most_fifty_regular_expressions` (+3 with no check at all) |
+| 2 | `any_phrases`, or `tool_not_called`, left out of the counted lists; off by one | `every_other_list_in_a_rule_has_a_longest_length` |
+| 3 | regexes not weighed; phrases not weighed; off by one; weighed in characters | `the_phrases_and_expressions_of_a_rule_have_a_total_size` |
+| 4 | the expressions compiled before they are counted | `an_oversized_rule_is_refused_before_any_of_it_is_compiled` |
+| 5 | columns not limited; off by one (1,000 refused) | `a_csv_row_holds_at_most_a_thousand_columns`, `a_line_of_nothing_but_commas_…`, `no_answer_to_an_upload_…` |
+| 6 | CSV rows, JSON lines, or array elements not counted; each off by one | `a_file_is_counted_while_it_is_read_and_not_after`, `an_upload_holds_at_most_a_hundred_thousand_records` |
+| 7 | the array's limit reported as a fault in the JSON | the same two |
+| 8 | the element past the limit built instead of stepped over | `a_file_is_counted_while_it_is_read_and_not_after` (once it held an element that cannot be built) |
+| 9 | the limit applied to the command too (`parse`, `records`) | `the_command_reads_a_file_of_any_length` |
+| 10 | the route calling the unlimited reader (JSON; CSV) | `an_upload_holds_at_most_a_hundred_thousand_records` |
+| 11 | no turn taken | `one_upload_is_read_at_a_time`, `a_caller_who_hangs_up_does_not_give_the_turn_away` |
+| 12 | the turn given back before the reading | the same two (once the first waited to see the turn taken) |
+| 13 | the request holds the turn and the reading does not | `a_caller_who_hangs_up_does_not_give_the_turn_away` |
+| 14 | the turn given back after the reading, before the writing | `the_turn_is_held_until_the_file_is_written` (written for it) |
+| 15 | the turn never given back | `the_turn_comes_back_whatever_became_of_the_upload` (+3) |
+| 16 | each of 10 messages in `import.rs` saying its value whole | `a_record_is_refused_with_eighty_characters_of_the_value_and_how_long_it_was` |
+| 17 | each of 7 cell messages in `csv.rs` saying the cell whole | `a_cell_is_refused_with_eighty_characters_of_it` |
+| 18 | each of 9 header and map messages saying the name whole | `a_header_is_said_back_cut_and_a_list_of_them_stops_at_fifty` |
+| 19 | every header listed; a listed header said whole | the same, and `the_columns_a_map_left_out_are_reported_fifty_at_a_time` |
+| 20 | the cut at 81 characters; at 79; made by bytes | `a_short_value_is_said_back_whole` (+5) |
+| 21 | API errors not limited; the end dropped; the beginning dropped | `an_api_error_keeps_its_beginning_and_its_end`, `no_answer_to_an_upload_is_as_long_as_the_upload` |
+
+**Verified.** Red first: on the code as it stood, `cargo test --test bounds` was 18
+failed, 3 passed — the three being the ones that say nothing inside the limits changed.
+Green: 23 passed. Engine suite 758 passed, 0 failed, 50 suites; clippy clean. Three of
+the 23 (`one_upload_is_read_at_a_time` as it now is,
+`a_caller_who_hangs_up_does_not_give_the_turn_away`,
+`the_turn_is_held_until_the_file_is_written`) were written after the fix and were seen
+red by breaking the guard, not against the old tree. Against real binaries, on scratch
+databases, with the review's own files (the binary built from 48bcf4b, then this tree;
+both debug builds):
+
+| | before | after |
+|---|---|---|
+| CSV, 8 MiB of commas | 400 after 3.3 s; **697 MB** resident (from 17); a **50,331,732**-byte answer | 400 in 0.04 s; 42 MB; 78 bytes |
+| CSV, 4,000,000 one-character rows | 400; 666 MB | 400; 44 MB |
+| JSON array of 4,000,000 zeros | 400; 150 MB | 400 `…more than 100000 call records…`; 33 MB |
+| four of those at once | all four read at once; 547 MB (502 on an earlier run) | read one at a time, 429 for one that arrives while another is being read. How many arrive in time to be turned away differs from run to run, three runs: one read and three turned away (72 MB), three read in turn and one turned away (68 MB), two and two (85 MB) |
+| `created_at` of 7,000,000 characters | a 7,000,074-byte answer | 178 bytes |
+| a number sent as a 7 MB object | 7,000,070 bytes | 165 bytes |
+| `"dry_run"` sent as a 7 MB string | 422; 7,000,149 bytes | 422; 2,051 bytes |
+| `rule-check`, 20,000 regexes over one 2 MB call | no answer in 60 s | refused in 0.01 s |
+| `PUT /api/patterns/1` with them | 200 after 7.4 s, stored | 400 in 0.02 s, nothing stored |
+| that rule already in the database, re-applied | no answer in 30 s (first run: 10 minutes, then stopped by hand); `GET /api/orgs` beside it, none either | 400 in 0.01 s naming the pattern and the limit; `GET /api/orgs` in 0.001 s |
+| one record whose `structured` holds 4,000,000 numbers | 200; 158 MB | 200; 159 MB — **not changed**, see Open |
+| 50 regexes (the limit) over one 2 MB call | apply 1.6 s; `GET /api/orgs` beside it waits 1.4 s | the same — **not changed**, see Open |
+
+**Learned.**
+- A limit on the bytes that come in is not a limit on what is built from them. Two bytes
+  of JSON (`0,`) become a 32-byte value; one comma becomes a 24-byte string and a place
+  in a vector. Anything that splits before it checks multiplies its input.
+- "Quote what you refused" needs a length. So does every sentence somebody else's code
+  writes into an answer: the 7 MB `dry_run` came back in the framework's words, not ours.
+- Six uploads sent together and "at least one 429" proves that a turn exists, not when
+  it is held: giving the turn back *before* the reading passed that test. It now waits
+  until it sees the turn taken (`App::importing`), then sends, and two more tests hold
+  the two ends — a caller who hangs up, and the writing after the reading.
+- "Stepped over, not built" is invisible until the thing cannot be built: the test is an
+  element (`1e999999`) that a number cannot hold.
+
+**Choices made for the owner.**
+- **The numbers.** 50 expressions, 200 entries, 16 KiB: the wizard is told to write the
+  smallest rule and writes a handful of each. 1,000 columns: a call record has 35 keys.
+  100,000 records: the same number S-182 chose for the most calls one question may ask
+  for. 80 characters: S-181's. 50 headers, 2,000 characters: enough to read, short
+  enough to be a sentence. Each is one constant.
+- **The record limit is the upload's and not the command's.** `graphify import` reads a
+  file from the disk of the person who ran it, and `graphify export` of a busy org is
+  such a file; it stays unlimited. The column limit is both's: a row is split before
+  anything is known about it wherever it came from, and no sheet of calls is that wide.
+- **A second upload is refused, not queued.** A queue of 8 MiB files is the memory the
+  limit is there to bound. The Settings card shows the sentence it is sent.
+- **A rule stored before the limits and over them stops being run.** Re-apply answers
+  400 naming the pattern and the limit; a sync or an import of that org stores its calls
+  and then fails at the rules step with the same sentence — what already happens for a
+  stored rule that no longer compiles. The cure is to shorten the rule in the editor. The
+  owner's database was not opened to look for one.
+- **One refusal changed its words for a short value:** a turn whose role is not one of
+  the three used to be told `turns[0].role is Some("robot")` or `… is None`; it is now
+  `turns[0].role is "robot"; it must be user, agent or system`, and for a missing role
+  `turns[0].role must be user, agent or system`.
+- **A CSV's first fault is now the first in the file.** Rows are read one at a time, so
+  a bad cell in record 3 is reported before an unclosed quote in row 500, where the
+  whole file used to be split (and the quote found) first. Either way nothing is stored.
+- **Every API error is limited, not only the import's** — one place, `ApiError::new`.
+- **`App::importing()` is public and only the tests call it.**
+
+**Open, for the owner.**
+- **Rule matching still runs with the database held.** Inside the limits the hold is
+  what it always was: proportional to the org's transcripts times the expressions — 1.6 s
+  for 50 expressions over one 2 MB call in a debug build, during which every request to
+  this server waits. Taking it outside the lock is not the small, safe change it would
+  need to be to ride along here. It is three steps — read the pattern and the org's calls
+  under the lock; match with the lock released, off the request threads; take the lock
+  again and store — and the third has to prove nothing moved in between: the rule text
+  and mode are the ones that were matched, and no call of the org was written or purged
+  meanwhile (a count and the latest `synced_at` would say), or else start again. The
+  import, the copy and the agreement routes run rules under the same lock and want the
+  same treatment, and `server.rs` is being edited on another branch today. A step of its
+  own.
+- **One record can still be large.** The limits count records and columns, not what is
+  inside one: a single record whose `structured` holds four million numbers is 8 MiB on
+  the wire, 159 MB while it is read (now one at a time), and an 8 MB `structured` in the
+  database until retention takes the call. A size for one record, or for `structured`,
+  is a product decision (the review's finding 11 asks the same of `structured`).
+- **Bodies arrive before the turn is taken.** N uploads sent together are each held as
+  their ≤ 16 MiB body until the route turns N−1 of them away. Bounding that is a limit
+  on concurrent requests for the whole server, which is not this route's to set.
+- **The DSL section of this spec and the `dsl` text the model is given do not state the
+  three rule limits.** Only this entry is mine to edit. A model that exceeds one is told
+  so in the engine's words, which `rule-check` passes on verbatim.
+- **Other routes answer a wrong-typed JSON body in the framework's own words,** which
+  quote the value: at most the 2 MiB a body may be there. Only the import route's
+  rejection goes through `ApiError`.
+
+**Not done.** No per-record or per-field size (above). No UI change. The reproduction
+script and its two outputs are scratch files and are not in the repository.
+
+### S-185 — A release run started by hand never publishes ☑
+**Depends on:** S-162 (the release workflow and the test that holds its gate). **Bug:**
+`docs/backlog/bugs.md`, 2026-12-28 (review finding 8, Low; **confirmed** by reading —
+running it would publish). **Change:** the two jobs that publish also require that the
+run was started by a push, and the test requires it of every job that can publish.
+**Must not:** repin the actions to commit ids, or change how an archive is checksummed or
+signed — both are the owner's release decisions, and are listed below as open.
+
+**Files (as built):** `.github/workflows/release.yml` (the two `if:` lines and the
+header), `engine/tests/release.rs` (`BY_A_PUSH`, `terms`, `faults`, two tests),
+`docs/backlog/bugs.md`. Nothing else: no script, no other workflow.
+
+**What was wrong.** The workflow starts two ways: a pushed `v*` tag, or "Run workflow".
+Its header promised that the button is always a dry run, tag or no tag. The two jobs
+that publish asked two things — is the ref a `v*` tag, and is `RELEASE_PUBLISH` exactly
+`true` — and a run started by hand *with a tag chosen as its ref* has that tag as its
+`github.ref`. With the switch on, the button on a tag would have pushed the image (its
+version and `latest`) and created the draft release. The test that holds the gate asked
+for the same two things, so it agreed.
+
+**As built.**
+- Both `if:` lines are now
+  `github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_PUBLISH == 'true'`.
+  The only push that starts this workflow is a `v*` tag, so the first part says what the
+  header always said.
+- The header says three conditions and why the first is asked separately.
+- The test's rule asks for all three of every job that can publish, and each has to be
+  a **whole term** of the condition — what stands between two `&&`. Looking for the words
+  was satisfied by `!(github.event_name == 'push')`, which has every word and means the
+  opposite; so was `!= 'workflow_dispatch'` in spirit, which says what the run must not be
+  and lets any trigger added later through. A fourth condition, or another order, passes.
+- It also asserts that the workflow can still be started by hand: that is what the
+  condition is for, and what a dry run of a release is.
+
+**Breaks.** Eleven, every one red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the image job's gate as it was (tag and switch) | `the_release_workflow_cannot_publish_without_a_pushed_tag_and_the_owners_switch` |
+| 2 | the release job's gate as it was | the same |
+| 3 | `github.event_name != 'workflow_dispatch'` in place of `== 'push'` | the same |
+| 4 | a push **or** a tag | the same |
+| 5 | the job's gate moved to its last step | the same |
+| 6 | `!(github.event_name == 'push')` | the same |
+| 7 | the whole condition inside `!( … )` | the same |
+| 8 | `github.event_name != ''` | the same |
+| 9 | the rule looking for the words and not the term | `the_rule_catches_what_it_is_for` |
+| 10 | the rule not asking for a push | `the_rule_catches_what_it_is_for` |
+| 11 | the rule asking only that `github.event_name` is mentioned | the first |
+
+**Verified.** Red first: with the rule extended and the workflow as it was,
+`cargo test --test release` failed 1 of 8 with *job publish-image can publish (push:
+true) and is not gated on a push, so a run started by hand on a tag would publish* and
+the same for `publish-release`. Green after the two lines: 8 passed. The whole-term
+matching was added after that and was seen red by breaks 6, 7 and 9. The workflow still
+parses as YAML with the two jobs' conditions as written above. **Not verified, and
+cannot be from here: an actual run.** S-162 says the workflow has never run in CI; that
+is still so. What a hand-started run on a tag does is known from GitHub's description of
+`github.event_name` and `github.ref`, and from this file, not from having pressed the
+button.
+
+**Learned.** A condition named for what it is meant to exclude ("on a tag") can be met
+by the thing it was meant to exclude (a hand-started run *on a tag*). The gate has to
+name the event. And a test that looks for words in a condition holds the words, not the
+condition.
+
+**Choices made for the owner.**
+- **The condition is the review's, `github.event_name == 'push'`, on both jobs** — said
+  as what the run must be, not as what it must not be.
+- **The test is stricter than it was about how a part is written**: it must be a term on
+  its own between `&&`s. A gate rewritten some other equally correct way (wrapped in
+  brackets, say) will fail the test until the test is taught that form. Failing closed.
+
+**Open, for the owner** (the review's other release items — each confirmed by reading,
+none changed; these are release decisions):
+- **Actions are on names that can be moved.** `actions/checkout@v5`,
+  `actions/setup-node@v5`, `actions/upload-artifact@v4`, `actions/download-artifact@v4`,
+  `pnpm/action-setup@v4.2.0`, `Swatinem/rust-cache@v2`, `docker/setup-buildx-action@v3`,
+  `docker/login-action@v3`, `docker/build-push-action@v6`, and
+  `dtolnay/rust-toolchain@stable`, which is a branch. They run in the jobs that build what
+  is published and in the job that holds `packages: write`. Pinning each to a commit id
+  (and choosing who keeps them current) closes that.
+- **A checksum is not a signature.** `scripts/package.sh` writes each `.sha256` in the
+  same job as its archive: it shows a download arrived whole, not who made it. No
+  signature, no provenance attestation (S-162's R-6 says the same).
+- **Release builds restore caches** — the pnpm store, `Swatinem/rust-cache`, and the
+  image layers (`cache-from: type=gha`), the last one in the publishing job too.
+- **`latest` moves on every tag**, and `scripts/release-check.sh` accepts a pre-release
+  tag (`v1.2.3-rc.1`), so a release candidate would become `latest`.
+- **The workflow has still never run.**
+
+S-162's own entry above said two conditions; it was corrected to three in the merge.
+
+### S-186 — A new database file is its owner's alone `[Rust]` ☑
+**Depends on:** S-5 (`Db::open`), S-11 (the `.secret` file, which is already made this
+way). **Bug:** `docs/backlog/bugs.md`, 2026-12-28 (review finding 11, info; the file
+mode **confirmed** by running it, and each of the finding's other notes confirmed the
+same way and listed below). **Change:** a database file that does not exist yet is
+created mode 0600 before SQLite opens it; a database named by a `file:` address, which
+cannot be made that way, is opened if it is there and never made. **Must not:** change the mode of a file that is
+already there, or build anything for the review's other notes — they are written up here
+as open questions.
+
+**Files (as built):** `engine/src/db.rs` (`create_private`, `MAX_LINKS`, `is_address`,
+the two ways `Db::open` now opens), `engine/tests/private.rs` (new, 12 tests),
+`README.md`, `docs/backlog/bugs.md`. Two commits: the file's mode, then the address.
+**No migration.** Nothing in the brain: it opens the database
+`mode=rw` or `mode=ro` and never makes one.
+
+**What was wrong.** `Db::open` let SQLite make the file, and SQLite makes a file 0644
+less the umask. On an ordinary machine (umask 022) that is 0644: every account on it can
+read every transcript, summary and recording link of every org. The key file beside it
+has been 0600 since S-11. A database path that is a link to a file not there yet got the
+same 0644 where the link leads.
+
+**As built.** `create_private` runs before `Connection::open`:
+- **It makes the file, 0600, if and only if there is none** (`create_new`, which is
+  atomic: it makes a file that was not there or touches nothing). An empty file is an
+  empty database to SQLite, which then opens it and leaves its mode alone. The umask can
+  only take bits away, so the file is 0600 under any umask.
+- **At creation, not by `chmod` afterwards** — S-11's reason: whoever opens a file in the
+  instant it is readable keeps what they opened.
+- **It never opens a file that is already there.** Closing any descriptor on a file gives
+  up every lock the process holds on that file, SQLite's included. A handle opened on a
+  live database "just to look" and dropped is how a database is corrupted, and the
+  obvious way to write this function (`create(true)`) does exactly that. A test holds it,
+  with the kernel's own list of locks as the witness.
+- **A link that leads nowhere yet is followed**, one step at a time, at most 16, and the
+  file is made where it leads — where SQLite would have made it. A link in a circle is an
+  error naming the path.
+- **If the file cannot be made this way, that is the error.** It does not step aside and
+  let SQLite make it its own way.
+- **The journal follows.** SQLite gives the rollback journal it keeps beside the database
+  the database's own mode; a test watches one being written at 0600.
+- **A file that is already there keeps the mode it has**, whatever it is. See Choices.
+- Two names SQLite does not take for a file at that path — `:memory:` and the empty name
+  — are passed through untouched, as before.
+- **A database named by an address (`file:…`) is opened if it is there, and never made**
+  (the second commit). An address is SQLite's to read — which file, with what
+  parameters — so the file behind one cannot be found and made first, and what SQLite
+  makes it makes 0644. So `Db::open` opens an address without the flag that lets SQLite
+  create. A missing database is an error that says to name a new one by its path;
+  `mode=rwc` in the address cannot add the flag back (SQLite refuses a mode wider than
+  the flags it was given); and no folder is made from the address's text
+  (`file:sub/x.db` used to leave a folder called `file:sub`). An address for a database
+  in memory, or for a temporary one, has no file behind it and opens as before.
+
+**Breaks.** Eighteen, every one red.
+
+| # | break | went red |
+|---|---|---|
+| 1 | the file not made first (the code as it was) | `a_new_database_is_its_owners_alone`, `the_command_makes_it_private_whatever_the_umask`, `the_journal_sqlite_keeps_beside_it_is_private_too`, `a_link_to_a_file_not_there_yet_…`, `a_database_named_by_an_address_is_opened_and_never_made`, `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 2–5 | made 0644; 0640; 0660; 0700 | the first five of those, each time |
+| 6 | a file that is there is opened too (`create`, not `create_new`) | `opening_it_again_gives_up_no_lock_this_process_holds_on_it` |
+| 7 | a file that is there is an error | `a_file_that_is_already_there_keeps_the_mode_it_has` (+3) |
+| 8 | a file that cannot be made is left to SQLite | `a_file_that_cannot_be_made_private_is_not_made_at_all` |
+| 9 | a link is not followed | `a_link_to_a_file_not_there_yet_gets_a_private_file_where_it_leads` |
+| 10 | a relative link read from the wrong folder | the same |
+| 11–12 | no link may be followed; only one | the same |
+| 13–15 | the two names that are no file made as files: both; `:memory:`; the empty name | `a_name_that_is_no_file_leaves_no_file_behind` |
+| 16 | an address taken for a path | `a_database_named_by_an_address_is_opened_and_never_made`, `a_name_that_is_no_file_leaves_no_file_behind` |
+| 17 | an address may be made by SQLite (the CREATE flag back) | `a_database_named_by_an_address_is_opened_and_never_made` |
+| 18 | every address refused, a database in memory too | the two of row 16 |
+
+Not a break in this build, and so not in the table: opening an address without SQLite's
+URI flag. The SQLite bundled here is compiled to read addresses whatever the flags say
+(`SQLITE_USE_URI`). The flag stays because it is what says so in the code, and for a
+SQLite that is not this one.
+
+**Verified.** Red first: with eight tests written and `Db::open` as it was, four failed —
+a new database was 644, the command's under umask 022 was 644, the journal was 644, the
+file a link leads to was 644 — and four passed (the ones that say what is not changed).
+Green: 8 passed. Three more tests were added after the fix (the lock, the odd names, the
+file that cannot be made) and were seen red by breaking the code: rows 6, 8 and 13–15.
+Engine suite 769 passed, 0 failed, 51 suites; clippy clean. Against real binaries, on
+scratch folders (`graphify demo`, then `stat`):
+
+| | before | after |
+|---|---|---|
+| umask 022 | 644 | 600 |
+| umask 000 | 644 | 600 |
+| umask 077 | 600 | 600 |
+| a file already there at 640 | 640 | 640 |
+| a link to a file not there yet | the file it leads to: 644 | 600; the link is still a link |
+| the database made | — | 240 calls, schema version 8 |
+
+One thing run as root and so not shown: another account failing to read the file. The
+scratch folder is closed to other accounts higher up, so it would have proved nothing.
+The test of a folder that cannot be written to returns early when run as root, as here;
+it runs on a machine where the tests are not root.
+
+**The second commit** (the address; the lock test). The address's test and the change
+were written together, so red was got the other way round: the finished test, run
+against `db.rs` as the first commit left it, failed — `GRAPHIFY_DB="file:x.db" made a
+database` — while the 11 others passed; with the change, 12 passed. Rows 16–18 are its
+breaks. Engine suite 770 passed, 0 failed, 51 suites; clippy clean. Real binaries, empty
+scratch folders, umask 022, `graphify demo`:
+
+| `GRAPHIFY_DB=` | before (48bcf4b; the first commit changed none of this) | after |
+|---|---|---|
+| `file:x.db`, and no such database | made: `x.db`, 644 | exit 1, nothing made; the error says to name a new database by its path |
+| `file:sub/x.db` | exit 1, and a folder called `file:sub` left behind | exit 1, nothing made |
+| `file:x.db?mode=rwc` | made: 644 | exit 1 (`access mode not allowed: rwc`), nothing made |
+| `file:x.db?vfs=unix-none` | made: 644 | exit 1, nothing made |
+| `file:x.db`, made first by its path | opened; the file 644, as that build made it | opened; the file 600, as this build made it |
+| `file::memory:`, `file:held?mode=memory`, `file:` | 240 calls, nothing on disk | the same |
+
+The lock test: its binary, run 80 times, failed once (the same write lock listed twice
+in one reading of the kernel's list); reading the list five times and counting an entry
+seen in any reading, 300 runs did not fail, and break 6 still turns it red.
+
+**Learned.**
+- The file that holds the conversations had a looser mode than the file that holds the
+  key to the stored API keys. Whatever makes a file decides who can read it; letting a
+  library make it is letting the library decide.
+- "Make it if it is not there" has a wrong way to be written that passes every obvious
+  test and can lose a database: opening the file to see whether it is there. On this
+  machine, with a write in progress, opening and closing one more descriptor on the file
+  left the kernel's list of this process's locks on it empty.
+- That list is read while it changes. A test that read it once and compared failed one
+  run in eighty with nothing wrong. A witness that is not a snapshot has to be read more
+  than once, and the question put so that reading again cannot hide what is looked for:
+  a lock really given up is in no later reading.
+- A name can be a path to us and an address to the library. Every place that does
+  something with the database's name before SQLite does — makes its folder, makes its
+  file, asks whether it exists — has to know which of the two it is holding.
+
+**Choices made for the owner.**
+- **0600, the key file's mode.** The dashboard, the brain and the MCP server all run as
+  the account that owns the file.
+- **A file that is already there is not touched.** Every database made before today is
+  0644 and stays 0644 until its owner runs `chmod 600` on it — the README now says so.
+  Tightening it from here would be a change to a file graphify did not make, could break
+  an arrangement somebody set up on purpose (a backup account, a container's other user),
+  and S-11 chose to refuse and not repair for the key file. Whether to do more is the
+  first open question below. The owner's own database was not opened or looked at.
+- **In a container nothing changes for the documented setup:** the volume is Docker's own
+  and already closed to the host's ordinary accounts. A `/data` bind-mounted from the
+  host by someone whose account is not uid 10001 could read a new database before
+  (0644) and cannot now.
+- **The folder is left as `create_dir_all` makes it** (0755 under the usual umask): the
+  names in it can be listed, the files cannot be read.
+- **A database named by an address is opened, never made.** `GRAPHIFY_DB=file:x.db`
+  where there is no `x.db` used to make one, 0644, and is now an error that says what to
+  do instead. Nothing documents the form, nothing in the repository uses it, and it
+  already only half worked (the second open question). Refused, not made and then
+  `chmod`ed: between the two the file is readable, and which file an address means is
+  SQLite's to say, not ours to guess. An address whose database is there opens as it did.
+
+**Open, for the owner.** The first two are what this step leaves; the rest are the
+review's other notes, each confirmed on a scratch database with this build and **none
+built**.
+- **Databases that already exist.** Three ways: say so at start and in `graphify doctor`
+  when the file has any group or other bit (cheap, changes nothing); tighten it to 0600
+  on open and say that it was done; or refuse to start, as `.secret` does. The first is
+  the one that cannot break anything.
+- **The address form itself.** A `file:` name can no longer make a readable file, and it
+  still only half works: `Db::open` reads it as an address, while the brain and the
+  read-only open (`graphify mcp`, `graphify doctor`) take the same text for a plain path
+  and say there is no database. Either every opener reads an address, or `GRAPHIFY_DB`
+  is a path and an address is refused outright. Which, is a decision about a setting
+  nobody has documented.
+- **Retention runs only inside `sync` and `import`** (`purge_calls` has those two
+  callers). A scratch database holding a call dated 20 days ago, in an org that keeps 14:
+  `GET /api/calls` listed it and `GET /api/calls/old` returned its transcript; `graphify
+  export` left it out and said so; the next import purged it. An install that only
+  serves keeps serving such calls. D-5 calls 14 days a hard cap: is that a promise about
+  what is stored, or about what is shown? If stored, `serve` has to purge (at start and
+  once a day); if shown, the readers have to filter by age the way `export` does. With
+  S-180 the purge is at least sure to reach every row when it does run.
+- **`/api/login` has no throttle.** 200 wrong passwords were answered 401 in 1.3 s, and
+  the right one was accepted straight after. One password covers every org (D-9). A
+  delay after a failure, or a count per address, is small; which, and what a locked-out
+  owner does, is a decision.
+- **Job and pattern ids are not scoped to an org in the API** (`/api/jobs/{id}`,
+  `PUT /api/patterns/{id}`): consistent with one password for everything, and it stops
+  being so the day there are two.
+- **`structured` holds whatever the file put there.** A record with a megabyte of base64
+  under `structured.audio` was imported and stored (1,000,012 bytes). "No audio download"
+  is held for what graphify fetches; nothing stops a file from carrying audio in. A
+  size for `structured`, or for a record (S-184's open item), would.
+- **A duration of −5 seconds and a cost of 1e300 USD import without complaint** and are
+  charted as they are. Missing is "—"; whether impossible is refused, or shown, is a
+  rule to add to the record format.
+
+**Not done.** Nothing for the seven items above. No directory mode. No Windows: the crate
+already builds for Unix only (`secrets.rs`).

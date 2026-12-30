@@ -88,6 +88,7 @@ function Tip({ active, payload, measures, format }: TipProps) {
 export default function Bucketed({
   title,
   sub,
+  note,
   buckets,
   bucketSize,
   stale,
@@ -98,6 +99,8 @@ export default function Bucketed({
 }: {
   title: string
   sub?: string
+  /** Passed to the panel: what this chart cannot show, and why. */
+  note?: string
   buckets: Series[]
   bucketSize: string
   stale: boolean
@@ -125,6 +128,7 @@ export default function Bucketed({
     <Panel
       title={title}
       sub={sub}
+      note={note}
       stale={stale}
       table={<Table rows={rows} measures={measures} format={format} />}
     >
@@ -134,7 +138,12 @@ export default function Bucketed({
         <>
           <Legend keys={keys} />
           <ResponsiveContainer width="100%" height={220}>
-            <ComposedChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+            <ComposedChart
+              data={rows}
+              margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
+              // The plot takes focus, for the arrow keys; named, so it says what it is.
+              aria-label={title}
+            >
               <CartesianGrid vertical={false} stroke="var(--grid)" />
               <XAxis
                 dataKey="ms"

@@ -377,6 +377,30 @@ describe('the two clicks that spend', () => {
     expect(goes()).toHaveLength(0)
   })
 
+  test('tabbing through step 1 changes no setting, so the quote is still on the button', async () => {
+    // S-168. Which calls to read is part of what a quote is a price for, and the two
+    // boxes on step 1 used to pick their own answer on focus. Going back and down the
+    // form by keyboard therefore changed that answer without a key being typed, and the
+    // run that had just been priced was thrown away for having been tabbed past.
+    const user = await quoted()
+    expect(spendButton().textContent).toBe('Read 3 calls · up to $0.1094')
+
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    const next = screen.getByRole('button', { name: 'Next' })
+    const paste = screen.getByRole('textbox', { name: 'The call ids to read' })
+    let passed = false
+    for (let i = 0; i < 30 && document.activeElement !== next; i += 1) {
+      await user.tab()
+      passed ||= document.activeElement === paste
+    }
+    expect(passed).toBe(true)
+    expect(document.activeElement).toBe(next)
+    await user.keyboard('{Enter}')
+
+    expect(spendButton().textContent).toBe('Read 3 calls · up to $0.1094')
+    expect(posts('label')).toHaveLength(1)
+  })
+
   test('a run that parked without a price shows a dash and offers no go', async () => {
     // Reachable rather than theoretical: the engine appends the brain's ESTIMATE line to
     // the job log and parks whether or not that write succeeded, and `estimate_usd` is read

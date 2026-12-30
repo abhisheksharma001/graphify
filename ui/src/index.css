@@ -13,9 +13,20 @@
   --surface: #fcfcfb;
   --ink: #0b0b0b;
   --ink-2: #52514e;
-  --ink-muted: #898781;
+  /* The quietest ink that is still text: labels, hints, axis ticks, table heads. It has to
+   * read at 4.5:1 on the surface, on the page and on a wash over either, because all four
+   * carry it (S-168). The grey it used to share with `--g-other` is 3.5:1 on the surface
+   * and 3.2:1 on a wash, which is enough for a mark and not for an 11px label. */
+  --ink-muted: #6b6964;
+  /* What an error is written in. Its own step, not the `llm-error` series hue: text wears
+   * a text ink, and that hue is 3.85:1 on this surface. */
+  --ink-error: #c22f2e;
   --grid: #e1e0d9;
   --axis: #c3c2b7;
+  /* The edge of a thing you type in or press. The outline is all that says where a field
+   * is, so it clears 3:1 against the surface and the page; `--axis` stays the hairline a
+   * chart is drawn on, which needs no such thing. */
+  --edge: #898781;
   --hairline: rgba(11, 11, 11, 0.1);
   --wash: rgba(11, 11, 11, 0.04);
 
@@ -59,9 +70,11 @@
     --surface: #1a1a19;
     --ink: #ffffff;
     --ink-2: #c3c2b7;
-    --ink-muted: #898781;
+    --ink-muted: #a19f98;
+    --ink-error: #e66767;
     --grid: #2c2c2a;
     --axis: #383835;
+    --edge: #767570;
     --hairline: rgba(255, 255, 255, 0.1);
     --wash: rgba(255, 255, 255, 0.06);
 
@@ -91,9 +104,11 @@
   --surface: #1a1a19;
   --ink: #ffffff;
   --ink-2: #c3c2b7;
-  --ink-muted: #898781;
+  --ink-muted: #a19f98;
+  --ink-error: #e66767;
   --grid: #2c2c2a;
   --axis: #383835;
+  --edge: #767570;
   --hairline: rgba(255, 255, 255, 0.1);
   --wash: rgba(255, 255, 255, 0.06);
 
@@ -137,8 +152,11 @@ body {
 
 .top {
   display: flex;
+  /* Wraps: six tabs are wider than a phone, and a header that does not wrap makes every
+   * screen under it scroll sideways (S-168). */
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 12px;
+  gap: 6px 12px;
   margin-bottom: 20px;
 }
 
@@ -158,6 +176,7 @@ body {
  * and carries `aria-current`, so it is never the ink shade alone that says which. */
 .top nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -165,6 +184,8 @@ body {
   border: none;
   background: none;
   padding: 2px 4px;
+  /* A tab is one word or two and breaks between tabs, never inside one. */
+  white-space: nowrap;
   color: var(--ink-muted);
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -212,14 +233,23 @@ button {
   font: inherit;
   color: var(--ink);
   background: var(--surface);
-  border: 1px solid var(--axis);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   padding: 5px 8px;
+}
+
+/* An example, not a value, so it is quieter than one — and still text, so it is written
+ * in the quietest ink that reads rather than in the browser's own grey, which is 3.8:1 on
+ * the dark surface. */
+::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
 }
 
 input:focus-visible,
 select:focus-visible,
 button:focus-visible,
+a:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--g-assistant);
   outline-offset: 1px;
@@ -370,11 +400,17 @@ button {
   border: 0;
   background: none;
   padding: 0 4px;
+  /* Quiet to look at and still 24px to hit: the two sit side by side, and an arrow 20px
+   * by 14px beside another one is the wrong chart moved. */
+  min-width: 24px;
+  min-height: 24px;
   color: var(--ink-2);
   line-height: 1;
 }
 
-.chart-menu .nudge:disabled {
+/* An arrow with nowhere to go. `aria-disabled`, because it has to be able to keep the
+ * focus it was pressed with (see the menu). */
+.chart-menu .nudge[aria-disabled='true'] {
   color: var(--grid);
   cursor: default;
 }
@@ -401,6 +437,14 @@ button {
 .stale {
   opacity: 0.5;
   transition: opacity 120ms ease-out;
+}
+
+/* The only motion on the page. The dimming still happens — it is what says the numbers
+ * are about to change — but it does not fade for a reader who asked for no motion. */
+@media (prefers-reduced-motion: reduce) {
+  .stale {
+    transition: none;
+  }
 }
 
 .legend {
@@ -525,6 +569,14 @@ td:first-child {
   text-align: left;
 }
 
+/* A column of names reads from the left, as the first one does, wherever it sits in the
+ * row: only numbers line up on the right. The Source column is one, and was on the left
+ * in the call table and on the right in every other. */
+th.name,
+td.name {
+  text-align: left;
+}
+
 thead th {
   color: var(--ink-muted);
   font-weight: 500;
@@ -551,7 +603,10 @@ thead th {
 .row-open {
   border: 0;
   background: none;
-  padding: 0;
+  /* The line is 18px tall and the rows touch. The padding takes the cell's own, handed
+   * back as margin, so the target is 24px and the row is no taller. */
+  padding: 3px 0;
+  margin: -3px 0;
   font: inherit;
   color: inherit;
   text-align: left;
@@ -638,7 +693,7 @@ thead th {
 }
 
 .close {
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--edge);
   background: none;
   border-radius: 6px;
   padding: 4px 10px;
@@ -781,7 +836,9 @@ thead th {
 .key,
 .add-org {
   display: grid;
-  grid-template-columns: 110px auto 1fr auto;
+  /* `minmax(0, 1fr)`, here and below: a bare `1fr` is never narrower than the widest
+   * thing in it, and a file picker or a long option is wider than a phone's card. */
+  grid-template-columns: 110px auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px 10px;
   padding: 10px 0;
@@ -804,7 +861,80 @@ thead th {
 }
 
 .add-org {
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 110px minmax(0, 1fr);
+}
+
+/* The new-org form is a card and a grid at once. The grid's padding is for a form inside
+ * a card and would take the card's own away, and the heading is a line of its own rather
+ * than the first cell — in a cell it pushes every label one place along, beside the
+ * field after its own. */
+.card.add-org {
+  padding: 18px 18px 12px;
+}
+
+.add-org > h3 {
+  grid-column: 1 / -1;
+}
+
+/* The import: the same label grid as a new org — what to send, how to read it, then the
+ * two buttons and what came back. */
+.import {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 0;
+}
+
+/* A field in one of these grids is as wide as its column and no wider, whatever the
+ * browser would have made it on its own. */
+.key > input,
+.add-org > input,
+.add-org > select,
+.import > input,
+.import > select {
+  min-width: 0;
+  width: 100%;
+}
+
+/* On a phone the label goes above its field: 110px of label beside it leaves a key
+ * 80px to be pasted into. */
+@media (max-width: 480px) {
+  .key {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .add-org,
+  .import {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .key > label {
+    grid-column: 1 / -1;
+  }
+}
+
+.import > label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+/* The engine's own sentence, as it wrote it: line breaks kept, nothing reworded. */
+.report {
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-left: 8px;
+  border-left: 3px solid var(--g-customer);
+}
+
+.import .error {
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 .key > label,
@@ -895,7 +1025,7 @@ thead th {
 }
 
 .error {
-  color: var(--g-llm-error);
+  color: var(--ink-error);
 }
 
 /* The notices banner. Bordered rather than filled: it sits above every screen and stays
@@ -912,7 +1042,7 @@ thead th {
 .notices h2 {
   margin: 0 0 6px;
   font-size: 13px;
-  color: var(--g-llm-error);
+  color: var(--ink-error);
 }
 
 .notices ul {
@@ -980,7 +1110,7 @@ thead th {
   font: inherit;
   color: var(--ink);
   background: var(--surface);
-  border: 1px solid var(--axis);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   padding: 5px 8px;
   resize: vertical;
@@ -1111,7 +1241,7 @@ thead th {
 /* Not colour alone: a verdict that falls short is also the reason a paragraph appears
  * under the table saying what to do about it. */
 .verdicts dd.short {
-  color: var(--g-llm-error);
+  color: var(--ink-error);
 }
 
 /* A failure and the log behind it. The headline is a guess at which line mattered, so the
@@ -1254,7 +1384,7 @@ thead th {
   font-size: 11px;
   color: var(--ink);
   background: var(--wash);
-  border: 1px solid var(--axis);
+  border: 1px solid var(--edge);
   border-radius: 8px;
   padding: 10px 12px;
   resize: vertical;
@@ -1305,7 +1435,7 @@ thead th {
   font: inherit;
   color: var(--ink);
   background: var(--surface);
-  border: 1px solid var(--axis);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   padding: 6px 8px;
   width: 100%;
@@ -1432,4 +1562,314 @@ thead th {
   justify-content: space-between;
   align-items: baseline;
   gap: 12px;
+}
+
+/* A pattern and the orgs it was not learned on (S-152). The editor's own layout, so the
+ * three cards under a pattern read as one column of the same thing. */
+.elsewhere .settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 14px 0 6px;
+}
+
+.elsewhere .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 6px;
+}
+
+/* The one button here that spends, weighted as the wizard's is and for its reason. */
+.elsewhere button.go {
+  font-weight: 600;
+  padding: 7px 12px;
+}
+
+.elsewhere button:disabled {
+  color: var(--ink-muted);
+  border-color: var(--grid);
+  cursor: not-allowed;
+}
+
+/* What a chart cannot show (S-142). The note sits under the plot in the hint ink; the
+ * whole-card version is the notice, with its first words in the body ink so "not reported"
+ * is read before the reason. */
+.gap-note {
+  margin: 8px 0 0;
+  line-height: 1.45;
+}
+
+.not-reported b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Compare (S-141). The summary table sits over the pack it summarises. */
+.compare-summary {
+  margin-bottom: 16px;
+}
+
+/* "Not reported" in a table cell: the hint ink, so it reads as a statement about the
+ * source and not as a value. */
+.unreported {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+/* The sentence at the end of a control row, saying what the row scopes. */
+.bar-note {
+  align-self: flex-end;
+  margin: 0 0 4px;
+  max-width: 46ch;
+}
+
+/* All orgs (S-143). Headline numbers in a row, each with what it was taken over. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.tile {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 14px 18px;
+}
+
+.tile-label {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.tile-value {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-detail {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.overview-orgs {
+  margin-top: 16px;
+}
+
+/* The per-turn latency waterfall in the call drawer (S-173). One row per turn on one
+   axis from zero; the row, not the segment, is the hover and focus target. */
+.wf-sub {
+  margin: 0 0 8px;
+  line-height: 1.45;
+}
+
+.waterfall {
+  /* The plot's own box: a column for the turn number, the plot, and room past the
+     longest bar for its number. The grid and the axis use the same two insets. */
+  --wf-n: 26px;
+  --wf-end: 76px;
+  position: relative;
+  padding-bottom: 20px;
+}
+
+.waterfall ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  /* Positioned, so the bars paint over the grid and the tip is placed against the rows. */
+  position: relative;
+}
+
+.waterfall ol > li {
+  display: grid;
+  grid-template-columns: var(--wf-n) 1fr;
+  align-items: center;
+  height: 24px;
+  border-radius: 4px;
+  outline: none;
+}
+
+.waterfall ol > li:hover,
+.waterfall ol > li:focus-visible {
+  background: var(--wash);
+}
+
+.wf-n {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  padding-left: 4px;
+}
+
+.wf-track {
+  display: flex;
+  align-items: center;
+  padding-right: var(--wf-end);
+  min-width: 0;
+}
+
+/* 2px of surface between touching segments; the data-end is rounded and the baseline
+   end is square. */
+.wf-bar {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  min-width: 2px;
+  border-radius: 0 4px 4px 0;
+  overflow: hidden;
+}
+
+.wf-bar i {
+  flex-basis: 0;
+  min-width: 0;
+}
+
+.wf-total {
+  flex: none;
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wf-grid,
+.wf-axis {
+  position: absolute;
+  left: var(--wf-n);
+  right: var(--wf-end);
+}
+
+.wf-grid {
+  top: 0;
+  bottom: 20px;
+}
+
+.wf-grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--grid);
+}
+
+.wf-axis {
+  bottom: 0;
+  height: 16px;
+  border-top: 1px solid var(--axis);
+}
+
+.wf-axis span {
+  position: absolute;
+  top: 3px;
+  transform: translateX(-50%);
+  font-size: 10px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wf-axis span:first-child {
+  transform: none;
+}
+
+.wf-tip {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  /* Under the whole plot, not under its own row: a tip that opened over the rows below
+     would hide the very bars it is being compared with. */
+  top: calc(100% + 22px);
+  left: var(--wf-n);
+  min-width: 190px;
+  max-width: 340px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  font-size: 12px;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.waterfall ol > li:hover .wf-tip,
+.waterfall ol > li:focus-visible .wf-tip {
+  display: block;
+}
+
+.wf-tip p {
+  margin: 0;
+}
+
+.wf-tip-head b {
+  color: var(--ink);
+  font-size: 13px;
+  margin-right: 6px;
+}
+
+.wf-tip ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.wf-tip ul li {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.wf-tip ul i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.wf-tip ul b {
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-tip-said {
+  margin-top: 6px !important;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.wf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin-top: 6px;
+}
+
+.wf-table th,
+.wf-table td {
+  text-align: right;
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--hairline);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wf-table th {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.wf-table .name {
+  text-align: left;
+  white-space: normal;
+  min-width: 130px;
 }

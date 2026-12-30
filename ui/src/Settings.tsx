@@ -7,13 +7,18 @@
 // cleared before the request leaves, so the value lives in one local variable for the
 // length of one `await` and is in neither React state nor the DOM afterwards.
 //
-// The browser never talks to Vapi. "Test connection" asks the engine to make one `GET`
+// The browser never talks to a provider. "Test connection" asks the engine to make one `GET`
 // with the key it already holds, and reads the verdict.
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import * as api from './api'
 import { Unauthorized } from './api'
-import type { Org, SecretStatus } from './api'
+import type { Org, SecretStatus, Source } from './api'
+
+/** The engine's cap on an uploaded file, in bytes (S-131). Stated here too so a file that
+ * is too big is refused before it is read into the page, in the engine's own terms. The
+ * engine checks again: this is a courtesy, not the limit. */
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 
 /** The engine's cap on retention, D-5. Stated here too so the field can refuse a number
  * before it is sent, rather than only reporting the engine's refusal afterwards. */
@@ -22,12 +27,41 @@ const MAX_KEEP_DAYS = 14
 /** Provider names as people write them, not as the API spells them. */
 const LABELS: Record<string, string> = {
   vapi: 'Vapi',
+  bland: 'Bland',
+  elevenlabs: 'ElevenLabs Agents',
+  file: 'File import',
+  livekit: 'LiveKit Cloud',
+  twilio: 'Twilio Voice',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   typesafe: 'TypeSafe',
 }
 
-const label = (name: string) => LABELS[name] ?? name
+export const label = (name: string) => LABELS[name] ?? name
+
+/** What a key is called beside the field it is typed into, where "<provider> key" would
+ * not say which one. A provider that takes a pair names each half. */
+const KEY_LABELS: Record<string, string> = {
+  twilio_account_sid: 'Twilio account SID',
+  twilio: 'Twilio auth token',
+  livekit: 'LiveKit session token',
+  livekit_project: 'LiveKit project ID',
+}
+
+/** Said wherever a source nobody has read a real account with is offered or in use. */
+const UNPROVEN =
+  'Unproven: this connector has never been run against the live service. Check what it shows against the provider’s own dashboard before relying on it.'
+
+export const keyLabel = (name: string) => KEY_LABELS[name] ?? `${label(name)} key`
+
+/** What a connection test that passed says. A source with agents says how many it found.
+ * One the engine says has none — a carrier account has calls and no agents — is not said
+ * to have "returned 0 assistants", which reads as something missing. When the engine has
+ * not said which kind this is, the count is shown as it always was. */
+const passed = (provider: string, source: Source | null, assistants: number) =>
+  source?.catalog === false
+    ? `${label(provider)} accepted the credentials.`
+    : `${label(provider)} returned ${assistants} assistants.`
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -60,6 +94,9 @@ function KeyField({
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  // Made here, not out of the key's name: two orgs on one source each have a field for the
+  // same key, and two fields with one id is a label that focuses the other org's box.
+  const id = useId()
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -84,20 +121,27 @@ function KeyField({
 
   return (
     <form className="key" onSubmit={submit}>
-      <label htmlFor={`key-${status.name}`}>{label(status.name)} key</label>
+      <label htmlFor={id}>{keyLabel(status.name)}</label>
       <Stored status={status} />
       <input
-        id={`key-${status.name}`}
+        id={id}
         type="password"
         ref={field}
         autoComplete="off"
         placeholder={status.set ? 'Replace it' : 'Paste it'}
+        aria-describedby={`${id}-hint`}
       />
       <button type="submit" disabled={busy}>
         {busy ? 'Saving…' : 'Save'}
       </button>
-      <p className="hint span">{hint}</p>
-      {failed && <p className="error span">{failed}</p>}
+      <p className="hint span" id={`${id}-hint`}>
+        {hint}
+      </p>
+      {failed && (
+        <p className="error span" role="alert">
+          {failed}
+        </p>
+      )}
     </form>
   )
 }
@@ -172,14 +216,32 @@ function Limits({
         {MAX_KEEP_DAYS} days is the cap and cannot be raised here. Whatever falls outside
         either limit is deleted on the next sync.
       </p>
-      {saved && <p className="hint span">Saved.</p>}
-      {failed && <p className="error span">{failed}</p>}
+      {saved && (
+        <p className="hint span" role="status">
+          Saved.
+        </p>
+      )}
+      {failed && (
+        <p className="error span" role="alert">
+          {failed}
+        </p>
+      )}
     </form>
   )
 }
 
 /** Ask the engine to spend one `GET` on the org's key and say what came back. */
-function TestKey({ org, onError }: { org: number; onError: (e: unknown) => void }) {
+function TestKey({
+  org,
+  provider,
+  source,
+  onError,
+}: {
+  org: number
+  provider: string
+  source: Source | null
+  onError: (e: unknown) => void
+}) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
   const [ok, setOk] = useState(false)
@@ -193,7 +255,7 @@ function TestKey({ org, onError }: { org: number; onError: (e: unknown) => void 
       // A key that does not work is an answer, so it is reported in the same place and
       // in the same words as one that does — with the verdict written out, never left to
       // a colour to carry.
-      setResult(answer.ok ? `Vapi returned ${answer.assistants} assistants.` : answer.error)
+      setResult(answer.ok ? passed(provider, source, answer.assistants) : answer.error)
     } catch (err) {
       if (err instanceof Unauthorized) onError(err)
       else {
@@ -211,7 +273,7 @@ function TestKey({ org, onError }: { org: number; onError: (e: unknown) => void 
         {busy ? 'Testing…' : 'Test connection'}
       </button>
       {result && (
-        <span className={ok ? 'verdict ok' : 'verdict bad'}>
+        <span className={ok ? 'verdict ok' : 'verdict bad'} role="status">
           <b>{ok ? 'Works' : 'Failed'}</b> {result}
         </span>
       )}
@@ -219,13 +281,165 @@ function TestKey({ org, onError }: { org: number; onError: (e: unknown) => void 
   )
 }
 
-/** One org: its key, its connectivity, its retention. */
+type Format = 'json' | 'csv'
+
+/** Said when a CSV is sent without its map. Named, because this one refusal is about the
+ * map and every other is about the file, and the form marks the field the sentence is
+ * about rather than whichever one comes first. */
+const NEEDS_MAP = 'A CSV needs a map: a JSON file saying which column is which record key.'
+
+/** A file of calls, for an org that is filled by import (S-131).
+ *
+ * The page reads the chosen file as text and sends it; it does not parse it, check it or
+ * decide anything about it. Whether the file is good, what landed and what retention
+ * removed are the engine's to say, and what it says is shown as it said it — the same
+ * report `graphify import` prints. A refusal is shown the same way, whole: the record and
+ * the reason. One bad record and nothing is written, so "Check" and "Import" differ only
+ * in whether a good file is stored. */
+function ImportFile({
+  org,
+  onImported,
+  onError,
+}: {
+  org: Org
+  onImported: () => void
+  onError: (e: unknown) => void
+}) {
+  const [format, setFormat] = useState<Format>('json')
+  const [file, setFile] = useState<File | null>(null)
+  const [map, setMap] = useState<File | null>(null)
+  const [busy, setBusy] = useState<'check' | 'import' | null>(null)
+  const [report, setReport] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+
+  function choose(picked: File | null) {
+    setFile(picked)
+    setReport(null)
+    setFailed(null)
+    // A guess from the name, shown in the box beside it and changeable there.
+    if (picked) setFormat(/\.csv$/i.test(picked.name) ? 'csv' : 'json')
+  }
+
+  async function run(dryRun: boolean) {
+    if (!file) return
+    setReport(null)
+    setFailed(null)
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setFailed(
+        `${file.name} is ${(file.size / (1024 * 1024)).toFixed(1)} MiB. An upload is at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB; import a bigger file with \`graphify import\`.`,
+      )
+      return
+    }
+    if (format === 'csv' && !map) {
+      setFailed(NEEDS_MAP)
+      return
+    }
+    setBusy(dryRun ? 'check' : 'import')
+    try {
+      const upload =
+        format === 'csv' && map
+          ? { format, file: await file.text(), map: await map.text(), dry_run: dryRun }
+          : { format, file: await file.text(), dry_run: dryRun }
+      const answer = await api.importFile(org.id, upload)
+      setReport(answer.report)
+      if (!answer.dry_run) onImported()
+    } catch (err) {
+      if (err instanceof Unauthorized) onError(err)
+      else setFailed(message(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <form
+      className="import"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void run(false)
+      }}
+    >
+      <label htmlFor={`import-file-${org.id}`}>Import a file</label>
+      {/* The limit and the refusal are both about this file, so the field carries them:
+          a reader who lands on it hears how big a file may be before choosing one, and
+          hears why the last one was turned down when they come back to choose another. */}
+      <input
+        id={`import-file-${org.id}`}
+        type="file"
+        accept=".json,.jsonl,.ndjson,.csv,application/json,text/csv"
+        onChange={(e) => choose(e.target.files?.[0] ?? null)}
+        aria-invalid={failed !== null && failed !== NEEDS_MAP}
+        aria-describedby={
+          failed === null
+            ? `import-hint-${org.id}`
+            : `import-hint-${org.id} import-error-${org.id}`
+        }
+      />
+      <label htmlFor={`import-format-${org.id}`}>Read it as</label>
+      <select
+        id={`import-format-${org.id}`}
+        value={format}
+        onChange={(e) => setFormat(e.target.value as Format)}
+      >
+        <option value="json">Call records (JSON or JSON Lines)</option>
+        <option value="csv">CSV, with a map</option>
+      </select>
+      {format === 'csv' && (
+        <>
+          <label htmlFor={`import-map-${org.id}`}>Its map</label>
+          <input
+            id={`import-map-${org.id}`}
+            type="file"
+            accept=".json,application/json"
+            aria-required="true"
+            aria-invalid={failed === NEEDS_MAP}
+            aria-describedby={failed === null ? undefined : `import-error-${org.id}`}
+            onChange={(e) => {
+              setMap(e.target.files?.[0] ?? null)
+              setReport(null)
+              setFailed(null)
+            }}
+          />
+        </>
+      )}
+      <p className="span row">
+        <button type="button" disabled={!file || busy !== null} onClick={() => void run(true)}>
+          {busy === 'check' ? 'Checking…' : 'Check'}
+        </button>
+        <button type="submit" disabled={!file || busy !== null}>
+          {busy === 'import' ? 'Importing…' : 'Import'}
+        </button>
+      </p>
+      <p className="hint span" id={`import-hint-${org.id}`}>
+        Up to {MAX_UPLOAD_BYTES / (1024 * 1024)} MiB, read by the engine on this machine and
+        stored nowhere but its database. One bad record and nothing is written. Retention
+        applies as soon as the file lands, so calls older than this org keeps are removed
+        and counted. Check reads the whole file and writes nothing.
+      </p>
+      {report && (
+        <pre className="report span" role="status">
+          {report}
+        </pre>
+      )}
+      {failed && (
+        <p className="error span" role="alert" id={`import-error-${org.id}`}>
+          <b>Nothing was imported.</b> {failed}
+        </p>
+      )}
+    </form>
+  )
+}
+
+/** One org: its key and its connectivity, or its import; and its retention. */
 function OrgCard({
   org,
+  source,
   onSaved,
   onError,
 }: {
   org: Org
+  /** What the engine said about this org's source, or null when it has not. */
+  source: Source | null
   onSaved: () => void
   onError: (e: unknown) => void
 }) {
@@ -242,17 +456,27 @@ function OrgCard({
     }
   }, [org.id, onError])
 
+  // The engine lists the keys this org's provider takes, so an org filled from a file
+  // comes back with none: no field to type into and no connection to test.
+  const provider = org.provider ?? 'unknown'
+
   return (
     <section className="card org">
       <h3>{org.name}</h3>
+      <p className="sub">Source: {label(provider)}</p>
+      {source?.proven === false && <p className="hint">{UNPROVEN}</p>}
       {keys === null ? (
         <p className="notice">Loading…</p>
+      ) : keys.length === 0 ? (
+        <p className="hint">
+          This source has no key. Its calls arrive by import, and nothing is fetched for it.
+        </p>
       ) : (
         keys.map((status) => (
           <KeyField
             key={status.name}
             status={status}
-            hint="Stored encrypted. It is sent to Vapi by the engine and is never returned to this page."
+            hint={`Stored encrypted. It is sent to ${label(provider)} by the engine and is never returned to this page.`}
             save={(value) =>
               api.setSecret(org.id, status.name, value).then((list) => {
                 setKeys(list)
@@ -263,41 +487,94 @@ function OrgCard({
           />
         ))
       )}
-      <TestKey org={org.id} onError={onError} />
+      {keys !== null && keys.length > 0 && (
+        <TestKey org={org.id} provider={provider} source={source} onError={onError} />
+      )}
+      {/* A source with no key is one filled by import: this is where its calls come in. */}
+      {keys !== null && keys.length === 0 && (
+        <ImportFile org={org} onImported={onSaved} onError={onError} />
+      )}
       <Limits org={org} onSaved={onSaved} onError={onError} />
     </section>
   )
 }
 
-/** The "+" flow, in one submit: make the org, store its key, then test it. Three requests
- * because they are three things, and the order is what makes the last one meaningful. */
-function AddOrg({ onAdded, onError }: { onAdded: () => void; onError: (e: unknown) => void }) {
+/** The "+" flow, in one submit: make the org on a provider, store that provider's keys,
+ * then test them. Separate requests because they are separate things, and the order is
+ * what makes the last one meaningful. A provider with no key stops after the first. */
+function AddOrg({
+  sources,
+  onAdded,
+  onError,
+}: {
+  sources: Source[]
+  onAdded: () => void
+  onError: (e: unknown) => void
+}) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
+  const [provider, setProvider] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
-  const field = useRef<HTMLInputElement>(null)
+  // One uncontrolled field per key the chosen provider takes, for the reason `KeyField`
+  // gives: a key is never React state.
+  const fields = useRef(new Map<string, HTMLInputElement>())
+  // Closing the form — Cancel, or an org added — puts focus back on the button that opened
+  // it. Both of those buttons go with the form, and focus left on nothing starts again
+  // from the top of the page, a whole screen of key fields above where the reader was.
+  const opener = useRef<HTMLButtonElement>(null)
+  const closed = useRef(false)
+  useEffect(() => {
+    if (open || !closed.current) return
+    closed.current = false
+    opener.current?.focus()
+  }, [open])
+  const close = () => {
+    closed.current = true
+    setOpen(false)
+  }
+
+  // The engine's first provider until the person picks another.
+  const chosen = sources.find((s) => s.provider === provider) ?? sources[0]
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    const el = field.current
-    const key = el?.value.trim() ?? ''
-    if (el) el.value = ''
+    if (!chosen) return
+    const keys = chosen.secrets
+      .map((secret) => {
+        const el = fields.current.get(secret)
+        const value = el?.value.trim() ?? ''
+        if (el) el.value = ''
+        return { secret, value }
+      })
+      .filter((k) => k.value)
     setBusy(true)
     setFailed(null)
     setNote(null)
     try {
-      const org = await api.createOrg(name.trim())
-      if (key) {
-        await api.setSecret(org.id, 'vapi', key)
+      const org = await api.createOrg(name.trim(), chosen.provider)
+      for (const k of keys) await api.setSecret(org.id, k.secret, k.value)
+      if (keys.length > 0 && keys.length < chosen.secrets.length) {
+        // A provider that takes a pair cannot be asked anything with half of one. The
+        // engine would say so as an error, about an org that was in fact created.
+        setNote(
+          `Stored ${keys.length} of the ${chosen.secrets.length} keys this source takes. The connection was not tested: add the rest below.`,
+        )
+      } else if (keys.length > 0) {
         const answer = await api.testOrg(org.id)
         // The org exists either way — a key that does not work is worth saying out loud,
         // but it is not a reason to have refused to create the org.
-        setNote(answer.ok ? `Key works: ${answer.assistants} assistants.` : `Key failed: ${answer.error}`)
+        setNote(
+          !answer.ok
+            ? `Key failed: ${answer.error}`
+            : chosen.catalog === false
+              ? 'Connection works.'
+              : `Key works: ${answer.assistants} assistants.`,
+        )
       }
       setName('')
-      setOpen(false)
+      close()
       onAdded()
     } catch (err) {
       if (err instanceof Unauthorized) onError(err)
@@ -310,10 +587,15 @@ function AddOrg({ onAdded, onError }: { onAdded: () => void; onError: (e: unknow
   if (!open)
     return (
       <p className="add">
-        <button type="button" onClick={() => setOpen(true)}>
+        <button type="button" ref={opener} onClick={() => setOpen(true)}>
           + Add an org
         </button>
-        {note && <span className="hint"> {note}</span>}
+        {note && (
+          <span className="hint" role="status">
+            {' '}
+            {note}
+          </span>
+        )}
       </p>
     )
 
@@ -328,21 +610,58 @@ function AddOrg({ onAdded, onError }: { onAdded: () => void; onError: (e: unknow
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
-      <label htmlFor="new-key">Vapi key</label>
-      <input id="new-key" type="password" ref={field} autoComplete="off" placeholder="Optional" />
+      <label htmlFor="new-provider">Source</label>
+      <select
+        id="new-provider"
+        value={chosen?.provider ?? ''}
+        onChange={(e) => setProvider(e.target.value)}
+        aria-describedby={chosen?.proven === false ? 'new-provider-unproven' : undefined}
+      >
+        {sources.map((s) => (
+          <option key={s.provider} value={s.provider}>
+            {label(s.provider)}
+          </option>
+        ))}
+      </select>
+      {chosen?.proven === false && (
+        <p className="hint span" role="status" id="new-provider-unproven">
+          {UNPROVEN}
+        </p>
+      )}
+      {chosen?.secrets.map((secret) => (
+        <Fragment key={`${chosen.provider}-${secret}`}>
+          <label htmlFor={`new-key-${secret}`}>{keyLabel(secret)}</label>
+          <input
+            id={`new-key-${secret}`}
+            type="password"
+            ref={(el) => {
+              if (el) fields.current.set(secret, el)
+              else fields.current.delete(secret)
+            }}
+            autoComplete="off"
+            placeholder="Optional"
+          />
+        </Fragment>
+      ))}
       <p className="hint span">
-        With a key, the org is created, the key is stored, and the connection is tested —
-        in that order. Without one, the org is created and the key can be added below.
+        {chosen && chosen.secrets.length === 0
+          ? 'This source has no key. The org is created empty and is filled by importing a file of calls.'
+          : 'With a key, the org is created, the key is stored, and the connection is tested — in that order. Without one, the org is created and the key can be added below.'}{' '}
+        The source cannot be changed afterwards.
       </p>
       <p className="span row">
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={busy || !chosen}>
           {busy ? 'Adding…' : 'Add'}
         </button>
-        <button type="button" onClick={() => setOpen(false)}>
+        <button type="button" onClick={close}>
           Cancel
         </button>
       </p>
-      {failed && <p className="error span">{failed}</p>}
+      {failed && (
+        <p className="error span" role="alert">
+          {failed}
+        </p>
+      )}
     </form>
   )
 }
@@ -402,6 +721,19 @@ export default function Settings({
   onOrgs: () => void
   onError: (e: unknown) => void
 }) {
+  const [sources, setSources] = useState<Source[]>([])
+
+  useEffect(() => {
+    let live = true
+    api
+      .sources()
+      .then((list) => live && setSources(list))
+      .catch((e: unknown) => live && onError(e))
+    return () => {
+      live = false
+    }
+  }, [onError])
+
   return (
     <div className="settings">
       <section className="card">
@@ -415,10 +747,10 @@ export default function Settings({
       {orgs.map((org) => (
         // Keyed by id, so the fields of one org are never the fields of another with the
         // values swapped underneath them.
-        <OrgCard key={org.id} org={org} onSaved={onOrgs} onError={onError} />
+        <OrgCard key={org.id} org={org} source={api.sourceOf(org, sources)} onSaved={onOrgs} onError={onError} />
       ))}
 
-      <AddOrg onAdded={onOrgs} onError={onError} />
+      <AddOrg sources={sources} onAdded={onOrgs} onError={onError} />
       <InstallKeys onError={onError} />
     </div>
   )

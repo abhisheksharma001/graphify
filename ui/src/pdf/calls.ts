@@ -2,17 +2,19 @@
 //
 // The rows the table is showing, in its order, through the same formatters — so a cost the
 // screen wrote as "—" is a dash here too. That is the point of the file: a PDF that
-// rendered a call Vapi never priced as $0.00 would be a document making a claim the
+// rendered a call the provider never priced as $0.00 would be a document making a claim the
 // dashboard refuses to make.
 
 import type { Call } from '../api'
-import { DASH, full, money, seconds, tools, yesNo } from '../format'
+import { DASH, seconds, tools, when, yesNo } from '../format'
+import { amount } from '../money'
 import { Doc, filename } from './doc'
 import type { Pair } from './doc'
 
 /** The table's own columns, in the table's own order. */
 const COLUMNS = [
   { head: 'Started', weight: 2.4 },
+  { head: 'Source', weight: 1.0 },
   { head: 'Assistant', weight: 2.2 },
   { head: 'Duration', weight: 1.1, right: true },
   { head: 'Ended', weight: 2.6 },
@@ -22,13 +24,14 @@ const COLUMNS = [
 ]
 
 const row = (c: Call): string[] => [
-  c.created_at ? full.format(new Date(c.created_at)) : DASH,
+  when(c.created_at),
+  c.provider ?? DASH,
   c.assistant_name ?? c.assistant_id ?? DASH,
   seconds(c.duration_s),
   c.ended_reason ?? c.ended_group ?? DASH,
   tools(c.tool_calls, c.tool_failures),
   yesNo(c.transferred),
-  money(c.cost),
+  amount(c.cost, c.cost_currency),
 ]
 
 export function callsPdf(selection: Pair[], rows: Call[]): void {

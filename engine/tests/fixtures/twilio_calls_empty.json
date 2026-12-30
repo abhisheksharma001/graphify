@@ -1,0 +1,12 @@
+{
+  "_synthetic": "SYNTHETIC. Hand-written for S-121; not a recording of anything. Shape taken from twilio/twilio-oai v2.13.0 (the git tag on commit a3e1143; the newest entry in that commit's own changelog is 2.12.1), spec/json/twilio_api_v2010.json — the ListCallResponse envelope and the api.v2010.account.call schema — never seen from the live API. Every SID, number and name is made up. `_synthetic` is this note and is not a key the API sends.",
+  "calls": [],
+  "end": 0,
+  "first_page_uri": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json?PageSize=3&Page=0",
+  "next_page_uri": null,
+  "page": 0,
+  "page_size": 3,
+  "previous_page_uri": null,
+  "start": 0,
+  "uri": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json?PageSize=3&Page=0"
+}

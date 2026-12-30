@@ -23,5 +23,9 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
     restoreMocks: true,
+    // Vitest hands a test an empty string for any stylesheet it has not been told to keep.
+    // One test reads this one as text, to measure its inks against each other (S-168); no
+    // other test imports a stylesheet, so nothing else changes.
+    css: { include: [/src\/index\.css/] },
   },
 })
