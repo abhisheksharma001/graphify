@@ -657,99 +657,119 @@ async fn a_refusal_quotes_a_short_piece_of_what_it_refused() {
 // At start-up.
 // ---------------------------------------------------------------------------
 
-/// Bound to more than loopback with no password: said, in words, and only then.
+/// Bound to more than loopback with no password: refused, in words, and only then.
 #[test]
-fn an_open_port_with_no_password_is_said() {
+fn an_open_port_with_no_password_is_refused() {
     let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
-    for open in ["0.0.0.0", "::", "192.168.1.20", "10.0.0.5", "fe80::1"] {
+    let open = ["0.0.0.0", "::", "192.168.1.20", "10.0.0.5", "fe80::1", "::ffff:192.168.1.20"];
+    for open in open {
         let said = origin::exposed(ip(open), false).unwrap_or_else(|| panic!("{open} said nothing"));
-        assert!(said.starts_with("warning: graphify is listening on"), "{said}");
+        assert!(said.starts_with("graphify will not start on"), "{said}");
         assert!(said.contains("GRAPHIFY_PASSWORD") && said.contains("GRAPHIFY_BIND"), "{said}");
         assert_eq!(origin::exposed(ip(open), true), None, "{open} with a password");
     }
-    for own in ["127.0.0.1", "127.9.9.9", "::1"] {
+    // The last is loopback too: an IPv4 address as an IPv6 socket writes it.
+    for own in ["127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"] {
         assert_eq!(origin::exposed(ip(own), false), None, "{own}");
     }
 }
 
-/// The binary, as a container runs it: `GRAPHIFY_BIND=0.0.0.0`, no password. It warns and
-/// it serves — refusing to start is the owner's call, not this step's — and it is reached
-/// through `localhost`. A list of hosts it cannot read stops it before it binds.
+/// The binary, started where other machines can reach it (S-187). With no password it does
+/// not start, and nothing is served; with one it serves, reached through `localhost`; on
+/// loopback it needs none. A list of hosts it cannot read stops it before it binds.
 #[test]
-fn the_binary_warns_and_serves_and_refuses_a_list_it_cannot_read() {
+fn the_binary_does_not_start_exposed_without_a_password() {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// Stopped however the test ends, so a failed assertion leaves no server behind.
+    struct Running {
+        child: Child,
+        line: String,
+        /// Held with the child, so nothing it prints later meets a closed pipe.
+        _out: BufReader<std::process::ChildStdout>,
+    }
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    impl Running {
+        fn ask(&self, host: &str) -> String {
+            let port: u16 = self.line.trim().rsplit(':').next().unwrap().parse().unwrap();
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(stream, "GET /api/orgs HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            answer.lines().next().unwrap_or_default().to_string()
+        }
+    }
 
     let dir = tempfile::tempdir().unwrap();
-    let graphify = || {
+    let start = |env: &[(&str, &str)]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_graphify"));
         cmd.args(["serve", "--no-open"])
             .env("GRAPHIFY_DB", dir.path().join("graphify.db"))
             .env("GRAPHIFY_BIND", "0.0.0.0:0")
             .env_remove("GRAPHIFY_PASSWORD")
             .env_remove("GRAPHIFY_ALLOWED_HOSTS")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        cmd
+        cmd.spawn().unwrap()
+    };
+    let serving = |env: &[(&str, &str)]| {
+        let mut child = start(env);
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert!(line.starts_with("graphify listening on http://"), "{env:?}: {line}");
+        Running { child, line, _out: out }
+    };
+    let refused = |env: &[(&str, &str)]| {
+        let mut child = start(env);
+        let until = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{env:?}: it started");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success(), "{env:?}: it ended well");
+        assert!(out.stdout.is_empty(), "{env:?}: it said it was listening");
+        String::from_utf8_lossy(&out.stderr).to_string()
     };
 
-    let mut child = graphify().spawn().unwrap();
-    let mut line = String::new();
-    // Held until the child is stopped, so nothing it prints later meets a closed pipe.
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    out.read_line(&mut line).unwrap();
-    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|_| panic!("{line}"));
-    let ask = |host: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        write!(stream, "GET /api/orgs HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        answer
-    };
-    let through_localhost = ask(&format!("localhost:{port}"));
-    let by_bind_host = ask(&format!("0.0.0.0:{port}"));
-    let by_another_name = ask(&format!("box.lan:{port}"));
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let mut said = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    // No password, and what does not count as one.
+    for env in [&[][..], &[("GRAPHIFY_PASSWORD", "")], &[("GRAPHIFY_PASSWORD", "  ")]] {
+        let said = refused(env);
+        assert!(said.contains("graphify will not start on 0.0.0.0"), "{env:?}: {said}");
+        assert!(said.contains("Set GRAPHIFY_PASSWORD"), "{env:?}: {said}");
+    }
 
-    assert!(line.starts_with("graphify listening on http://0.0.0.0:"), "{line}");
-    assert!(said.contains("warning: graphify is listening on 0.0.0.0"), "stderr was: {said}");
-    assert!(said.contains("no password is set"), "stderr was: {said}");
-    assert!(through_localhost.starts_with("HTTP/1.1 200"), "{through_localhost}");
-    assert!(by_bind_host.starts_with("HTTP/1.1 200"), "{by_bind_host}");
-    assert!(by_another_name.starts_with("HTTP/1.1 403"), "{by_another_name}");
+    // With one it serves. 401 is the password gate, which is behind the host check.
+    let server = serving(&[("GRAPHIFY_PASSWORD", "hunter2")]);
+    assert!(server.ask("localhost").starts_with("HTTP/1.1 401"));
+    assert!(server.ask("0.0.0.0").starts_with("HTTP/1.1 401"));
+    assert!(server.ask("box.lan").starts_with("HTTP/1.1 403"));
 
-    // With a password there is nothing to warn about.
-    let mut child = graphify().env("GRAPHIFY_PASSWORD", "hunter2").spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let mut said = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
-    assert!(line.starts_with("graphify listening on"), "{line}");
-    assert!(!said.contains("warning"), "stderr was: {said}");
+    // On this machine alone it needs none.
+    let server = serving(&[("GRAPHIFY_BIND", "127.0.0.1:0")]);
+    assert!(server.ask("localhost").starts_with("HTTP/1.1 200"));
 
     // A list that cannot be read: it does not start, and says which variable and why.
-    let out = graphify().env("GRAPHIFY_ALLOWED_HOSTS", "https://calls.example.com").output().unwrap();
-    assert!(!out.status.success(), "it started");
-    assert!(String::from_utf8_lossy(&out.stdout).is_empty(), "it bound a port");
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("GRAPHIFY_ALLOWED_HOSTS") && said.contains("is not a host"), "{said}");
+    let list = "GRAPHIFY_ALLOWED_HOSTS";
+    let said = refused(&[("GRAPHIFY_PASSWORD", "hunter2"), (list, "https://calls.example.com")]);
+    assert!(said.contains(list) && said.contains("is not a host"), "{said}");
 
     // And one that can: the listed name is answered.
-    let mut child = graphify().env("GRAPHIFY_ALLOWED_HOSTS", "box.lan").spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap();
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(stream, "GET /api/orgs HTTP/1.1\r\nHost: box.lan:{port}\r\nConnection: close\r\n\r\n").unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let server = serving(&[("GRAPHIFY_PASSWORD", "hunter2"), (list, "box.lan")]);
+    assert!(server.ask("box.lan").starts_with("HTTP/1.1 401"));
 }
