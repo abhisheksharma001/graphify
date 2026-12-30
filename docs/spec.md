@@ -8269,7 +8269,7 @@ read against a real account, by the owner, saved (scrubbed) as that connector's 
 | WS-E | Patterns across providers | S-150 … S-154 | after S-101 |
 | WS-F | Packaging and docs | S-160 … S-164 | now |
 | WS-G | What the research justifies | S-170 … S-173 | after S-102 |
-| WS-H | Security: what the review of 2026-12-28 found | S-180 … S-186 | now |
+| WS-H | Security: what the review of 2026-12-28 found | S-180 … S-187 | now |
 
 ---
 
@@ -13712,7 +13712,7 @@ after,** on scratch databases with a brain that is a shell script:
   and publishes on 127.0.0.1, so that path is closed; `docker run -p 3737:3737` with no
   `GRAPHIFY_PASSWORD` puts every stored call on the network. This step warns and serves,
   as instructed. Whether `serve` should refuse a non-loopback bind without a password (or
-  the image should) is the owner's decision.
+  the image should) is the owner's decision. **Decided 2026-12-30: it refuses (S-187).**
 - **Should any address literal be answered when bound to `0.0.0.0`?** A rebound request
   always arrives under a *name*, so answering to every IP literal would not reopen
   rebinding and would spare LAN users the variable. Left closed because the instruction
@@ -14494,3 +14494,30 @@ built**.
 
 **Not done.** Nothing for the seven items above. No directory mode. No Windows: the crate
 already builds for Unix only (`secrets.rs`).
+
+### S-187 — `serve` does not start exposed without a password `[Rust]` ☑
+**Depends on:** S-181 (`origin::exposed`, which warned). **Decided by the owner,
+2026-12-30:** the first of S-181's open questions, answered "refuse". D-9 already said it:
+no password means localhost only. **Change:** bound to anything but loopback with no
+`GRAPHIFY_PASSWORD`, `serve` says why and exits 1. **Must not:** ask for a password on
+loopback; add a setting that turns this off.
+
+**Files:** `engine/src/origin.rs` (`exposed`), `engine/src/server.rs` (`serve`),
+`engine/tests/origin.rs`, `README.md`.
+
+**As built.**
+- **Asked of the address the system gave**, not of `GRAPHIFY_BIND` as written, because
+  that may be a name. The port is therefore held for a moment; nothing on it is answered,
+  and `graphify listening on` is not printed.
+- **An empty or blank `GRAPHIFY_PASSWORD` is no password**, as in the login gate.
+- **`::ffff:127.0.0.1` is loopback.** The warning took it for an open address, which
+  did no harm; a refusal would have.
+
+**Who will notice:** `docker run` of the image with no password, which served every
+stored call to the network and now ends with the message. `docker compose` has asked for
+a password since S-32's file and is unchanged, and so is a run on one's own machine. A
+server behind a proxy that does its own login, in a container, needs a password now too.
+
+**Verified.** Both new tests failed on the code before (`[]: it started`) and pass after:
+no password, an empty one and a blank one are refused; with one the binary serves on
+`0.0.0.0`; on `127.0.0.1` it serves without. Not run: the container image itself.

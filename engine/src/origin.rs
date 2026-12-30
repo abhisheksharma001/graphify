@@ -310,18 +310,20 @@ fn said(value: &HeaderValue) -> String {
     value.to_str().map_or_else(|_| "\u{fffd}".to_string(), str::to_string)
 }
 
-/// What to say at start-up when anyone who can reach the port can use it: bound to
-/// something other than loopback, with no password. Said and not refused — a container
-/// binds every interface by design, and which interface of the host that is published on
-/// is decided outside this process.
+/// Why `serve` will not start: bound to something other than loopback with no password, so
+/// that anyone who can reach the port could use it. `None` when it may (S-187).
+///
+/// Which interface of a container's host the port is published on is decided outside this
+/// process, so a container is held to the same rule: it cannot tell that it is not exposed.
 pub fn exposed(bound: IpAddr, password: bool) -> Option<String> {
-    if bound.is_loopback() || password {
+    // Canonical, because an IPv6 socket writes 127.0.0.1 as `::ffff:127.0.0.1`.
+    if bound.to_canonical().is_loopback() || password {
         return None;
     }
     Some(format!(
-        "warning: graphify is listening on {bound}, which other machines may be able to \
-         reach, and no password is set.\n\
-         Anyone who can reach this port can read every stored call and start jobs that \
+        "graphify will not start on {bound}, which other machines may be able to reach, \
+         with no password set.\n\
+         Anyone who could reach this port could read every stored call and start jobs that \
          spend money.\n\
          Set GRAPHIFY_PASSWORD, or bind to 127.0.0.1 with GRAPHIFY_BIND."
     ))

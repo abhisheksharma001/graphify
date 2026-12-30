@@ -119,8 +119,9 @@ anything, that come from it:
   change a setting. A script of your own needs `-H 'Content-Type: application/json'`
   on every request that is not a GET, body or no body.
 
-Started on an address other machines can reach with no `GRAPHIFY_PASSWORD`,
-`graphify serve` says so on standard error, and serves.
+On an address other machines can reach, `graphify serve` does not start without a
+`GRAPHIFY_PASSWORD`; it says why and ends. On this machine alone (the default) it needs
+none. The container image listens on every interface, so `docker run` needs one too.
 
 Everything graphify knows is in one file, `data/graphify.db` (or wherever
 `GRAPHIFY_DB` says). graphify makes that file readable and writable by your account

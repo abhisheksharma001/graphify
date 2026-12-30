@@ -209,13 +209,13 @@ pub async fn serve(app: App, addr: &str, open: bool) -> Result<()> {
     let app = app.answering_to(Hosts::from_env(addr)?);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
+    // Asked of the address the system gave, not of the setting: `GRAPHIFY_BIND` may be a
+    // name. The port is held for this moment and nothing on it is answered (S-187).
+    if let Some(why) = origin::exposed(bound.ip(), app.auth.required()) {
+        return Err(anyhow::anyhow!(why));
+    }
     let url = format!("http://{bound}");
     println!("graphify listening on {url}");
-    // Said, not refused (S-181): a container binds every interface by design, and which
-    // interface of the host that reaches is decided outside this process.
-    if let Some(warning) = origin::exposed(bound.ip(), app.auth.required()) {
-        eprintln!("{warning}");
-    }
     // After the bind, so the tab that opens finds something listening.
     if open {
         open_browser(&url);

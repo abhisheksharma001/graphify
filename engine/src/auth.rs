@@ -57,7 +57,8 @@ impl std::fmt::Debug for Auth {
 impl Auth {
     /// Read the password from the environment. Whitespace is not a password: an empty
     /// `GRAPHIFY_PASSWORD=` in a compose file must leave the gate open rather than lock
-    /// everyone out with a value nobody can type.
+    /// everyone out with a value nobody can type. (On loopback, that is; `serve` does not
+    /// start anywhere else without a password.)
     pub fn from_env() -> Self {
         Self::new(
             std::env::var("GRAPHIFY_PASSWORD")
